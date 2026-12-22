@@ -19,6 +19,7 @@ pub mod node;
 pub mod p2p;
 pub mod params;
 pub mod peer;
+pub mod peerlogic;
 pub mod pool;
 pub mod pow;
 pub mod rpc_client;
