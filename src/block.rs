@@ -123,6 +123,38 @@ impl Block {
         if self.weight() > crate::params::MAX_BLOCK_WEIGHT {
             return Err("bad-blk-weight");
         }
+        self.check_witness_commitment()
+    }
+
+    /// BIP141 (SegWit actif dès le genesis) : la dernière sortie `OP_RETURN aa21a9ed…` de la
+    /// coinbase engage la racine des wtxid ; sans engagement, aucun témoin n'est permis.
+    pub fn check_witness_commitment(&self) -> Result<(), &'static str> {
+        const PREFIX: [u8; 6] = [0x6a, 0x24, 0xaa, 0x21, 0xa9, 0xed];
+        let cb = &self.txs[0];
+        let commitment = cb
+            .outputs
+            .iter()
+            .rev()
+            .find(|o| o.script_pubkey.len() >= 38 && o.script_pubkey[..6] == PREFIX);
+        let Some(out) = commitment else {
+            return if self.txs.iter().any(|t| t.has_witness()) {
+                Err("unexpected-witness")
+            } else {
+                Ok(())
+            };
+        };
+        let reserved = match cb.witnesses.first() {
+            Some(w) if w.len() == 1 && w[0].len() == 32 => &w[0],
+            _ => return Err("bad-witness-nonce-size"),
+        };
+        let mut wtxids = vec![[0u8; 32]];
+        wtxids.extend(self.txs.iter().skip(1).map(|t| t.wtxid()));
+        let mut buf = [0u8; 64];
+        buf[..32].copy_from_slice(&merkle_root(wtxids).0);
+        buf[32..].copy_from_slice(reserved);
+        if sha256d(&buf)[..] != out.script_pubkey[6..38] {
+            return Err("bad-witness-merkle-match");
+        }
         Ok(())
     }
 }
@@ -205,5 +237,78 @@ mod tests {
         assert!(m2);
         let (r3, _) = merkle_root(vec![a, b, a]);
         assert_eq!(r2, r3); // même racine : c'est exactement la malléabilité détectée
+    }
+
+    fn segwit_block(commit: bool, cb_witness: Vec<Vec<u8>>) -> Block {
+        use crate::tx::{OutPoint, Transaction, TxIn, TxOut};
+        let spend = Transaction {
+            version: 2,
+            inputs: vec![TxIn {
+                prevout: OutPoint {
+                    txid: [7; 32],
+                    vout: 0,
+                },
+                script_sig: vec![],
+                sequence: 0xffff_ffff,
+            }],
+            outputs: vec![TxOut {
+                value: 1,
+                script_pubkey: vec![0x51],
+            }],
+            witnesses: vec![vec![vec![1; 72], vec![2; 33]]],
+            lock_time: 0,
+        };
+        let mut outputs = vec![TxOut {
+            value: 0,
+            script_pubkey: vec![0x51],
+        }];
+        if commit {
+            outputs.push(TxOut {
+                value: 0,
+                script_pubkey: crate::mining::witness_commitment_script(&[spend.clone()]),
+            });
+        }
+        let cb = Transaction {
+            version: 1,
+            inputs: vec![TxIn {
+                prevout: OutPoint {
+                    txid: [0; 32],
+                    vout: 0xffff_ffff,
+                },
+                script_sig: vec![0x51, 0x00],
+                sequence: 0xffff_ffff,
+            }],
+            outputs,
+            witnesses: vec![cb_witness],
+            lock_time: 0,
+        };
+        let mut b = Block {
+            header: BlockHeader::genesis(),
+            txs: vec![cb, spend],
+        };
+        b.header.merkle_root = b.compute_merkle_root().0;
+        b
+    }
+
+    #[test]
+    fn witness_commitment_enforced() {
+        assert_eq!(segwit_block(true, vec![vec![0; 32]]).check_basic(), Ok(()));
+        assert_eq!(
+            segwit_block(false, vec![]).check_basic(),
+            Err("unexpected-witness")
+        );
+        assert_eq!(
+            segwit_block(true, vec![]).check_basic(),
+            Err("bad-witness-nonce-size")
+        );
+        // Valeur réservée différente de celle de l'engagement : racine incohérente.
+        assert_eq!(
+            segwit_block(true, vec![vec![9; 32]]).check_basic(),
+            Err("bad-witness-merkle-match")
+        );
+        // Témoin modifié après coup (malléabilité) : l'engagement ne correspond plus.
+        let mut b = segwit_block(true, vec![vec![0; 32]]);
+        b.txs[1].witnesses[0][0][5] ^= 1;
+        assert_eq!(b.check_basic(), Err("bad-witness-merkle-match"));
     }
 }
