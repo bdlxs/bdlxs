@@ -191,11 +191,18 @@ impl HeaderTree {
         if let Some(cached) = self.weakest {
             return cached;
         }
+        let weakest = self.scan_weakest_leaf(None);
+        self.weakest = Some(weakest);
+        weakest
+    }
+
+    /// Parcourt l'arbre pour trouver la feuille évinçable la plus faible, `except` excepté.
+    fn scan_weakest_leaf(&mut self, except: Option<&Hash256>) -> Option<(Hash256, U256)> {
         self.leaf_scans += 1;
         let mut weakest: Option<(Hash256, U256)> = None;
         for (hash, e) in &self.entries {
             let is_leaf = self.children.get(hash).is_none_or(|c| c.is_empty());
-            if !is_leaf || e.invalid || *hash == self.best {
+            if !is_leaf || e.invalid || *hash == self.best || Some(hash) == except {
                 continue;
             }
             if self.active.get(e.height as usize) == Some(hash) {
@@ -205,7 +212,6 @@ impl HeaderTree {
                 weakest = Some((*hash, e.work));
             }
         }
-        self.weakest = Some(weakest);
         weakest
     }
 
@@ -213,8 +219,13 @@ impl HeaderTree {
     /// ce travail est inférieur à `than` ; `keep` (le parent du nouvel en-tête) n'est jamais retiré.
     /// Sans modification de l'arbre entre deux appels, la feuille est lue dans le cache.
     fn evict_weakest_leaf(&mut self, than: U256, keep: &Hash256) -> bool {
-        match self.weakest_leaf() {
-            Some((hash, work)) if work < than && hash != *keep => {
+        let mut candidate = self.weakest_leaf();
+        if candidate.is_some_and(|(hash, _)| hash == *keep) {
+            // Le nouvel en-tête prolonge la feuille la plus faible : chercher la suivante.
+            candidate = self.scan_weakest_leaf(Some(keep));
+        }
+        match candidate {
+            Some((hash, work)) if work < than => {
                 self.remove_entry(&hash);
                 true
             }
@@ -750,6 +761,21 @@ mod tests {
         // Au-delà de 2 racines invalides, la plus ancienne est oubliée.
         assert!(tree.get(&b[1]).is_none());
         assert!(tree.is_invalid(&c[0]) && tree.is_invalid(&d[0]));
+    }
+
+    #[test]
+    fn extending_the_weakest_leaf_evicts_another() {
+        let mut tree = HeaderTree::new_genesis();
+        tree.set_max_side(2);
+        extend(&mut tree, g(), 4, 1);
+        let b = extend(&mut tree, g(), 1, 2);
+        let c = extend(&mut tree, g(), 1, 3);
+        let (weakest, _) = tree.weakest_leaf().unwrap();
+        let other = if weakest == b[0] { c[0] } else { b[0] };
+        let h = child(&tree, &weakest, 60, 4);
+        assert_eq!(tree.accept_header(h, NOW), Ok(Accepted::New));
+        assert!(tree.get(&other).is_none());
+        assert!(tree.get(&weakest).is_some());
     }
 
     #[test]
