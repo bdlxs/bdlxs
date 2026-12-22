@@ -758,7 +758,7 @@ fn handle_stratum_client(stream: TcpStream, state: Arc<Mutex<PoolState>>) -> std
                             if address.is_empty() || worker.is_empty() {
                                 Err("worker vide ou adresse absente".to_string())
                             } else {
-                                crate::hive::payout_script_from_address(address)
+                                crate::address::script_from_address(address)
                             }
                         })
                 };

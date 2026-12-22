@@ -42,7 +42,7 @@ fn run_node(a: NodeArgs) {
             .payout
             .as_deref()
             .map(|p| {
-                monnaie::hive::payout_script_from_address(p).unwrap_or_else(|e| {
+                monnaie::address::script_from_address(p).unwrap_or_else(|e| {
                     eprintln!("--payout : {e}");
                     std::process::exit(1)
                 })
