@@ -1,0 +1,643 @@
+//! Activation de la meilleure chaîne connue sur les stores (indexés par hauteur) et l'UTXO :
+//! prolongement, réorganisations et retour à l'ancienne pointe si la nouvelle branche échoue.
+//!
+//! Ordre des écritures, pour qu'un arrêt brutal laisse toujours un état cohérent : l'UTXO est
+//! d'abord ramené au point de fork (et écrit), `headers.dat` raccourci ; puis chaque bloc de la
+//! nouvelle branche est connecté comme un simple prolongement (bloc, undo, en-tête, UTXO).
+
+use std::collections::{HashMap, VecDeque};
+
+use crate::block::Block;
+use crate::consensus::check_block_consensus;
+use crate::header::Hash256;
+use crate::headertree::{HeaderReject, HeaderTree};
+use crate::mining::{LocalNode, UtxoReadView};
+use crate::pow::HeaderHistory;
+use crate::sync::HeaderSink;
+
+/// Blocs gardés en mémoire hors de la chaîne active (en attente de leur parent, ou d'une
+/// branche concurrente) ; les plus anciens sont oubliés au-delà.
+pub const MAX_SIDE_BLOCKS: usize = 128;
+/// Hashes de blocs manquants signalés au plus par `missing_blocks`.
+pub const MAX_MISSING: usize = 128;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TipChange {
+    pub old_tip: Hash256,
+    pub new_tip: Hash256,
+    /// Blocs retirés de la chaîne active, la pointe d'abord.
+    pub disconnected: Vec<Block>,
+    /// Blocs connectés, dans l'ordre.
+    pub connected: Vec<Hash256>,
+}
+
+#[derive(Debug)]
+pub enum BlockOutcome {
+    Connected(TipChange),
+    Stored,
+    Duplicate,
+}
+
+/// `Invalid` est un motif de bannissement ; `Missing` donne les blocs à demander ;
+/// `UnknownParent` demande les en-têtes ; `Ignored` et `Storage` n'accusent personne.
+#[derive(Debug)]
+pub enum BlockReject {
+    Invalid(String),
+    Missing(Vec<Hash256>),
+    UnknownParent,
+    Ignored(&'static str),
+    Storage(String),
+}
+
+/// Blocs hors chaîne active, bornés, les plus anciens oubliés d'abord.
+#[derive(Default)]
+pub struct BlockCache {
+    map: HashMap<Hash256, Block>,
+    order: VecDeque<Hash256>,
+}
+
+impl BlockCache {
+    pub fn new() -> BlockCache {
+        BlockCache::default()
+    }
+
+    pub fn contains(&self, hash: &Hash256) -> bool {
+        self.map.contains_key(hash)
+    }
+
+    pub fn get(&self, hash: &Hash256) -> Option<&Block> {
+        self.map.get(hash)
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    pub fn insert(&mut self, block: Block) {
+        let hash = block.header.hash();
+        if self.map.insert(hash, block).is_none() {
+            self.order.push_back(hash);
+        }
+        while self.map.len() > MAX_SIDE_BLOCKS {
+            if let Some(old) = self.order.pop_front() {
+                self.map.remove(&old);
+            }
+        }
+    }
+
+    pub fn remove(&mut self, hash: &Hash256) -> Option<Block> {
+        let b = self.map.remove(hash)?;
+        self.order.retain(|h| h != hash);
+        Some(b)
+    }
+}
+
+/// Reconstruit l'arbre si `headers.dat` a changé sans lui (ancien client de synchronisation).
+fn resync_tree_if_stale(node: &mut LocalNode) -> Result<(), BlockReject> {
+    if node.tree.active_tip() != node.headers.tip_hash() {
+        node.tree = HeaderTree::from_store(&mut node.headers)
+            .map_err(|e| BlockReject::Storage(format!("headers.dat : {e}")))?;
+    }
+    Ok(())
+}
+
+/// Ajoute un bloc reçu (pair ou Stratum) et active la meilleure chaîne.
+pub fn add_block(node: &mut LocalNode, block: Block) -> Result<BlockOutcome, BlockReject> {
+    resync_tree_if_stale(node)?;
+    block
+        .check_basic()
+        .map_err(|e| BlockReject::Invalid(format!("check_basic: {e}")))?;
+    let hash = block.header.hash();
+    if let Some(h) = node.tree.height_of(&hash) {
+        if node.tree.active_hash_at(h) == Some(hash) || node.side_blocks.contains(&hash) {
+            return Ok(BlockOutcome::Duplicate);
+        }
+    }
+    match node
+        .tree
+        .accept_header(block.header, crate::consensus::now())
+    {
+        Ok(_) => {}
+        Err(HeaderReject::UnknownParent) => return Err(BlockReject::UnknownParent),
+        Err(HeaderReject::Invalid(r)) => {
+            return Err(BlockReject::Invalid(format!("consensus: {r}")))
+        }
+        Err(HeaderReject::ParentInvalid) => {
+            return Err(BlockReject::Invalid("consensus: parent invalide".into()))
+        }
+        Err(HeaderReject::TooManySideHeaders) => {
+            return Err(BlockReject::Ignored("trop d'en-têtes hors chaîne"))
+        }
+        Err(HeaderReject::TimeTooNew) => return Err(BlockReject::Ignored("time-too-new")),
+    }
+    node.side_blocks.insert(block);
+    let change = activate_best_chain(node)?;
+    if change.new_tip != change.old_tip {
+        Ok(BlockOutcome::Connected(change))
+    } else {
+        Ok(BlockOutcome::Stored)
+    }
+}
+
+/// Blocs de la meilleure branche qui manquent pour l'activer, dans l'ordre (au plus `max`).
+pub fn missing_blocks(node: &LocalNode, max: usize) -> Vec<Hash256> {
+    let (best, active) = (node.tree.best_tip(), node.tree.active_tip());
+    let Some((_, path)) = node.tree.branch_from(&active, &best) else {
+        return vec![];
+    };
+    path.into_iter()
+        .filter(|h| !node.side_blocks.contains(h))
+        .take(max)
+        .collect()
+}
+
+/// Connecte la meilleure branche aussi loin que ses blocs sont disponibles. Sans progrès
+/// possible alors qu'une meilleure branche existe : `Missing`.
+pub fn activate_best_chain(node: &mut LocalNode) -> Result<TipChange, BlockReject> {
+    let old_tip = node.tree.active_tip();
+    let unchanged = TipChange {
+        old_tip,
+        new_tip: old_tip,
+        disconnected: vec![],
+        connected: vec![],
+    };
+    let best = node.tree.best_tip();
+    if best == old_tip {
+        return Ok(unchanged);
+    }
+    let (fork_h, path) = node
+        .tree
+        .branch_from(&old_tip, &best)
+        .ok_or_else(|| BlockReject::Storage("branche introuvable dans l'arbre".into()))?;
+    let avail = path
+        .iter()
+        .take_while(|h| node.side_blocks.contains(h))
+        .count();
+    let active_h = node.utxo.height();
+    let worth_it = avail > 0
+        && (fork_h == active_h || node.tree.work(&path[avail - 1]) > node.tree.work(&old_tip));
+    if !worth_it {
+        return Err(BlockReject::Missing(missing_blocks(node, MAX_MISSING)));
+    }
+    let (disconnected, connected) = switch_to(node, fork_h, &path[..avail])?;
+    Ok(TipChange {
+        old_tip,
+        new_tip: node.tree.active_tip(),
+        disconnected,
+        connected,
+    })
+}
+
+/// Lit le bloc actif de hauteur `h`.
+fn read_block(node: &mut LocalNode, h: u32) -> Result<Block, BlockReject> {
+    let raw = node
+        .blocks
+        .get(h)
+        .map_err(|e| BlockReject::Storage(format!("lecture bloc {h} : {e}")))?
+        .ok_or_else(|| BlockReject::Storage(format!("bloc {h} absent")))?;
+    Block::parse(&raw).map_err(|e| BlockReject::Storage(format!("bloc {h} illisible : {e}")))
+}
+
+/// Ramène UTXO, `headers.dat` et la chaîne active de l'arbre à la hauteur `fork_h`.
+fn rewind_to_fork(node: &mut LocalNode, fork_h: u32) -> Result<(), BlockReject> {
+    if node.utxo.height() == fork_h {
+        return Ok(());
+    }
+    let LocalNode {
+        utxo,
+        blocks,
+        undos,
+        headers,
+        tree,
+        ..
+    } = node;
+    utxo.reorg_to(fork_h, blocks, undos)
+        .map_err(BlockReject::Storage)?;
+    let fork_hash = tree
+        .active_hash_at(fork_h)
+        .ok_or_else(|| BlockReject::Storage(format!("hauteur de fork {fork_h} inconnue")))?;
+    if !HeaderSink::rewind_to(headers, &fork_hash) {
+        return Err(BlockReject::Storage(
+            "headers.dat : point de fork introuvable".into(),
+        ));
+    }
+    headers
+        .flush()
+        .map_err(|e| BlockReject::Storage(format!("headers.dat : {e}")))?;
+    tree.set_active_tip(&fork_hash);
+    crate::node::set_headers_height(fork_h);
+    crate::node::set_utxo_height(fork_h);
+    Ok(())
+}
+
+/// Passe de la chaîne active à `path` (au-dessus de `fork_h`). Si un bloc de `path` est
+/// invalide, il est marqué, l'ancienne chaîne est reconnectée, et `Invalid` est rendu.
+fn switch_to(
+    node: &mut LocalNode,
+    fork_h: u32,
+    path: &[Hash256],
+) -> Result<(Vec<Block>, Vec<Hash256>), BlockReject> {
+    let active_h = node.utxo.height();
+    let mut old_blocks = Vec::new(); // la pointe d'abord
+    for h in (fork_h + 1..=active_h).rev() {
+        old_blocks.push(read_block(node, h)?);
+    }
+    rewind_to_fork(node, fork_h)?;
+    let mut connected = Vec::new();
+    let mut failure = None;
+    for hash in path {
+        let block = node
+            .side_blocks
+            .get(hash)
+            .cloned()
+            .expect("bloc disponible");
+        match connect_tip(node, &block) {
+            Ok(()) => connected.push(*hash),
+            Err(BlockReject::Invalid(r)) => {
+                failure = Some((*hash, r));
+                break;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    if let Some((bad, reason)) = failure {
+        node.tree.mark_invalid(&bad);
+        node.side_blocks.remove(&bad);
+        rewind_to_fork(node, fork_h)?;
+        for b in old_blocks.iter().rev() {
+            connect_tip(node, b).map_err(|e| {
+                BlockReject::Storage(format!("restauration de l'ancienne chaîne : {e:?}"))
+            })?;
+        }
+        return Err(BlockReject::Invalid(reason));
+    }
+    for hash in &connected {
+        node.side_blocks.remove(hash);
+    }
+    // Les transactions des blocs retirés reviennent au mempool (les plus anciennes d'abord).
+    let LocalNode {
+        headers,
+        utxo,
+        mempool,
+        ..
+    } = node;
+    let height = utxo.height();
+    let mtp = HeaderHistory::median_time_past(headers, height);
+    for b in old_blocks.iter().rev() {
+        for tx in b.txs.iter().skip(1) {
+            let _ = mempool.accept_tx(tx.clone(), &mut UtxoReadView(utxo), height, mtp);
+        }
+    }
+    for b in &old_blocks {
+        node.side_blocks.insert(b.clone());
+    }
+    Ok((old_blocks, connected))
+}
+
+/// Connecte `block` au-dessus de la pointe active et l'écrit (bloc, undo, en-tête, UTXO).
+fn connect_tip(node: &mut LocalNode, block: &Block) -> Result<(), BlockReject> {
+    let height = node.utxo.height() + 1;
+    let LocalNode {
+        headers,
+        blocks,
+        undos,
+        utxo,
+        mempool,
+        tree,
+        ..
+    } = node;
+    check_block_consensus(block, height, headers, crate::consensus::now())
+        .map_err(|e| BlockReject::Invalid(format!("consensus: {e}")))?;
+    let undo = utxo
+        .connect_block_with_mtp(block, height, &mut |h| {
+            HeaderHistory::median_time_past(headers, h)
+        })
+        .map_err(|e| {
+            if e.reason.starts_with("utxo-db") {
+                BlockReject::Storage(format!("connect_block: {e}"))
+            } else {
+                BlockReject::Invalid(format!("connect_block: {e}"))
+            }
+        })?;
+    let storage = |e: std::io::Error| BlockReject::Storage(e.to_string());
+    blocks
+        .put(height, &block.serialize(true))
+        .map_err(storage)?;
+    undos.put_undo(height, &undo).map_err(storage)?;
+    let hash = block.header.hash();
+    HeaderSink::push(headers, block.header, hash).map_err(BlockReject::Storage)?;
+    blocks.sync().map_err(storage)?;
+    undos.sync().map_err(storage)?;
+    headers.flush().map_err(storage)?;
+    utxo.flush().map_err(storage)?;
+    mempool.remove_for_block(block);
+    tree.set_active_tip(&hash);
+    crate::node::set_headers_height(height);
+    crate::node::set_utxo_height(height);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::block::{encode_bip34_height, Block};
+    use crate::header::BlockHeader;
+    use crate::headertree::BranchHistory;
+    use crate::mining::{LocalTemplateSource, TemplateSource};
+    use crate::node::open_node;
+    use crate::params;
+    use crate::sync::HeaderSink;
+    use crate::tx::{OutPoint, Transaction, TxIn, TxOut};
+    use std::sync::{Arc, Mutex};
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("monnaie-cs-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    fn coinbase(height: u32, value: i64, tag: u8) -> Transaction {
+        Transaction {
+            version: 1,
+            inputs: vec![TxIn {
+                prevout: OutPoint {
+                    txid: [0; 32],
+                    vout: 0xffff_ffff,
+                },
+                script_sig: [encode_bip34_height(height), vec![tag]].concat(),
+                sequence: 0xffff_ffff,
+            }],
+            outputs: vec![TxOut {
+                value,
+                script_pubkey: vec![0x51],
+            }],
+            witnesses: vec![],
+            lock_time: 0,
+        }
+    }
+
+    /// Bloc valide au-dessus de `parent` (connu de l'arbre du nœud), marqué `tag`.
+    fn block_on(n: &LocalNode, parent: &Hash256, txs: Vec<Transaction>, tag: u8) -> Block {
+        let p = *n.tree.get(parent).unwrap();
+        let height = n.tree.height_of(parent).unwrap() + 1;
+        let mut hist = BranchHistory::new(&n.tree, *parent);
+        let bits = crate::consensus::next_bits(&mut hist, height - 1);
+        let mut all = vec![coinbase(height, 50 * params::COIN, tag)];
+        all.extend(txs);
+        let mut b = Block {
+            header: BlockHeader {
+                version: 0x2000_0000,
+                prev_block: *parent,
+                merkle_root: [0; 32],
+                time: p.time + 60,
+                bits,
+                nonce: 0,
+            },
+            txs: all,
+        };
+        b.header.merkle_root = b.compute_merkle_root().0;
+        while !b.header.check_pow() {
+            b.header.nonce += 1;
+        }
+        b
+    }
+
+    /// Ajoute `count` blocs au-dessus de `from` ; renvoie leurs hashes et le dernier résultat.
+    fn grow(n: &mut LocalNode, from: Hash256, count: usize, tag: u8) -> Vec<Hash256> {
+        let mut tip = from;
+        let mut out = Vec::new();
+        for _ in 0..count {
+            let b = block_on(n, &tip, vec![], tag);
+            tip = b.header.hash();
+            add_block(n, b).unwrap();
+            out.push(tip);
+        }
+        out
+    }
+
+    fn g() -> Hash256 {
+        BlockHeader::genesis().hash()
+    }
+
+    fn assert_consistent(n: &mut LocalNode, tip: &Hash256, height: u32) {
+        assert_eq!(n.utxo.tip(), *tip);
+        assert_eq!(n.utxo.height(), height);
+        assert_eq!(n.headers.tip_hash(), *tip);
+        assert_eq!(HeaderSink::height(&n.headers), height);
+        assert_eq!(n.tree.active_tip(), *tip);
+        let raw = n.blocks.get(height).unwrap().unwrap();
+        assert_eq!(Block::parse(&raw).unwrap().header.hash(), *tip);
+        assert!(n.undos.have(height));
+    }
+
+    #[test]
+    fn extend_tip_like_submit_block() {
+        let dir = temp_dir("extend");
+        let mut n = open_node(&dir).unwrap();
+        let b = block_on(&n, &g(), vec![], 1);
+        let hash = b.header.hash();
+        match add_block(&mut n, b.clone()).unwrap() {
+            BlockOutcome::Connected(c) => {
+                assert_eq!((c.old_tip, c.new_tip), (g(), hash));
+                assert_eq!(c.connected, vec![hash]);
+                assert!(c.disconnected.is_empty());
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_consistent(&mut n, &hash, 1);
+        assert!(matches!(add_block(&mut n, b), Ok(BlockOutcome::Duplicate)));
+        // Le Stratum passe par le même chemin.
+        let b2 = block_on(&n, &hash, vec![], 2);
+        let node = Arc::new(Mutex::new(n));
+        LocalTemplateSource::new(Arc::clone(&node))
+            .submit_block(&b2)
+            .unwrap();
+        let mut n = node.lock().unwrap();
+        assert_consistent(&mut n, &b2.header.hash(), 2);
+        assert_eq!(n.pending_relay.len(), 1);
+        drop(n);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reorg_to_more_work() {
+        let dir = temp_dir("reorg");
+        let mut n = open_node(&dir).unwrap();
+        let a = grow(&mut n, g(), 3, 1);
+        let mut tip = a[0];
+        let mut outcomes = Vec::new();
+        let mut b = Vec::new();
+        for _ in 0..4 {
+            let blk = block_on(&n, &tip, vec![], 2);
+            tip = blk.header.hash();
+            b.push(tip);
+            outcomes.push(add_block(&mut n, blk).unwrap());
+        }
+        // b[0] (hauteur 2) et b[1] (hauteur 3, travail égal à a[2]) : gardés. b[2] : plus de
+        // travail, réorganisation. b[3] : simple prolongement.
+        assert!(matches!(outcomes[0], BlockOutcome::Stored));
+        assert!(matches!(outcomes[1], BlockOutcome::Stored));
+        match &outcomes[2] {
+            BlockOutcome::Connected(c) => {
+                assert_eq!(c.old_tip, a[2]);
+                assert_eq!(c.new_tip, b[2]);
+                assert_eq!(
+                    c.disconnected
+                        .iter()
+                        .map(|x| x.header.hash())
+                        .collect::<Vec<_>>(),
+                    vec![a[2], a[1]]
+                );
+                assert_eq!(c.connected, b[..3].to_vec());
+            }
+            other => panic!("{other:?}"),
+        }
+        match &outcomes[3] {
+            BlockOutcome::Connected(c) => {
+                assert!(c.disconnected.is_empty());
+                assert_eq!(c.connected, vec![b[3]]);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_consistent(&mut n, &b[3], 5);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn less_work_branch_is_stored_not_connected() {
+        let dir = temp_dir("lesswork");
+        let mut n = open_node(&dir).unwrap();
+        let a = grow(&mut n, g(), 3, 1);
+        let blk = block_on(&n, &a[0], vec![], 2);
+        assert!(matches!(add_block(&mut n, blk), Ok(BlockOutcome::Stored)));
+        assert_consistent(&mut n, &a[2], 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_block_in_new_branch_restores_old_tip() {
+        let dir = temp_dir("badbranch");
+        let mut n = open_node(&dir).unwrap();
+        let a = grow(&mut n, g(), 3, 1);
+        let b2 = block_on(&n, &a[0], vec![], 2);
+        add_block(&mut n, b2.clone()).unwrap();
+        // b3 : coinbase trop grosse (en-tête valide, bloc invalide).
+        let mut b3 = block_on(&n, &b2.header.hash(), vec![], 2);
+        b3.txs[0].outputs[0].value = 51 * params::COIN;
+        b3.header.merkle_root = b3.compute_merkle_root().0;
+        while !b3.header.check_pow() {
+            b3.header.nonce += 1;
+        }
+        assert!(matches!(
+            add_block(&mut n, b3.clone()),
+            Ok(BlockOutcome::Stored)
+        ));
+        let b4 = block_on(&n, &b3.header.hash(), vec![], 2);
+        let res = add_block(&mut n, b4.clone());
+        assert!(matches!(res, Err(BlockReject::Invalid(_))), "{res:?}");
+        assert_consistent(&mut n, &a[2], 3);
+        assert_eq!(n.tree.best_tip(), a[2]);
+        assert!(n.tree.is_invalid(&b3.header.hash()));
+        assert!(n.tree.get(&b4.header.hash()).is_none());
+        // L'ancienne chaîne est intacte : blocs, undo, et elle se prolonge.
+        let raw = n.blocks.get(2).unwrap().unwrap();
+        assert_eq!(Block::parse(&raw).unwrap().header.hash(), a[1]);
+        let a4 = grow(&mut n, a[2], 1, 1);
+        assert_consistent(&mut n, &a4[0], 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restart_after_reorg_keeps_new_tip() {
+        let dir = temp_dir("restart");
+        let mut n = open_node(&dir).unwrap();
+        let a = grow(&mut n, g(), 3, 1);
+        let b = grow(&mut n, a[0], 4, 2);
+        assert_consistent(&mut n, &b[3], 5);
+        drop(n);
+        let n = open_node(&dir).unwrap();
+        let node = Arc::new(Mutex::new(n));
+        let tpl = LocalTemplateSource::new(Arc::clone(&node))
+            .get_block_template()
+            .unwrap();
+        assert_eq!(tpl.height, 6);
+        assert_eq!(tpl.previousblockhash, b[3]);
+        let mut n = node.lock().unwrap();
+        assert_consistent(&mut n, &b[3], 5);
+        assert_eq!(n.tree.best_tip(), b[3]);
+        drop(n);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disconnected_txs_return_to_mempool() {
+        let dir = temp_dir("mempool");
+        let mut n = open_node(&dir).unwrap();
+        let a = grow(&mut n, g(), 101, 1);
+        let first = Block::parse(&n.blocks.get(1).unwrap().unwrap()).unwrap();
+        let spend = Transaction {
+            version: 2,
+            inputs: vec![TxIn {
+                prevout: OutPoint {
+                    txid: first.txs[0].txid(),
+                    vout: 0,
+                },
+                script_sig: vec![],
+                sequence: 0xffff_ffff,
+            }],
+            outputs: vec![TxOut {
+                value: 49 * params::COIN,
+                script_pubkey: crate::address::p2wpkh_script(&[5; 20]),
+            }],
+            witnesses: vec![],
+            lock_time: 0,
+        };
+        let mut with_tx = block_on(&n, &a[100], vec![spend.clone()], 1);
+        with_tx.txs[0].outputs[0].value = 51 * params::COIN; // 50 + 1 de frais
+        with_tx.header.merkle_root = with_tx.compute_merkle_root().0;
+        while !with_tx.header.check_pow() {
+            with_tx.header.nonce += 1;
+        }
+        add_block(&mut n, with_tx).unwrap();
+        assert!(!n.mempool.contains(&spend.txid()));
+        grow(&mut n, a[100], 2, 2);
+        assert_eq!(n.utxo.height(), 103);
+        assert!(n.mempool.contains(&spend.txid()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_parent_block_requested() {
+        let dir = temp_dir("missing");
+        let mut n = open_node(&dir).unwrap();
+        let a = grow(&mut n, g(), 1, 1);
+        let b2 = block_on(&n, &a[0], vec![], 2);
+        n.tree
+            .accept_header(b2.header, crate::consensus::now())
+            .unwrap();
+        let b3 = block_on(&n, &b2.header.hash(), vec![], 2);
+        let res = add_block(&mut n, b3);
+        assert!(
+            matches!(&res, Err(BlockReject::Missing(m)) if *m == vec![b2.header.hash()]),
+            "{res:?}"
+        );
+        // Le bloc manquant arrive : les deux sont connectés.
+        assert!(matches!(
+            add_block(&mut n, b2),
+            Ok(BlockOutcome::Connected(_))
+        ));
+        assert_eq!(n.utxo.height(), 3);
+        // Bloc dont même l'en-tête parent est inconnu.
+        let mut orphan = block_on(&n, &n.tree.best_tip(), vec![], 3);
+        orphan.header.prev_block = [9; 32];
+        assert!(matches!(
+            add_block(&mut n, orphan),
+            Err(BlockReject::UnknownParent)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

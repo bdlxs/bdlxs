@@ -2,7 +2,7 @@
 //! et source locale branchée sur le nœud.
 
 use crate::block::{merkle_root, Block};
-use crate::consensus::{block_reward, check_block_consensus, next_bits};
+use crate::consensus::{block_reward, next_bits};
 use crate::header::{compact_to_target, internal_to_hex, sha256d, Hash256};
 use crate::mempool::Mempool;
 use crate::params;
@@ -59,6 +59,10 @@ pub struct LocalNode {
     pub undos: UndoStore,
     pub utxo: UtxoDb,
     pub mempool: Mempool,
+    /// Tous les en-têtes connus (toutes branches) ; choisit la meilleure chaîne.
+    pub tree: crate::headertree::HeaderTree,
+    /// Blocs reçus hors de la chaîne active (en attente de parent, branches concurrentes).
+    pub side_blocks: crate::chainstate::BlockCache,
     /// Blocs acceptés localement (minés ici) qu'il reste à diffuser aux pairs.
     pub pending_relay: Vec<Block>,
     /// Fin du dernier cycle de synchro réussi ; `None` tant que le nœud n'a jamais atteint la pointe.
@@ -68,7 +72,7 @@ pub struct LocalNode {
 }
 
 /// Vue en lecture seule de l'ensemble UTXO pour le mempool (qui ne fait que lire).
-struct UtxoReadView<'a>(&'a mut UtxoDb);
+pub(crate) struct UtxoReadView<'a>(pub(crate) &'a mut UtxoDb);
 
 impl crate::utxo::CoinMap for UtxoReadView<'_> {
     fn contains_coin(&mut self, op: &OutPoint) -> Result<bool, ConnectError> {
@@ -199,39 +203,21 @@ impl TemplateSource for LocalTemplateSource {
             .check_basic()
             .map_err(|e| format!("check_basic: {e}"))?;
         let mut n = self.node.lock().unwrap();
-        let height = n.utxo.height() + 1;
         if block.header.prev_block != n.utxo.tip() {
             return Err("prev_block ne prolonge pas la pointe".into());
         }
-        let LocalNode {
-            headers,
-            blocks,
-            undos,
-            utxo,
-            mempool,
-            ..
-        } = &mut *n;
-        check_block_consensus(block, height, headers, crate::consensus::now())
-            .map_err(|e| format!("consensus: {e}"))?;
-        let undo = utxo
-            .connect_block_with_mtp(block, height, &mut |h| {
-                HeaderHistory::median_time_past(headers, h)
-            })
-            .map_err(|e| format!("connect_block: {e}"))?;
-        blocks
-            .put(height, &block.serialize(true))
-            .map_err(|e| e.to_string())?;
-        undos.put_undo(height, &undo).map_err(|e| e.to_string())?;
-        HeaderSink::push(headers, block.header, block.header.hash())?;
-        blocks.sync().map_err(|e| e.to_string())?;
-        undos.sync().map_err(|e| e.to_string())?;
-        headers.flush().map_err(|e| e.to_string())?;
-        utxo.flush().map_err(|e| e.to_string())?;
-        mempool.remove_for_block(block);
-        crate::node::set_headers_height(height);
-        crate::node::set_utxo_height(height);
-        n.pending_relay.push(block.clone());
-        Ok(())
+        match crate::chainstate::add_block(&mut n, block.clone()) {
+            Ok(crate::chainstate::BlockOutcome::Connected(_)) => {
+                n.pending_relay.push(block.clone());
+                Ok(())
+            }
+            Ok(crate::chainstate::BlockOutcome::Duplicate) => Err("duplicate".into()),
+            Ok(crate::chainstate::BlockOutcome::Stored) => {
+                Err("bloc gardé hors de la chaîne active".into())
+            }
+            Err(crate::chainstate::BlockReject::Invalid(r)) => Err(r),
+            Err(e) => Err(format!("{e:?}")),
+        }
     }
 }
 

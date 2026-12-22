@@ -173,12 +173,16 @@ pub fn open_node(dir: &Path) -> Result<LocalNode, String> {
     let utxo = UtxoDb::open(&dir.join("utxo.redb")).map_err(|e| format!("utxo.redb : {e}"))?;
     let mut headers = headers;
     reconcile_headers(&mut headers, &mut blocks, &utxo)?;
+    let tree = crate::headertree::HeaderTree::from_store(&mut headers)
+        .map_err(|e| format!("headers.dat : {e}"))?;
     Ok(LocalNode {
         headers,
         blocks,
         undos,
         utxo,
         mempool: Mempool::new(),
+        tree,
+        side_blocks: crate::chainstate::BlockCache::new(),
         pending_relay: Vec::new(),
         synced_at: None,
         solo: true,

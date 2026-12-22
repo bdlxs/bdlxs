@@ -4,6 +4,7 @@
 pub mod address;
 pub mod block;
 pub mod chain;
+pub mod chainstate;
 pub mod consensus;
 pub mod fetch;
 pub mod genesis;
