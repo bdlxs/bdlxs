@@ -142,6 +142,34 @@ impl U256 {
         U256(res)
     }
 
+    pub fn not(self) -> Self {
+        U256([!self.0[0], !self.0[1], !self.0[2], !self.0[3]])
+    }
+
+    /// Soustraction modulo 2^256.
+    pub fn wrapping_sub(self, other: Self) -> Self {
+        self.add(other.not()).add(U256([1, 0, 0, 0]))
+    }
+
+    /// Division entière (division longue bit à bit). `rhs` non nul.
+    pub fn div(self, rhs: Self) -> Self {
+        assert!(rhs != U256::ZERO);
+        let mut quotient = U256::ZERO;
+        let mut rem = U256::ZERO;
+        for i in (0..256).rev() {
+            let carry = rem.0[3] >> 63;
+            rem.shl_bits(1);
+            if (self.0[i / 64] >> (i % 64)) & 1 == 1 {
+                rem.0[0] |= 1;
+            }
+            if carry == 1 || rem >= rhs {
+                rem = rem.wrapping_sub(rhs);
+                quotient.0[i / 64] |= 1 << (i % 64);
+            }
+        }
+        quotient
+    }
+
     pub fn div_u64(self, rhs: u64) -> Self {
         assert!(rhs != 0);
         let mut res = [0u64; 4];

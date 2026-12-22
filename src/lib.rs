@@ -8,6 +8,7 @@ pub mod consensus;
 pub mod fetch;
 pub mod genesis;
 pub mod header;
+pub mod headertree;
 pub mod ibd;
 pub mod mempool;
 pub mod message;

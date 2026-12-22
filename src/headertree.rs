@@ -1,0 +1,629 @@
+//! Arbre des en-têtes connus (toutes branches) et choix de la meilleure chaîne par travail cumulé.
+
+use std::collections::HashMap;
+use std::io;
+
+use crate::consensus::check_header_contextual;
+use crate::header::{BlockHeader, Hash256};
+use crate::pow::{HeaderHistory, U256};
+use crate::store::HeaderStore;
+use crate::sync::HeaderSink;
+
+/// En-têtes gardés au plus hors de la meilleure chaîne.
+pub const MAX_SIDE_HEADERS: usize = 20_000;
+
+/// En-têtes du contexte (LWMA, médiane des temps) copiés d'un coup pour une branche.
+const CONTEXT: u32 = 64;
+
+/// Travail attendu d'un bloc : `2^256 / (cible + 1)`.
+pub fn block_work(bits: u32) -> U256 {
+    let target = U256::from_compact(bits);
+    if target == U256::ZERO {
+        return U256::ZERO;
+    }
+    // 2^256 / (t + 1) = (2^256 - t - 1) / (t + 1) + 1 = !t / (t + 1) + 1
+    let one = U256([1, 0, 0, 0]);
+    target.not().div(target.add(one)).add(one)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Accepted {
+    New,
+    Duplicate,
+}
+
+/// `Invalid` et `ParentInvalid` sont des motifs de bannissement ; les deux autres non.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderReject {
+    UnknownParent,
+    Invalid(&'static str),
+    ParentInvalid,
+    TooManySideHeaders,
+}
+
+struct Entry {
+    header: BlockHeader,
+    height: u32,
+    work: U256,
+    seq: u64,
+    invalid: bool,
+}
+
+pub struct HeaderTree {
+    entries: HashMap<Hash256, Entry>,
+    children: HashMap<Hash256, Vec<Hash256>>,
+    best: Hash256,
+    /// Chaîne active (celle de l'UTXO), indexée par hauteur ; `active[0]` est le genesis.
+    active: Vec<Hash256>,
+    next_seq: u64,
+    max_side: usize,
+}
+
+impl HeaderTree {
+    /// Arbre réduit au genesis du réseau courant.
+    pub fn new_genesis() -> HeaderTree {
+        let genesis = BlockHeader::genesis();
+        let hash = genesis.hash();
+        let mut entries = HashMap::new();
+        entries.insert(
+            hash,
+            Entry {
+                header: genesis,
+                height: 0,
+                work: block_work(genesis.bits),
+                seq: 0,
+                invalid: false,
+            },
+        );
+        HeaderTree {
+            entries,
+            children: HashMap::new(),
+            best: hash,
+            active: vec![hash],
+            next_seq: 1,
+            max_side: MAX_SIDE_HEADERS,
+        }
+    }
+
+    /// Charge la chaîne de `headers.dat` (déjà vérifiée et connectée) comme chaîne active.
+    pub fn from_store(store: &mut HeaderStore) -> io::Result<HeaderTree> {
+        let mut tree = HeaderTree::new_genesis();
+        let mut tip = tree.best;
+        for height in 1..=HeaderSink::height(store) {
+            let header = store.header_at(height)?.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("en-tête {height} manquant"),
+                )
+            })?;
+            if header.prev_block != tip {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("en-tête {height} mal chaîné"),
+                ));
+            }
+            tip = tree.insert(header, block_work(header.bits));
+            tree.active.push(tip);
+        }
+        Ok(tree)
+    }
+
+    /// Insère sans vérification (parent connu). Renvoie le hash.
+    fn insert(&mut self, header: BlockHeader, own_work: U256) -> Hash256 {
+        let hash = header.hash();
+        let parent = &self.entries[&header.prev_block];
+        let (height, work) = (parent.height + 1, parent.work.add(own_work));
+        self.entries.insert(
+            hash,
+            Entry {
+                header,
+                height,
+                work,
+                seq: self.next_seq,
+                invalid: false,
+            },
+        );
+        self.next_seq += 1;
+        self.children
+            .entry(header.prev_block)
+            .or_default()
+            .push(hash);
+        if work > self.entries[&self.best].work {
+            self.best = hash;
+        }
+        hash
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_unchecked(&mut self, header: BlockHeader, own_work: U256) -> Hash256 {
+        self.insert(header, own_work)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_max_side(&mut self, n: usize) {
+        self.max_side = n;
+    }
+
+    fn side_count(&self) -> usize {
+        self.entries.len() - (self.entries[&self.best].height as usize + 1)
+    }
+
+    /// Vérifie l'en-tête dans le contexte de sa propre branche puis l'ajoute.
+    pub fn accept_header(&mut self, h: BlockHeader, now: u32) -> Result<Accepted, HeaderReject> {
+        let hash = h.hash();
+        if let Some(e) = self.entries.get(&hash) {
+            return if e.invalid {
+                Err(HeaderReject::Invalid("known-invalid"))
+            } else {
+                Ok(Accepted::Duplicate)
+            };
+        }
+        let parent = self
+            .entries
+            .get(&h.prev_block)
+            .ok_or(HeaderReject::UnknownParent)?;
+        if parent.invalid {
+            return Err(HeaderReject::ParentInvalid);
+        }
+        let height = parent.height + 1;
+        if h.prev_block != self.best && self.side_count() >= self.max_side {
+            return Err(HeaderReject::TooManySideHeaders);
+        }
+        let mut hist = BranchHistory::new(self, h.prev_block);
+        check_header_contextual(&h, height, &mut hist, now).map_err(HeaderReject::Invalid)?;
+        self.insert(h, block_work(h.bits));
+        Ok(Accepted::New)
+    }
+
+    pub fn best_tip(&self) -> Hash256 {
+        self.best
+    }
+
+    pub fn work(&self, hash: &Hash256) -> Option<U256> {
+        self.entries.get(hash).map(|e| e.work)
+    }
+
+    pub fn height_of(&self, hash: &Hash256) -> Option<u32> {
+        self.entries.get(hash).map(|e| e.height)
+    }
+
+    pub fn get(&self, hash: &Hash256) -> Option<&BlockHeader> {
+        self.entries.get(hash).map(|e| &e.header)
+    }
+
+    pub fn is_invalid(&self, hash: &Hash256) -> bool {
+        self.entries.get(hash).is_some_and(|e| e.invalid)
+    }
+
+    /// Ancêtre de `hash` à la hauteur `height` (≤ hauteur de `hash`).
+    pub fn ancestor(&self, hash: &Hash256, height: u32) -> Option<Hash256> {
+        let mut cur = *hash;
+        let mut e = self.entries.get(&cur)?;
+        if height > e.height {
+            return None;
+        }
+        // Raccourci : sur la chaîne active, l'index donne la réponse directement.
+        if self.active.get(e.height as usize) == Some(&cur) {
+            return self.active.get(height as usize).copied();
+        }
+        while e.height > height {
+            cur = e.header.prev_block;
+            e = self.entries.get(&cur)?;
+            if self.active.get(e.height as usize) == Some(&cur) {
+                return self.active.get(height as usize).copied();
+            }
+        }
+        Some(cur)
+    }
+
+    /// Hauteur de l'ancêtre commun de `from` et `target`, et hashes de `target` à connecter
+    /// au-dessus, dans l'ordre.
+    pub fn branch_from(&self, from: &Hash256, target: &Hash256) -> Option<(u32, Vec<Hash256>)> {
+        let hf = self.height_of(from)?;
+        let ht = self.height_of(target)?;
+        let mut a = self.ancestor(from, hf.min(ht))?;
+        let mut b = self.ancestor(target, hf.min(ht))?;
+        let mut h = hf.min(ht);
+        while a != b {
+            a = self.entries[&a].header.prev_block;
+            b = self.entries[&b].header.prev_block;
+            h -= 1;
+        }
+        let mut path = Vec::with_capacity((ht - h) as usize);
+        let mut cur = *target;
+        while cur != b {
+            path.push(cur);
+            cur = self.entries[&cur].header.prev_block;
+        }
+        path.reverse();
+        Some((h, path))
+    }
+
+    /// Marque `hash` et tous ses descendants invalides, puis recalcule la meilleure pointe.
+    pub fn mark_invalid(&mut self, hash: &Hash256) {
+        let mut stack = vec![*hash];
+        while let Some(cur) = stack.pop() {
+            if let Some(e) = self.entries.get_mut(&cur) {
+                e.invalid = true;
+            }
+            if let Some(kids) = self.children.get(&cur) {
+                stack.extend(kids.iter().copied());
+            }
+        }
+        let mut best = self.active[0];
+        for (h, e) in &self.entries {
+            let b = &self.entries[&best];
+            if !e.invalid && (e.work > b.work || (e.work == b.work && e.seq < b.seq)) {
+                best = *h;
+            }
+        }
+        self.best = best;
+    }
+
+    /// Déclare `tip` (connu) pointe de la chaîne active.
+    pub fn set_active_tip(&mut self, tip: &Hash256) {
+        let Some(height) = self.height_of(tip) else {
+            return;
+        };
+        let mut path = Vec::new();
+        let mut cur = *tip;
+        loop {
+            let h = self.entries[&cur].height as usize;
+            if self.active.get(h) == Some(&cur) {
+                self.active.truncate(h + 1);
+                break;
+            }
+            path.push(cur);
+            cur = self.entries[&cur].header.prev_block;
+        }
+        self.active.extend(path.into_iter().rev());
+        debug_assert_eq!(self.active.len(), height as usize + 1);
+    }
+
+    pub fn active_tip(&self) -> Hash256 {
+        *self.active.last().unwrap()
+    }
+
+    pub fn active_hash_at(&self, height: u32) -> Option<Hash256> {
+        self.active.get(height as usize).copied()
+    }
+
+    /// Locator de `tip` : 10 derniers blocs, puis pas doublés, jusqu'au genesis.
+    pub fn locator(&self, tip: &Hash256) -> Vec<Hash256> {
+        let mut out = Vec::new();
+        let Some(mut height) = self.height_of(tip) else {
+            return vec![self.active[0]];
+        };
+        let mut cur = *tip;
+        let mut step = 1u32;
+        loop {
+            out.push(cur);
+            if height == 0 {
+                break;
+            }
+            if out.len() >= 10 {
+                step *= 2;
+            }
+            height = height.saturating_sub(step);
+            cur = self.ancestor(&cur, height).unwrap();
+        }
+        out
+    }
+
+    /// En-têtes de la chaîne active qui suivent le premier hash du locator présent sur
+    /// elle (le genesis à défaut), jusqu'à `stop` inclus, au plus `max`.
+    pub fn headers_after(
+        &self,
+        locator: &[Hash256],
+        stop: &Hash256,
+        max: usize,
+    ) -> Vec<BlockHeader> {
+        let start = locator
+            .iter()
+            .find_map(|h| {
+                let height = self.height_of(h)?;
+                (self.active_hash_at(height) == Some(*h)).then_some(height)
+            })
+            .unwrap_or(0);
+        let mut out = Vec::new();
+        for height in start + 1..self.active.len() as u32 {
+            if out.len() >= max {
+                break;
+            }
+            let hash = self.active[height as usize];
+            out.push(self.entries[&hash].header);
+            if hash == *stop {
+                break;
+            }
+        }
+        out
+    }
+}
+
+/// Vue d'une branche de l'arbre comme historique d'en-têtes, pour vérifier un en-tête dans le
+/// contexte de son propre parent.
+pub struct BranchHistory<'a> {
+    tree: &'a HeaderTree,
+    tip: Hash256,
+    tip_height: u32,
+    /// Derniers en-têtes de la branche, `recent[0]` à la hauteur `tip_height`.
+    recent: Vec<BlockHeader>,
+}
+
+impl<'a> BranchHistory<'a> {
+    pub fn new(tree: &'a HeaderTree, tip: Hash256) -> BranchHistory<'a> {
+        let tip_height = tree.height_of(&tip).unwrap_or(0);
+        let mut recent = Vec::with_capacity(CONTEXT as usize);
+        let mut cur = tip;
+        while let Some(e) = tree.entries.get(&cur) {
+            recent.push(e.header);
+            if e.height == 0 || recent.len() as u32 >= CONTEXT {
+                break;
+            }
+            cur = e.header.prev_block;
+        }
+        BranchHistory {
+            tree,
+            tip,
+            tip_height,
+            recent,
+        }
+    }
+}
+
+impl HeaderHistory for BranchHistory<'_> {
+    fn height(&self) -> u32 {
+        self.tip_height
+    }
+
+    fn header_at(&mut self, height: u32) -> Option<BlockHeader> {
+        if height > self.tip_height {
+            return None;
+        }
+        let back = (self.tip_height - height) as usize;
+        if let Some(h) = self.recent.get(back) {
+            return Some(*h);
+        }
+        let hash = self.tree.ancestor(&self.tip, height)?;
+        self.tree.get(&hash).copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::header::BlockHeader;
+    use crate::params;
+    use crate::pow::U256;
+
+    const NOW: u32 = 2_000_000_000;
+
+    fn g() -> Hash256 {
+        BlockHeader::genesis().hash()
+    }
+
+    /// En-tête valide au-dessus de `parent` dans l'arbre, marqué `tag` pour distinguer les branches.
+    fn child(tree: &HeaderTree, parent: &Hash256, dt: u32, tag: u8) -> BlockHeader {
+        let p = tree.get(parent).unwrap();
+        let height = tree.height_of(parent).unwrap();
+        let mut hist = BranchHistory::new(tree, *parent);
+        let mut h = BlockHeader {
+            version: 0x2000_0000,
+            prev_block: *parent,
+            merkle_root: [tag; 32],
+            time: p.time + dt,
+            bits: crate::consensus::next_bits(&mut hist, height),
+            nonce: 0,
+        };
+        while !h.check_pow() {
+            h.nonce += 1;
+        }
+        h
+    }
+
+    /// Prolonge `from` de `n` en-têtes acceptés ; renvoie leurs hashes.
+    fn extend(tree: &mut HeaderTree, from: Hash256, n: usize, tag: u8) -> Vec<Hash256> {
+        let mut tip = from;
+        let mut out = Vec::new();
+        for _ in 0..n {
+            let h = child(tree, &tip, 60, tag);
+            tip = h.hash();
+            assert_eq!(tree.accept_header(h, NOW), Ok(Accepted::New));
+            out.push(tip);
+        }
+        out
+    }
+
+    #[test]
+    fn block_work_values() {
+        assert_eq!(block_work(0x1d00ffff), U256([0x1_0001_0001, 0, 0, 0]));
+        assert_eq!(block_work(0x207fffff), U256([2, 0, 0, 0]));
+    }
+
+    #[test]
+    fn longest_is_not_best() {
+        let mut tree = HeaderTree::new_genesis();
+        let gw = tree.work(&g()).unwrap();
+        let mut tip = g();
+        for i in 0..5u32 {
+            let mut h = BlockHeader::genesis();
+            h.prev_block = tip;
+            h.nonce = 100 + i;
+            tip = h.hash();
+            tree.insert_unchecked(h, U256([2, 0, 0, 0]));
+        }
+        let mut tip_b = g();
+        for i in 0..3u32 {
+            let mut h = BlockHeader::genesis();
+            h.prev_block = tip_b;
+            h.nonce = 200 + i;
+            tip_b = h.hash();
+            tree.insert_unchecked(h, U256([10, 0, 0, 0]));
+        }
+        assert_eq!(tree.best_tip(), tip_b);
+        assert_eq!(tree.work(&tip_b), Some(gw.add(U256([30, 0, 0, 0]))));
+        assert_eq!(tree.height_of(&tip), Some(5));
+    }
+
+    #[test]
+    fn tie_keeps_first_seen() {
+        let mut tree = HeaderTree::new_genesis();
+        let a = extend(&mut tree, g(), 3, 1);
+        let b = extend(&mut tree, g(), 3, 2);
+        assert_eq!(tree.work(&a[2]), tree.work(&b[2]));
+        assert_eq!(tree.best_tip(), a[2]);
+        // Un bloc de plus sur B : B gagne.
+        let b4 = extend(&mut tree, b[2], 1, 2);
+        assert_eq!(tree.best_tip(), b4[0]);
+    }
+
+    #[test]
+    fn header_with_wrong_bits_rejected() {
+        let mut tree = HeaderTree::new_genesis();
+        let a = extend(&mut tree, g(), 12, 1);
+        let mut h = child(&tree, &a[11], 60, 1);
+        h.bits = 0x2000ffff;
+        assert_eq!(
+            tree.accept_header(h, NOW),
+            Err(HeaderReject::Invalid("bad-diffbits"))
+        );
+        // Horodatage égal à la médiane des 11 derniers blocs de la branche.
+        let mut h = child(&tree, &a[11], 60, 1);
+        h.time = tree.get(&a[5]).unwrap().time;
+        while !h.check_pow() {
+            h.nonce += 1;
+        }
+        assert_eq!(
+            tree.accept_header(h, NOW),
+            Err(HeaderReject::Invalid("time-too-old"))
+        );
+    }
+
+    #[test]
+    fn context_is_the_branch_not_the_active_chain() {
+        let mut tree = HeaderTree::new_genesis();
+        let mut tip = g();
+        for _ in 0..12 {
+            let h = child(&tree, &tip, 100_000, 1);
+            tip = h.hash();
+            tree.accept_header(h, NOW).unwrap();
+        }
+        // Sur la branche A, la médiane dépasse genesis + 500 000 s ; la branche B part du
+        // genesis, où un horodatage de genesis + 60 s est valide.
+        let b = child(&tree, &g(), 60, 2);
+        assert!(b.time < tree.get(&tip).unwrap().time - 500_000);
+        assert_eq!(tree.accept_header(b, NOW), Ok(Accepted::New));
+    }
+
+    #[test]
+    fn descendants_of_invalid_are_excluded() {
+        let mut tree = HeaderTree::new_genesis();
+        let a = extend(&mut tree, g(), 3, 1);
+        let b = extend(&mut tree, a[0], 4, 2); // b[0] est à la hauteur 2
+        assert_eq!(tree.best_tip(), b[3]);
+        tree.mark_invalid(&b[1]);
+        assert_eq!(tree.best_tip(), a[2]);
+        let h = child(&tree, &b[2], 60, 4);
+        assert_eq!(tree.accept_header(h, NOW), Err(HeaderReject::ParentInvalid));
+        assert_eq!(
+            tree.accept_header(*tree.get(&b[3]).unwrap(), NOW),
+            Err(HeaderReject::Invalid("known-invalid"))
+        );
+        // b[0] reste valide.
+        let h = child(&tree, &b[0], 60, 3);
+        assert_eq!(tree.accept_header(h, NOW), Ok(Accepted::New));
+    }
+
+    #[test]
+    fn duplicate_and_unknown_parent() {
+        let mut tree = HeaderTree::new_genesis();
+        let h = child(&tree, &g(), 60, 1);
+        assert_eq!(tree.accept_header(h, NOW), Ok(Accepted::New));
+        assert_eq!(tree.accept_header(h, NOW), Ok(Accepted::Duplicate));
+        let mut orphan = h;
+        orphan.prev_block = [9; 32];
+        assert_eq!(
+            tree.accept_header(orphan, NOW),
+            Err(HeaderReject::UnknownParent)
+        );
+    }
+
+    #[test]
+    fn branch_from_gives_fork_and_path() {
+        let mut tree = HeaderTree::new_genesis();
+        let a = extend(&mut tree, g(), 5, 1);
+        let b = extend(&mut tree, a[1], 3, 2); // fork à la hauteur 2
+        assert_eq!(tree.branch_from(&a[4], &b[2]), Some((2, b.clone())));
+        assert_eq!(tree.branch_from(&a[4], &a[4]), Some((5, vec![])));
+        assert_eq!(tree.branch_from(&a[1], &a[3]), Some((2, vec![a[2], a[3]])));
+        assert_eq!(tree.branch_from(&a[4], &[9; 32]), None);
+    }
+
+    #[test]
+    fn active_chain_and_headers_after() {
+        let mut tree = HeaderTree::new_genesis();
+        let a = extend(&mut tree, g(), 5, 1);
+        let b = extend(&mut tree, a[1], 1, 2);
+        tree.set_active_tip(&a[4]);
+        assert_eq!(tree.active_tip(), a[4]);
+        assert_eq!(tree.active_hash_at(3), Some(a[2]));
+        let got = tree.headers_after(&[a[2], g()], &[0; 32], 2);
+        assert_eq!(
+            got.iter().map(|h| h.hash()).collect::<Vec<_>>(),
+            vec![a[3], a[4]]
+        );
+        // Un locator qui commence sur une branche concurrente retombe sur l'ancêtre commun.
+        let got = tree.headers_after(&[b[0], a[0], g()], &a[3], 2000);
+        assert_eq!(
+            got.iter().map(|h| h.hash()).collect::<Vec<_>>(),
+            vec![a[1], a[2], a[3]]
+        );
+        // Bascule sur B.
+        tree.set_active_tip(&b[0]);
+        assert_eq!(tree.active_hash_at(3), Some(b[0]));
+        assert_eq!(tree.active_hash_at(2), Some(a[1]));
+        assert_eq!(tree.active_hash_at(4), None);
+        let loc = tree.locator(&a[4]);
+        assert_eq!(loc.first(), Some(&a[4]));
+        assert_eq!(loc.last(), Some(&g()));
+    }
+
+    #[test]
+    fn side_headers_bounded() {
+        let mut tree = HeaderTree::new_genesis();
+        tree.set_max_side(3);
+        extend(&mut tree, g(), 4, 1);
+        extend(&mut tree, g(), 3, 2);
+        let h = child(&tree, &g(), 60, 3);
+        assert_eq!(
+            tree.accept_header(h, NOW),
+            Err(HeaderReject::TooManySideHeaders)
+        );
+        // Prolonger la meilleure chaîne reste toujours possible.
+        let best = tree.best_tip();
+        let h = child(&tree, &best, 60, 1);
+        assert_eq!(tree.accept_header(h, NOW), Ok(Accepted::New));
+    }
+
+    #[test]
+    fn from_store_loads_active_chain() {
+        use crate::store::HeaderStore;
+        use crate::sync::HeaderSink;
+        let dir = std::env::temp_dir().join(format!("monnaie-tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut scratch = HeaderTree::new_genesis();
+        let a = extend(&mut scratch, g(), 4, 1);
+        let mut store = HeaderStore::open(&dir.join("headers.dat")).unwrap();
+        for h in &a {
+            store.push(*scratch.get(h).unwrap(), *h).unwrap();
+        }
+        let tree = HeaderTree::from_store(&mut store).unwrap();
+        assert_eq!(tree.best_tip(), a[3]);
+        assert_eq!(tree.active_tip(), a[3]);
+        assert_eq!(tree.height_of(&a[3]), Some(4));
+        assert_eq!(tree.work(&a[3]), scratch.work(&a[3]));
+        let _ = params::chain();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
