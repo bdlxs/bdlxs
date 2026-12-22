@@ -17,6 +17,8 @@ pub const MAX_STANDARD_TX_SIGOPS_COST: i64 = 16_000;
 pub const MAX_OP_RETURN_RELAY: usize = 83;
 pub const DEFAULT_MIN_RELAY_FEE_PER_KB: i64 = 1_000;
 pub const MAX_MEMPOOL_TXS: usize = 50_000;
+/// Poids total du mempool au plus : dix blocs pleins.
+pub const MAX_MEMPOOL_WEIGHT: usize = 10 * params::MAX_BLOCK_WEIGHT;
 
 /// Flags de script standard (consensus + politique de relais).
 pub const STANDARD_SCRIPT_FLAGS: u32 = CONSENSUS_FLAGS
@@ -172,9 +174,38 @@ pub fn is_standard_tx(tx: &Transaction) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn check_maturity(coin: &Coin, chain_height: u32) -> Result<(), &'static str> {
+    if coin.coinbase && (chain_height + 1).saturating_sub(coin.height) < params::COINBASE_MATURITY {
+        return Err("bad-txns-premature-spend-of-coinbase");
+    }
+    Ok(())
+}
+
+/// Verrou relatif (BIP68) d'une entrée dont la pièce date de `coin_height`, pour le bloc
+/// suivant. Les verrous en temps ne sont pas relayés (politique) : ils demanderaient la
+/// médiane des temps à la hauteur de chaque pièce.
+fn check_relative_lock(
+    tx: &Transaction,
+    sequence: u32,
+    coin_height: u32,
+    chain_height: u32,
+) -> Result<(), &'static str> {
+    if (tx.version as u32) < 2 || sequence & params::SEQUENCE_LOCKTIME_DISABLE_FLAG != 0 {
+        return Ok(());
+    }
+    let blocks = sequence & params::SEQUENCE_LOCKTIME_MASK;
+    if sequence & params::SEQUENCE_LOCKTIME_TYPE_FLAG != 0
+        || coin_height.saturating_add(blocks) > chain_height + 1
+    {
+        return Err("non-BIP68-final");
+    }
+    Ok(())
+}
+
 pub struct Mempool {
     entries: HashMap<Hash256, MempoolEntry>,
     spent: HashMap<OutPoint, Hash256>,
+    total_weight: usize,
     min_relay_fee_per_kb: i64,
 }
 
@@ -189,6 +220,7 @@ impl Mempool {
         Mempool {
             entries: HashMap::new(),
             spent: HashMap::new(),
+            total_weight: 0,
             min_relay_fee_per_kb: DEFAULT_MIN_RELAY_FEE_PER_KB,
         }
     }
@@ -221,20 +253,7 @@ impl Mempool {
         chain_height: u32,
         mtp: u32,
     ) -> Result<Hash256, &'static str> {
-        self.accept(tx, coins, chain_height, mtp, true)
-    }
-
-    fn accept<M: CoinMap>(
-        &mut self,
-        tx: Transaction,
-        coins: &mut M,
-        chain_height: u32,
-        mtp: u32,
-        check_scripts: bool,
-    ) -> Result<Hash256, &'static str> {
-        if self.entries.len() >= MAX_MEMPOOL_TXS {
-            return Err("mempool-full");
-        }
+        self.check_room(tx.weight())?;
         if tx.is_coinbase() {
             return Err("coinbase");
         }
@@ -280,11 +299,8 @@ impl Mempool {
                     .ok_or("missing-inputs")?
             };
 
-            if coin.coinbase
-                && (chain_height + 1).saturating_sub(coin.height) < params::COINBASE_MATURITY
-            {
-                return Err("bad-txns-premature-spend-of-coinbase");
-            }
+            check_maturity(&coin, chain_height)?;
+            check_relative_lock(&tx, inp.sequence, coin.height, chain_height)?;
             if coin.value < 0 || coin.value > params::MAX_MONEY {
                 return Err("bad-txns-inputvalues-outofrange");
             }
@@ -324,52 +340,90 @@ impl Mempool {
         }
 
         for (n, (spk, amount)) in prevs.iter().enumerate() {
-            if check_scripts
-                && script::verify_input(&tx, n, spk, *amount, STANDARD_SCRIPT_FLAGS).is_err()
-            {
+            if script::verify_input(&tx, n, spk, *amount, STANDARD_SCRIPT_FLAGS).is_err() {
                 return Err("mandatory-script-verify-flag-failed");
             }
         }
 
-        for inp in &tx.inputs {
-            self.spent.insert(inp.prevout.clone(), txid);
-        }
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let weight = tx.weight();
-        self.entries.insert(
+        self.insert(MempoolEntry {
             txid,
-            MempoolEntry {
-                txid,
-                tx,
-                fee,
-                weight,
-                vsize,
-                sigops_cost,
-                time_added: now,
-                depends,
-            },
-        );
+            tx,
+            fee,
+            weight,
+            vsize,
+            sigops_cost,
+            time_added: now,
+            depends,
+        });
         Ok(txid)
     }
 
-    /// Remet une transaction qui sortait de ce mempool : tout est revérifié sauf ses scripts
-    /// (le txid d'une entrée engage la sortie dépensée, le résultat ne peut pas changer).
+    /// Remet une entrée sortie de ce mempool par `take_ordered` (parents d'abord), sur une
+    /// autre chaîne : seuls l'existence, la maturité et les verrous de ses entrées ont pu
+    /// changer. Montants et scripts sont engagés par les txid dépensés : rien à recalculer.
     pub fn readmit<M: CoinMap>(
         &mut self,
-        tx: Transaction,
+        mut entry: MempoolEntry,
         coins: &mut M,
         chain_height: u32,
         mtp: u32,
-    ) -> Result<Hash256, &'static str> {
-        self.accept(tx, coins, chain_height, mtp, false)
+    ) -> Result<(), &'static str> {
+        if !entry.tx.is_final(chain_height + 1, mtp) {
+            return Err("non-final");
+        }
+        if self.entries.contains_key(&entry.txid) {
+            return Err("txn-already-in-mempool");
+        }
+        self.check_room(entry.weight)?;
+        entry.depends.clear();
+        for inp in &entry.tx.inputs {
+            if self.spent.contains_key(&inp.prevout) {
+                return Err("txn-mempool-conflict");
+            }
+            let height = if self.entries.contains_key(&inp.prevout.txid) {
+                if !entry.depends.contains(&inp.prevout.txid) {
+                    entry.depends.push(inp.prevout.txid);
+                }
+                chain_height + 1
+            } else {
+                let coin = coins
+                    .get_coin(&inp.prevout)
+                    .map_err(|_| "utxo-error")?
+                    .ok_or("missing-inputs")?;
+                check_maturity(&coin, chain_height)?;
+                coin.height
+            };
+            check_relative_lock(&entry.tx, inp.sequence, height, chain_height)?;
+        }
+        self.insert(entry);
+        Ok(())
     }
 
-    /// Vide le mempool et rend ses transactions, les parents avant leurs enfants.
-    pub fn take_ordered(&mut self) -> Vec<Transaction> {
+    fn check_room(&self, weight: usize) -> Result<(), &'static str> {
+        if self.entries.len() >= MAX_MEMPOOL_TXS || self.total_weight + weight > MAX_MEMPOOL_WEIGHT
+        {
+            return Err("mempool-full");
+        }
+        Ok(())
+    }
+
+    fn insert(&mut self, entry: MempoolEntry) {
+        for inp in &entry.tx.inputs {
+            self.spent.insert(inp.prevout.clone(), entry.txid);
+        }
+        self.total_weight += entry.weight;
+        self.entries.insert(entry.txid, entry);
+    }
+
+    /// Vide le mempool et rend ses entrées, les parents avant leurs enfants.
+    pub fn take_ordered(&mut self) -> Vec<MempoolEntry> {
         self.spent.clear();
+        self.total_weight = 0;
         let mut entries = std::mem::take(&mut self.entries);
         let mut waiting: HashMap<Hash256, usize> = HashMap::new();
         let mut children: HashMap<Hash256, Vec<Hash256>> = HashMap::new();
@@ -393,7 +447,7 @@ impl Mempool {
                     ready.push(c);
                 }
             }
-            out.extend(entries.remove(&txid).map(|e| e.tx));
+            out.extend(entries.remove(&txid));
         }
         out
     }
@@ -420,6 +474,7 @@ impl Mempool {
             let dead = to_remove[idx];
             idx += 1;
             if let Some(entry) = self.entries.remove(&dead) {
+                self.total_weight -= entry.weight;
                 for inp in &entry.tx.inputs {
                     self.spent.remove(&inp.prevout);
                 }
@@ -543,6 +598,109 @@ mod tests {
     }
 
     #[test]
+    fn relative_locks_respected() {
+        // Un bloc refuse un verrou relatif non atteint (BIP68) : une telle transaction dans le
+        // mempool rendrait invalides tous les blocs minés ici.
+        let op = OutPoint {
+            txid: [4; 32],
+            vout: 0,
+        };
+        let try_tx = |version: i32, sequence: u32| {
+            let mut coins: HashMap<OutPoint, Coin> = HashMap::new();
+            coins.insert(
+                op.clone(),
+                Coin {
+                    value: 100_000,
+                    height: 10,
+                    coinbase: false,
+                    script: vec![0x51],
+                },
+            );
+            let tx = Transaction {
+                version,
+                inputs: vec![TxIn {
+                    prevout: op.clone(),
+                    script_sig: vec![],
+                    sequence,
+                }],
+                outputs: vec![TxOut {
+                    value: 50_000,
+                    script_pubkey: crate::address::p2wpkh_script(&[5; 20]),
+                }],
+                witnesses: vec![],
+                lock_time: 0,
+            };
+            Mempool::new().accept_tx(tx, &mut coins, 14, 0).map(|_| ())
+        };
+        let refused = Err("non-BIP68-final");
+        assert_eq!(try_tx(2, 5), Ok(())); // 10 + 5 = bloc suivant (15)
+        assert_eq!(try_tx(2, 6), refused);
+        assert_eq!(try_tx(1, 6), Ok(())); // version 1 : pas de verrou relatif
+        assert_eq!(try_tx(2, 0x8000_0006), Ok(())); // verrou désactivé
+        assert_eq!(try_tx(2, 0x0040_0001), refused); // en temps : refusé par politique
+    }
+
+    #[test]
+    fn readmit_keeps_the_entry_and_checks_inputs() {
+        let op = OutPoint {
+            txid: [4; 32],
+            vout: 0,
+        };
+        let mut coins: HashMap<OutPoint, Coin> = HashMap::new();
+        coins.insert(
+            op.clone(),
+            Coin {
+                value: 100_000,
+                height: 10,
+                coinbase: false,
+                script: vec![0x51],
+            },
+        );
+        let tx = Transaction {
+            version: 2,
+            inputs: vec![TxIn {
+                prevout: op,
+                script_sig: vec![],
+                sequence: 0xffff_ffff,
+            }],
+            outputs: vec![TxOut {
+                value: 50_000,
+                script_pubkey: crate::address::p2wpkh_script(&[5; 20]),
+            }],
+            witnesses: vec![],
+            lock_time: 0,
+        };
+        let mut m = Mempool::new();
+        let weight = tx.weight();
+        m.accept_tx(tx, &mut coins, 14, 0).unwrap();
+        assert_eq!(m.total_weight, weight);
+        let e = m.take_ordered().remove(0);
+        assert_eq!(m.total_weight, 0);
+        m.readmit(e, &mut coins, 14, 0).unwrap();
+        assert_eq!((m.len(), m.total_weight), (1, weight));
+        let e = m.take_ordered().remove(0);
+        assert_eq!(e.fee, 50_000);
+        coins.clear();
+        assert!(m.readmit(e, &mut coins, 14, 0).is_err());
+        assert!(m.is_empty());
+    }
+
+    #[test]
+    fn mempool_weight_is_capped() {
+        let mut m = Mempool::new();
+        m.total_weight = MAX_MEMPOOL_WEIGHT;
+        let mut coins: HashMap<OutPoint, Coin> = HashMap::new();
+        let tx = Transaction {
+            version: 2,
+            inputs: vec![],
+            outputs: vec![],
+            witnesses: vec![],
+            lock_time: 0,
+        };
+        assert_eq!(m.accept_tx(tx, &mut coins, 1, 0), Err("mempool-full"));
+    }
+
+    #[test]
     fn take_ordered_is_linear_and_puts_parents_first() {
         // Longue chaîne de dépendances, les enfants aux frais les plus élevés (pire cas).
         let n = 20_000u32;
@@ -575,7 +733,7 @@ mod tests {
             );
         }
         let t0 = std::time::Instant::now();
-        let order: Vec<u32> = m.take_ordered().iter().map(|t| t.lock_time).collect();
+        let order: Vec<u32> = m.take_ordered().iter().map(|e| e.tx.lock_time).collect();
         assert_eq!(order, (0..n).collect::<Vec<_>>());
         assert!(m.is_empty());
         let took = t0.elapsed();

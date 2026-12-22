@@ -427,11 +427,11 @@ impl Protocol {
         let mut ids: Vec<PeerId> = self.peers.keys().copied().collect();
         ids.sort_unstable();
         let mut asks: HashMap<PeerId, Vec<Inv>> = HashMap::new();
-        // Hauteur jusqu'à laquelle chaque pair a la meilleure chaîne (parcours borné).
+        // Hauteur jusqu'à laquelle chaque pair a la meilleure chaîne.
         let common: HashMap<PeerId, u32> = self
             .peers
             .iter()
-            .filter_map(|(pid, p)| Some((*pid, chainstate::common_with_best(n, &p.best_known?)?)))
+            .filter_map(|(pid, p)| Some((*pid, n.tree.common_with_best(&p.best_known?)?)))
             .collect();
         for hash in missing {
             if already.contains(&hash) {

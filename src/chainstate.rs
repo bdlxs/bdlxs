@@ -258,47 +258,32 @@ fn available_branch(node: &LocalNode, tip: &Hash256) -> Option<(u32, Vec<Hash256
     }
 }
 
-/// Hauteur du dernier bloc de la meilleure chaîne parmi les ancêtres de `tip` ; `None` au-delà
-/// de `MAX_SIDE_BLOCKS` blocs d'écart (parcours borné).
-pub fn common_with_best(node: &LocalNode, tip: &Hash256) -> Option<u32> {
-    let mut cur = *tip;
-    for _ in 0..=MAX_SIDE_BLOCKS {
-        let h = node.tree.height_of(&cur)?;
-        if node.tree.best_hash_at(h) == Some(cur) {
-            return Some(h);
-        }
-        cur = node.tree.get(&cur)?.prev_block;
-    }
-    None
-}
-
-/// Blocs manquants (au plus `max`) de la branche `tip`, si elle a plus de travail que la chaîne
-/// active sans faire partie de la meilleure chaîne (celle-ci : `missing_blocks`).
+/// Premiers blocs manquants (au plus `max`) de la branche `tip`, si elle a plus de travail que
+/// la chaîne active sans faire partie de la meilleure chaîne (celle-ci : `missing_blocks`).
+/// Seuls les `MAX_SIDE_BLOCKS` premiers blocs après le fork comptent, ce qui tient en mémoire :
+/// s'ils ne suffisent pas à dépasser la chaîne active, rien n'est demandé.
 pub fn missing_on_branch(node: &LocalNode, tip: &Hash256, max: usize) -> Vec<Hash256> {
-    let active = node.tree.active_tip();
-    let on_best = node
-        .tree
-        .height_of(tip)
-        .is_none_or(|h| node.tree.best_hash_at(h) == Some(*tip));
-    if on_best || node.tree.work(tip) <= node.tree.work(&active) {
+    let tree = &node.tree;
+    let active_work = tree.work(&tree.active_tip());
+    let Some(height) = tree.height_of(tip) else {
+        return vec![];
+    };
+    if tree.best_hash_at(height) == Some(*tip) || tree.work(tip) <= active_work {
         return vec![];
     }
-    // Parcours borné : une branche qui ne tiendrait pas entière dans `side_blocks` ne pourrait
-    // pas être activée.
+    let Some(fork) = tree.common_with_active(tip) else {
+        return vec![];
+    };
+    let Some(mut cur) = tree.ancestor(tip, height.min(fork + MAX_SIDE_BLOCKS as u32)) else {
+        return vec![];
+    };
+    if tree.work(&cur) <= active_work {
+        return vec![];
+    }
     let mut path = Vec::new();
-    let mut cur = *tip;
-    loop {
-        let (Some(h), Some(header)) = (node.tree.height_of(&cur), node.tree.get(&cur)) else {
-            return vec![];
-        };
-        if node.tree.active_hash_at(h) == Some(cur) {
-            break;
-        }
-        if path.len() == MAX_SIDE_BLOCKS {
-            return vec![];
-        }
+    while tree.height_of(&cur).is_some_and(|h| h > fork) {
         path.push(cur);
-        cur = header.prev_block;
+        cur = tree.get(&cur).unwrap().prev_block;
     }
     path.into_iter()
         .rev()
@@ -662,60 +647,77 @@ mod tests {
     }
 
     #[test]
-    fn overlong_side_branch_is_not_requested() {
+    fn long_side_branch_requested_from_its_start() {
+        // Première synchronisation : la meilleure branche est retenue, l'honnête dépasse
+        // MAX_SIDE_BLOCKS. Elle est demandée depuis le début et connectée au fur et à mesure.
         let dir = temp_dir("longside");
         let mut n = open_node(&dir).unwrap();
         let mut branch = |tag: u8, count: usize| {
             let mut tip = g();
             let mut out = Vec::new();
             for _ in 0..count {
-                let h = block_on(&n, &tip, vec![], tag).header;
-                tip = h.hash();
-                n.tree.accept_header(h, crate::consensus::now()).unwrap();
-                out.push(tip);
+                let b = block_on(&n, &tip, vec![], tag);
+                tip = b.header.hash();
+                n.tree
+                    .accept_header(b.header, crate::consensus::now())
+                    .unwrap();
+                out.push(b);
             }
             out
         };
-        branch(9, MAX_SIDE_BLOCKS + 2);
-        let side = branch(2, MAX_SIDE_BLOCKS + 1);
-        // Trop longue pour tenir entière en mémoire : jamais activable, donc pas demandée.
-        assert!(missing_on_branch(&n, side.last().unwrap(), 16).is_empty());
-        let ok = missing_on_branch(&n, &side[MAX_SIDE_BLOCKS - 1], 16);
-        assert_eq!(ok, side[..16].to_vec());
+        branch(9, 2 * MAX_SIDE_BLOCKS + 2);
+        let side = branch(2, 2 * MAX_SIDE_BLOCKS + 1);
+        let tip = side.last().unwrap().header.hash();
+        let mut got = 0;
+        while got < side.len() {
+            let ask = missing_on_branch(&n, &tip, 16);
+            assert_eq!(ask.first(), Some(&side[got].header.hash()));
+            for _ in &ask {
+                add_block(&mut n, side[got].clone()).unwrap();
+                got += 1;
+            }
+        }
+        assert_consistent(&mut n, &tip, side.len() as u32);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn readmitted_txs_skip_scripts_but_not_inputs() {
-        let dir = temp_dir("readmit");
+    fn side_branch_that_cannot_win_in_memory_is_not_requested() {
+        let dir = temp_dir("nowin");
         let mut n = open_node(&dir).unwrap();
-        let cb = |n: &mut LocalNode, h: u32| {
-            Block::parse(&n.blocks.get(h).unwrap().unwrap())
-                .unwrap()
-                .txs[0]
-                .txid()
+        grow(&mut n, g(), MAX_SIDE_BLOCKS + 2, 1);
+        let mut branch = |tag: u8, count: usize| {
+            let mut tip = g();
+            for _ in 0..count {
+                let h = block_on(&n, &tip, vec![], tag).header;
+                tip = h.hash();
+                n.tree.accept_header(h, crate::consensus::now()).unwrap();
+            }
+            tip
         };
-        grow(&mut n, g(), 101, 1);
-        let tx = |txid: Hash256| Transaction {
-            version: 2,
-            inputs: vec![TxIn {
-                prevout: OutPoint { txid, vout: 0 },
-                script_sig: vec![0x00], // laisse 0 puis OP_TRUE : pile non propre
-                sequence: 0xffff_ffff,
-            }],
-            outputs: vec![TxOut {
-                value: 49 * params::COIN,
-                script_pubkey: crate::address::p2wpkh_script(&[5; 20]),
-            }],
-            witnesses: vec![vec![vec![1]]], // témoin inattendu : script refusé
-            lock_time: 0,
+        branch(9, MAX_SIDE_BLOCKS + 5);
+        let side = branch(2, MAX_SIDE_BLOCKS + 4);
+        assert!(missing_on_branch(&n, &side, 16).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn peer_far_from_best_still_shares_common_blocks() {
+        let dir = temp_dir("common");
+        let mut n = open_node(&dir).unwrap();
+        let base = *grow(&mut n, g(), 5, 1).last().unwrap();
+        let mut branch = |tag: u8, count: usize| {
+            let mut tip = base;
+            for _ in 0..count {
+                let h = block_on(&n, &tip, vec![], tag).header;
+                tip = h.hash();
+                n.tree.accept_header(h, crate::consensus::now()).unwrap();
+            }
+            tip
         };
-        let t = tx(cb(&mut n, 1));
-        let LocalNode { mempool, utxo, .. } = &mut n;
-        let v = &mut UtxoReadView(utxo);
-        assert!(mempool.accept_tx(t.clone(), v, 101, 0).is_err());
-        assert!(mempool.readmit(t, v, 101, 0).is_ok());
-        assert!(mempool.readmit(tx([8; 32]), v, 101, 0).is_err());
+        branch(9, 2 * MAX_SIDE_BLOCKS + 2);
+        let side = branch(2, 2 * MAX_SIDE_BLOCKS);
+        assert_eq!(n.tree.common_with_best(&side), Some(5));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

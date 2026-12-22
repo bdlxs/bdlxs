@@ -48,10 +48,23 @@ pub enum HeaderReject {
 
 struct Entry {
     header: BlockHeader,
+    /// Ancêtre lointain (hauteur `skip_height`) : remontée en O(log n). Toujours présent :
+    /// seules des feuilles ou des sous-arbres entiers sont retirés.
+    skip: Hash256,
     height: u32,
     work: U256,
     seq: u64,
     invalid: bool,
+}
+
+/// Hauteur visée par le pointeur de saut d'un en-tête (même schéma que Bitcoin Core).
+fn skip_height(height: u32) -> u32 {
+    let clear_lowest = |n: u32| n & n.wrapping_sub(1);
+    match height {
+        0 | 1 => 0,
+        h if h % 2 == 1 => clear_lowest(clear_lowest(h - 1)) + 1,
+        h => clear_lowest(h),
+    }
 }
 
 pub struct HeaderTree {
@@ -82,6 +95,7 @@ impl HeaderTree {
             hash,
             Entry {
                 header: genesis,
+                skip: hash,
                 height: 0,
                 work: block_work(genesis.bits),
                 seq: 0,
@@ -131,10 +145,14 @@ impl HeaderTree {
         let hash = header.hash();
         let parent = &self.entries[&header.prev_block];
         let (height, work) = (parent.height + 1, parent.work.add(own_work));
+        let skip = self
+            .ancestor(&header.prev_block, skip_height(height))
+            .unwrap_or(header.prev_block);
         self.entries.insert(
             hash,
             Entry {
                 header,
+                skip,
                 height,
                 work,
                 seq: self.next_seq,
@@ -311,7 +329,10 @@ impl HeaderTree {
             return self.best_chain.get(height as usize).copied();
         }
         while e.height > height {
-            cur = e.header.prev_block;
+            let (skip, skip_prev) = (skip_height(e.height), skip_height(e.height - 1));
+            let jump =
+                skip == height || (skip > height && !(skip_prev + 2 < skip && skip_prev >= height));
+            cur = if jump { e.skip } else { e.header.prev_block };
             e = self.entries.get(&cur)?;
             if self.active.get(e.height as usize) == Some(&cur) {
                 return self.active.get(height as usize).copied();
@@ -397,6 +418,34 @@ impl HeaderTree {
     /// Hash de la meilleure chaîne à la hauteur `height`.
     pub fn best_hash_at(&self, height: u32) -> Option<Hash256> {
         self.best_chain.get(height as usize).copied()
+    }
+
+    /// Hauteur du dernier ancêtre commun de `tip` et de la chaîne active.
+    pub fn common_with_active(&self, tip: &Hash256) -> Option<u32> {
+        self.common_with(&self.active, tip)
+    }
+
+    /// Hauteur du dernier ancêtre commun de `tip` et de la meilleure chaîne.
+    pub fn common_with_best(&self, tip: &Hash256) -> Option<u32> {
+        self.common_with(&self.best_chain, tip)
+    }
+
+    /// Recherche dichotomique : `chain` et `tip` partagent tout jusqu'à leur fork, rien après.
+    fn common_with(&self, chain: &[Hash256], tip: &Hash256) -> Option<u32> {
+        let top = self.height_of(tip)?.min(chain.len() as u32 - 1);
+        if chain[top as usize] == self.ancestor(tip, top)? {
+            return Some(top);
+        }
+        let (mut same, mut differ) = (0, top);
+        while differ - same > 1 {
+            let mid = same + (differ - same) / 2;
+            if chain[mid as usize] == self.ancestor(tip, mid)? {
+                same = mid;
+            } else {
+                differ = mid;
+            }
+        }
+        Some(same)
     }
 
     /// Hauteur du dernier bloc commun à la chaîne active et à la meilleure chaîne.
@@ -700,6 +749,47 @@ mod tests {
             tree.accept_header(orphan, NOW),
             Err(HeaderReject::UnknownParent)
         );
+    }
+
+    #[test]
+    fn ancestor_follows_skips_on_side_branches() {
+        assert_eq!(
+            [0, 1, 2, 3, 4, 7, 8, 100].map(skip_height),
+            [0, 0, 0, 1, 0, 1, 0, 96]
+        );
+        let mut t = HeaderTree::new_genesis();
+        let genesis = t.active_tip();
+        let mut branches = Vec::new();
+        for tag in 0..2u8 {
+            // La seconde branche part de la hauteur 40 de la première.
+            let mut hashes: Vec<Hash256> = match tag {
+                0 => vec![genesis],
+                _ => {
+                    let first: &Vec<Hash256> = &branches[0];
+                    first[..=40].to_vec()
+                }
+            };
+            while hashes.len() <= 200 {
+                let prev = *hashes.last().unwrap();
+                let mut h = *t.get(&prev).unwrap();
+                h.prev_block = prev;
+                h.merkle_root = [tag; 32];
+                h.time += 60;
+                t.insert(h, block_work(h.bits));
+                hashes.push(h.hash());
+            }
+            branches.push(hashes);
+        }
+        for b in &branches {
+            for top in [41usize, 150, 200] {
+                for h in 0..=top {
+                    assert_eq!(t.ancestor(&b[top], h as u32), Some(b[h]));
+                }
+            }
+        }
+        assert_eq!(t.common_with_best(&branches[1][200]), Some(40));
+        assert_eq!(t.common_with_active(&branches[1][200]), Some(0));
+        assert_eq!(t.common_with_best(&branches[0][150]), Some(150));
     }
 
     #[test]
