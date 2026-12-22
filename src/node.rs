@@ -133,15 +133,40 @@ pub struct NodeConfig {
     pub stratum: Option<PoolConfig>,
 }
 
+fn network_name() -> &'static str {
+    match crate::params::chain().network {
+        crate::params::Network::Main => "main",
+        crate::params::Network::Regtest => "regtest",
+    }
+}
+
 pub fn open_node(dir: &Path) -> Result<LocalNode, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let net_file = dir.join("network");
+    match std::fs::read_to_string(&net_file) {
+        Ok(found) if found.trim() == network_name() => {}
+        Ok(found) => {
+            return Err(format!(
+                "{} : dossier de données d'un autre réseau ({}, attendu {})",
+                dir.display(),
+                found.trim(),
+                network_name()
+            ))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            std::fs::write(&net_file, format!("{}\n", network_name()))
+                .map_err(|e| format!("{} : {e}", net_file.display()))?;
+        }
+        Err(e) => return Err(format!("{} : {e}", net_file.display())),
+    }
     let headers =
         HeaderStore::open(&dir.join("headers.dat")).map_err(|e| format!("headers.dat : {e}"))?;
-    let mut blocks =
-        BlockStore::open(&dir.join("blocks")).map_err(|e| format!("blocks/ : {e}"))?;
+    let mut blocks = BlockStore::open(&dir.join("blocks")).map_err(|e| format!("blocks/ : {e}"))?;
     if !blocks.have(0) {
         let g = crate::genesis::genesis_block(crate::params::chain());
-        blocks.put(0, &g.serialize(true)).map_err(|e| format!("genesis : {e}"))?;
+        blocks
+            .put(0, &g.serialize(true))
+            .map_err(|e| format!("genesis : {e}"))?;
         blocks.sync().map_err(|e| format!("genesis : {e}"))?;
     }
     let undos = UndoStore::open(&dir.join("undo")).map_err(|e| format!("undo/ : {e}"))?;
@@ -154,6 +179,7 @@ pub fn open_node(dir: &Path) -> Result<LocalNode, String> {
         mempool: Mempool::new(),
         pending_relay: Vec::new(),
         synced_at: None,
+        solo: true,
     })
 }
 
@@ -351,7 +377,12 @@ pub fn relay_block(addr: SocketAddr, block: &Block) -> io::Result<()> {
 }
 
 pub fn run(cfg: NodeConfig) -> Result<(), String> {
-    let node = Arc::new(Mutex::new(open_node(&cfg.data_dir)?));
+    let mut opened = open_node(&cfg.data_dir)?;
+    opened.solo = cfg.peers.is_empty();
+    if opened.solo {
+        eprintln!("mode solo : aucun pair configuré, le nœud mine seul");
+    }
+    let node = Arc::new(Mutex::new(opened));
     let mut peer_mgr = PeerManager::new(cfg.peers.clone());
     {
         let n = node.lock().unwrap();
@@ -393,6 +424,11 @@ pub fn run(cfg: NodeConfig) -> Result<(), String> {
     }
 
     loop {
+        if node.lock().unwrap().solo {
+            node.lock().unwrap().pending_relay.clear();
+            std::thread::sleep(Duration::from_secs(15));
+            continue;
+        }
         if let Err(e) = sync_cycle(&node, &mut peer_mgr) {
             eprintln!("cycle de synchro : {e}");
             std::thread::sleep(Duration::from_secs(10));
@@ -446,6 +482,247 @@ mod tests {
         // Rouvrir ne réécrit rien et garde le même état.
         let mut n = open_node(&dir).unwrap();
         assert_eq!(n.blocks.get(0).unwrap(), Some(g.serialize(true)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    use crate::block::encode_bip34_height;
+    use crate::mining::{dispatch_rpc, to_hex, TemplateSource};
+    use crate::tx::{OutPoint, Transaction, TxIn, TxOut};
+    use serde_json::json;
+
+    const PAYOUT: [u8; 1] = [0x51]; // OP_TRUE : dépensable sans signature, pour les tests
+
+    fn coinbase(height: u32, value: i64, extra: u8) -> Transaction {
+        Transaction {
+            version: 1,
+            inputs: vec![TxIn {
+                prevout: OutPoint {
+                    txid: [0; 32],
+                    vout: 0xffff_ffff,
+                },
+                script_sig: [encode_bip34_height(height), vec![extra]].concat(),
+                sequence: 0xffff_ffff,
+            }],
+            outputs: vec![TxOut {
+                value,
+                script_pubkey: PAYOUT.to_vec(),
+            }],
+            witnesses: vec![],
+            lock_time: 0,
+        }
+    }
+
+    /// Construit et mine (CPU, regtest) un bloc sur le template courant.
+    fn mine_block(src: &mut LocalTemplateSource, extra: u8) -> Block {
+        let tpl = src.get_block_template().unwrap();
+        let mut txs = vec![coinbase(tpl.height, tpl.coinbasevalue, extra)];
+        txs.extend(tpl.transactions.iter().map(|t| t.tx.clone()));
+        let mut b = Block {
+            header: crate::header::BlockHeader {
+                version: tpl.version,
+                prev_block: tpl.previousblockhash,
+                merkle_root: [0; 32],
+                time: tpl.curtime,
+                bits: tpl.bits,
+                nonce: 0,
+            },
+            txs,
+        };
+        b.header.merkle_root = b.compute_merkle_root().0;
+        while !b.header.check_pow() {
+            b.header.nonce += 1;
+        }
+        b
+    }
+
+    fn source(dir: &std::path::Path) -> (Arc<Mutex<LocalNode>>, LocalTemplateSource) {
+        let node = Arc::new(Mutex::new(open_node(dir).unwrap()));
+        let src = LocalTemplateSource::new(Arc::clone(&node));
+        (node, src)
+    }
+
+    #[test]
+    fn solo_node_serves_template_without_peers() {
+        let dir = temp_dir("solo");
+        let (node, mut src) = source(&dir);
+        let info = dispatch_rpc("getblockchaininfo", &json!([]), &node).unwrap();
+        assert_eq!(info["initialblockdownload"], false);
+        assert_eq!(info["chain"], "regtest");
+        let tpl = src.get_block_template().unwrap();
+        assert_eq!(tpl.height, 1);
+        assert_eq!(tpl.bits, params::chain().start_bits);
+        assert_eq!(tpl.version, 0x2000_0000);
+        assert_eq!(tpl.coinbasevalue, 50 * params::COIN);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mined_block_extends_chain() {
+        let dir = temp_dir("extend");
+        let (node, mut src) = source(&dir);
+        let b = mine_block(&mut src, 0);
+        src.submit_block(&b).unwrap();
+        let mut n = node.lock().unwrap();
+        assert_eq!(n.utxo.height(), 1);
+        assert_eq!(n.utxo.tip(), b.header.hash());
+        let coins = n.utxo.scan_script(&PAYOUT).unwrap();
+        assert_eq!(coins.len(), 1);
+        assert_eq!(coins[0].1.value, 50 * params::COIN);
+        assert!(coins[0].1.coinbase);
+        drop(n);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restart_keeps_tip() {
+        let dir = temp_dir("restart");
+        let tip = {
+            let (node, mut src) = source(&dir);
+            for i in 0..5 {
+                let b = mine_block(&mut src, i);
+                src.submit_block(&b).unwrap();
+            }
+            let n = node.lock().unwrap();
+            n.utxo.tip()
+        };
+        let (node, mut src) = source(&dir);
+        {
+            let n = node.lock().unwrap();
+            assert_eq!(n.utxo.height(), 5);
+            assert_eq!(HeaderSink::height(&n.headers), 5);
+            assert_eq!(n.utxo.tip(), tip);
+        }
+        let tpl = src.get_block_template().unwrap();
+        assert_eq!(tpl.height, 6);
+        assert_eq!(tpl.previousblockhash, tip);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_block_rejected() {
+        let dir = temp_dir("stale");
+        let (node, mut src) = source(&dir);
+        let first = mine_block(&mut src, 1);
+        let second = mine_block(&mut src, 2);
+        src.submit_block(&first).unwrap();
+        let err = src.submit_block(&second).unwrap_err();
+        assert!(err.contains("prev_block"), "{err}");
+        assert_eq!(node.lock().unwrap().utxo.height(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wrong_network_datadir() {
+        let dir = temp_dir("network");
+        drop(open_node(&dir).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("network")).unwrap().trim(),
+            "regtest"
+        );
+        std::fs::write(dir.join("network"), "main\n").unwrap();
+        let err = open_node(&dir).err().unwrap();
+        assert!(
+            err.contains("dossier de données d'un autre réseau"),
+            "{err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn listunspent_marks_immature_coinbase() {
+        let dir = temp_dir("listunspent");
+        let (node, mut src) = source(&dir);
+        let list = |node: &Arc<Mutex<LocalNode>>| {
+            dispatch_rpc("listunspent", &json!([[to_hex(&PAYOUT)]]), node).unwrap()
+        };
+        let b = mine_block(&mut src, 0);
+        src.submit_block(&b).unwrap();
+        let l = list(&node);
+        assert_eq!(l.as_array().unwrap().len(), 1);
+        assert_eq!(l[0]["confirmations"], 1);
+        assert_eq!(l[0]["coinbase"], true);
+        assert_eq!(l[0]["spendable"], false);
+        assert_eq!(l[0]["value"], 50 * params::COIN);
+        for i in 0..100u32 {
+            let b = mine_block(&mut src, (i % 250) as u8 + 1);
+            src.submit_block(&b).unwrap();
+        }
+        let l = list(&node);
+        let first = l
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["height"] == 1)
+            .unwrap();
+        assert_eq!(first["confirmations"], 101);
+        assert_eq!(first["spendable"], true);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sendrawtransaction_enters_mempool_and_next_block() {
+        let dir = temp_dir("sendraw");
+        let (node, mut src) = source(&dir);
+        let first = mine_block(&mut src, 0);
+        src.submit_block(&first).unwrap();
+        let spend = Transaction {
+            version: 2,
+            inputs: vec![TxIn {
+                prevout: OutPoint {
+                    txid: first.txs[0].txid(),
+                    vout: 0,
+                },
+                script_sig: vec![],
+                sequence: 0xffff_ffff,
+            }],
+            outputs: vec![TxOut {
+                value: 49 * params::COIN,
+                script_pubkey: crate::address::p2wpkh_script(&[5; 20]),
+            }],
+            witnesses: vec![],
+            lock_time: 0,
+        };
+        let raw = json!([to_hex(&spend.serialize(true))]);
+        // Coinbase pas encore mûre : refusée, rien n'entre dans le mempool.
+        assert!(dispatch_rpc("sendrawtransaction", &raw, &node).is_err());
+        for i in 0..99u32 {
+            let b = mine_block(&mut src, (i % 250) as u8 + 1);
+            src.submit_block(&b).unwrap();
+        }
+        let txid = dispatch_rpc("sendrawtransaction", &raw, &node).unwrap();
+        assert_eq!(txid, json!(crate::header::internal_to_hex(&spend.txid())));
+        let b = mine_block(&mut src, 0);
+        assert_eq!(b.txs.len(), 2);
+        src.submit_block(&b).unwrap();
+        let mut n = node.lock().unwrap();
+        assert_eq!(
+            n.utxo
+                .scan_script(&crate::address::p2wpkh_script(&[5; 20]))
+                .unwrap()
+                .len(),
+            1
+        );
+        drop(n);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rpc_rejects_oversized_body() {
+        let dir = temp_dir("rpcsize");
+        let (node, _src) = source(&dir);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let t = std::thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            crate::mining::handle_rpc_conn(s, node)
+        });
+        let mut c = std::net::TcpStream::connect(addr).unwrap();
+        use std::io::{Read, Write};
+        c.write_all(b"POST / HTTP/1.1\r\nContent-Length: 999999999999\r\n\r\n")
+            .unwrap();
+        let mut resp = String::new();
+        let _ = c.read_to_string(&mut resp);
+        assert!(t.join().unwrap().is_err() || resp.contains("413"), "{resp}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

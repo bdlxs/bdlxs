@@ -38,15 +38,15 @@ pub struct ChainParams {
 
 static MAIN: ChainParams = ChainParams {
     network: Network::Main,
-    name: "nouvelle-monnaie", // À CHOISIR
-    ticker: "MNA",            // À CHOISIR
+    name: "nouvelle-monnaie",        // À CHOISIR
+    ticker: "MNA",                   // À CHOISIR
     magic: [0xb3, 0x7a, 0xe1, 0x5d], // À CHOISIR
-    p2p_port: 39735,          // À CHOISIR
-    rpc_port: 39736,          // À CHOISIR
-    stratum_port: 39737,      // À CHOISIR
-    pubkey_prefix: 50,        // À CHOISIR
-    script_prefix: 55,        // À CHOISIR
-    bech32_hrp: "mna",        // À CHOISIR
+    p2p_port: 39735,                 // À CHOISIR
+    rpc_port: 39736,                 // À CHOISIR
+    stratum_port: 39737,             // À CHOISIR
+    pubkey_prefix: 50,               // À CHOISIR
+    script_prefix: 55,               // À CHOISIR
+    bech32_hrp: "mna",               // À CHOISIR
     pow_limit_bits: 0x1d00ffff,
     start_bits: 0x1b04b0ed, // difficulté 13 970 : ~1 TH/s pour un bloc par minute
     genesis_time: 0,
@@ -70,12 +70,12 @@ static REGTEST: ChainParams = ChainParams {
     bech32_hrp: "rmna",
     pow_limit_bits: 0x207fffff,
     start_bits: 0x207fffff,
-    genesis_time: 1_798_000_000,
+    genesis_time: 1_765_000_000,
     genesis_bits: 0x207fffff,
-    genesis_nonce: 0,
+    genesis_nonce: 10,
     genesis_message: "regtest",
     genesis_merkle_root: "c2d12c0f3768d4a7c244d41d289ec6632eabee7490441a5fd03e78dc19d8cb4e",
-    genesis_hash: "06d10efa60accb9529e8713c3b50e40662bafa7604f3adc0ff1dd31fa4e46bc7",
+    genesis_hash: "25e5a5f0eceb1de561f1423a51aec14807fbc54fb6d9521ac2ad6729c2290ce8",
 };
 
 static SELECTED: OnceLock<Network> = OnceLock::new();
@@ -95,7 +95,11 @@ pub fn params_for(network: Network) -> &'static ChainParams {
 
 /// Paramètres du réseau courant. Sans `select()`, le réseau principal (regtest sous `cargo test`).
 pub fn chain() -> &'static ChainParams {
-    let default = if cfg!(test) { Network::Regtest } else { Network::Main };
+    let default = if cfg!(test) {
+        Network::Regtest
+    } else {
+        Network::Main
+    };
     params_for(*SELECTED.get().unwrap_or(&default))
 }
 
@@ -148,7 +152,9 @@ mod tests {
         assert_eq!(block_subsidy(2_102_399), 50 * COIN);
         assert_eq!(block_subsidy(2_102_400), 25 * COIN);
         assert_eq!(block_subsidy(64 * 2_102_400), 0);
-        let total: i64 = (0..64u32).map(|i| block_subsidy(i * HALVING_INTERVAL) * HALVING_INTERVAL as i64).sum();
+        let total: i64 = (0..64u32)
+            .map(|i| block_subsidy(i * HALVING_INTERVAL) * HALVING_INTERVAL as i64)
+            .sum();
         assert!((total - 210_240_000 * COIN).abs() <= COIN, "{total}");
         assert!(total <= MAX_MONEY);
     }
@@ -179,7 +185,11 @@ mod tests {
             }
             assert_ne!(p.pubkey_prefix, p.script_prefix);
         }
-        for (a, b) in [(m.p2p_port, r.p2p_port), (m.rpc_port, r.rpc_port), (m.stratum_port, r.stratum_port)] {
+        for (a, b) in [
+            (m.p2p_port, r.p2p_port),
+            (m.rpc_port, r.rpc_port),
+            (m.stratum_port, r.stratum_port),
+        ] {
             assert_ne!(a, b);
         }
     }

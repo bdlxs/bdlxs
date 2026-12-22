@@ -19,11 +19,17 @@ pub fn genesis_coinbase(message: &str) -> Transaction {
     Transaction {
         version: 1,
         inputs: vec![TxIn {
-            prevout: OutPoint { txid: [0; 32], vout: 0xffff_ffff },
+            prevout: OutPoint {
+                txid: [0; 32],
+                vout: 0xffff_ffff,
+            },
             script_sig,
             sequence: 0xffff_ffff,
         }],
-        outputs: vec![TxOut { value: 50 * params::COIN, script_pubkey: vec![0x6a] }],
+        outputs: vec![TxOut {
+            value: 50 * params::COIN,
+            script_pubkey: vec![0x6a],
+        }],
         witnesses: vec![],
         lock_time: 0,
     }
@@ -45,7 +51,10 @@ pub fn genesis_header(p: &ChainParams, time: u32, message: &str) -> BlockHeader 
 pub fn genesis_block(p: &ChainParams) -> Block {
     let mut header = genesis_header(p, p.genesis_time, p.genesis_message);
     header.nonce = p.genesis_nonce;
-    Block { header, txs: vec![genesis_coinbase(p.genesis_message)] }
+    Block {
+        header,
+        txs: vec![genesis_coinbase(p.genesis_message)],
+    }
 }
 
 /// Cherche un nonce valide pour `genesis_bits` (CPU, tous les nonces de 0 à 2^32 - 1).
@@ -73,7 +82,10 @@ mod tests {
         let p = params_for(Network::Regtest);
         let g = genesis_block(p);
         assert_eq!(internal_to_hex(&g.header.hash()), p.genesis_hash);
-        assert_eq!(internal_to_hex(&g.header.merkle_root), p.genesis_merkle_root);
+        assert_eq!(
+            internal_to_hex(&g.header.merkle_root),
+            p.genesis_merkle_root
+        );
         assert_eq!(g.header, BlockHeader::genesis());
         assert!(g.header.check_pow());
         assert_eq!(g.check_basic(), Ok(()));

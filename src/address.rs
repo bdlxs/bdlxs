@@ -146,14 +146,12 @@ pub fn script_from_address(addr: &str) -> Result<Vec<u8>, String> {
         script.push(0x87);
         Ok(script)
     } else {
-        Err(format!(
-            "préfixe d'adresse {ver} inconnu sur ce réseau"
-        ))
+        Err(format!("préfixe d'adresse {ver} inconnu sur ce réseau"))
     }
 }
 
 fn bech32_v0_script(addr: &str, hrp: &str) -> Result<Vec<u8>, String> {
-        let lower = addr.to_ascii_lowercase();
+    let lower = addr.to_ascii_lowercase();
     if addr != lower && addr != addr.to_ascii_uppercase() {
         return Err("bech32 : casse mélangée".into());
     }
@@ -218,7 +216,6 @@ fn bech32_v0_script(addr: &str, hrp: &str) -> Result<Vec<u8>, String> {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,7 +233,10 @@ mod tests {
             .unwrap()
             .try_into()
             .unwrap();
-        assert_eq!(encode_p2wpkh("bc", &h), "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");
+        assert_eq!(
+            encode_p2wpkh("bc", &h),
+            "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
+        );
         assert_eq!(
             bech32_v0_script("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "bc"),
             Ok(p2wpkh_script(&h))
@@ -274,7 +274,10 @@ mod tests {
     fn base58_p2pkh_and_p2sh() {
         let h = [3u8; 20];
         let p2pkh = encode_base58check(params::chain().pubkey_prefix, &h);
-        assert_eq!(decode_base58check(&p2pkh), Some((params::chain().pubkey_prefix, h)));
+        assert_eq!(
+            decode_base58check(&p2pkh),
+            Some((params::chain().pubkey_prefix, h))
+        );
         assert_eq!(script_from_address(&p2pkh), Ok(p2pkh_script(&h)));
         let p2sh = encode_base58check(params::chain().script_prefix, &h);
         let mut want = vec![0xa9, 20];

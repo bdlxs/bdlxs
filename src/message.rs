@@ -172,7 +172,13 @@ mod tests {
     #[test]
     fn message_roundtrip() {
         let mut out = Vec::new();
-        write_message(&mut out, crate::params::chain().magic, "ping", &[1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+        write_message(
+            &mut out,
+            crate::params::chain().magic,
+            "ping",
+            &[1, 2, 3, 4, 5, 6, 7, 8],
+        )
+        .unwrap();
         let (cmd, payload) = read_message(&mut &out[..], crate::params::chain().magic).unwrap();
         assert_eq!(cmd, "ping");
         assert_eq!(payload, vec![1, 2, 3, 4, 5, 6, 7, 8]);

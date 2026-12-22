@@ -165,11 +165,19 @@ mod tests {
         let t = T0 + 21 * TARGET_SPACING;
         for ok in [0x2000_0000u32, 0x3fff_e000] {
             let h = next_header(&mut hist, t, ok as i32);
-            assert_eq!(check_header_contextual(&h, 21, &mut hist, t), Ok(()), "{ok:#x}");
+            assert_eq!(
+                check_header_contextual(&h, 21, &mut hist, t),
+                Ok(()),
+                "{ok:#x}"
+            );
         }
         for bad in [0x0000_0000u32, 0x4000_0000, 0x6000_0000] {
             let h = next_header(&mut hist, t, bad as i32);
-            assert_eq!(check_header_contextual(&h, 21, &mut hist, t), Err("bad-version"), "{bad:#x}");
+            assert_eq!(
+                check_header_contextual(&h, 21, &mut hist, t),
+                Err("bad-version"),
+                "{bad:#x}"
+            );
         }
     }
 
@@ -207,7 +215,10 @@ mod tests {
         assert_eq!(check_header_contextual(&h, 201, &mut hist, late), Ok(()));
         hist.0.push(h);
         let after = target(next_bits(&mut hist, 201));
-        assert!(after > before, "la difficulté doit baisser après une longue pause");
+        assert!(
+            after > before,
+            "la difficulté doit baisser après une longue pause"
+        );
     }
 
     #[test]
@@ -223,9 +234,15 @@ mod tests {
         let mtp = hist.median_time_past(20);
         let now = T0 + 21 * TARGET_SPACING;
         let at_mtp = next_header(&mut hist, mtp, 0x2000_0000);
-        assert_eq!(check_header_contextual(&at_mtp, 21, &mut hist, now), Err("time-too-old"));
+        assert_eq!(
+            check_header_contextual(&at_mtp, 21, &mut hist, now),
+            Err("time-too-old")
+        );
         let too_new = next_header(&mut hist, now + 601, 0x2000_0000);
-        assert_eq!(check_header_contextual(&too_new, 21, &mut hist, now), Err("time-too-new"));
+        assert_eq!(
+            check_header_contextual(&too_new, 21, &mut hist, now),
+            Err("time-too-new")
+        );
         let edge = next_header(&mut hist, now + 600, 0x2000_0000);
         assert_eq!(check_header_contextual(&edge, 21, &mut hist, now), Ok(()));
     }
@@ -236,23 +253,35 @@ mod tests {
         let now = T0 + 21 * TARGET_SPACING;
         let mut h = next_header(&mut hist, now, 0x2000_0000);
         h.bits = 0x1f00_ffff;
-        assert_eq!(check_header_contextual(&h, 21, &mut hist, now), Err("bad-diffbits"));
+        assert_eq!(
+            check_header_contextual(&h, 21, &mut hist, now),
+            Err("bad-diffbits")
+        );
         let mut h = next_header(&mut hist, now, 0x2000_0000);
         while h.check_pow() {
             h.nonce += 1;
         }
-        assert_eq!(check_header_contextual(&h, 21, &mut hist, now), Err("high-hash"));
+        assert_eq!(
+            check_header_contextual(&h, 21, &mut hist, now),
+            Err("high-hash")
+        );
     }
 
     fn coinbase(height: u32, value: i64) -> Transaction {
         Transaction {
             version: 1,
             inputs: vec![TxIn {
-                prevout: OutPoint { txid: [0; 32], vout: 0xffff_ffff },
+                prevout: OutPoint {
+                    txid: [0; 32],
+                    vout: 0xffff_ffff,
+                },
                 script_sig: [encode_bip34_height(height), vec![0]].concat(),
                 sequence: 0xffff_ffff,
             }],
-            outputs: vec![TxOut { value, script_pubkey: vec![0x51] }],
+            outputs: vec![TxOut {
+                value,
+                script_pubkey: vec![0x51],
+            }],
             witnesses: vec![],
             lock_time: 0,
         }
@@ -280,7 +309,10 @@ mod tests {
         assert_eq!(block_reward(1, 123), 50 * params::COIN + 123);
         let mut set = UtxoSet::new();
         let over = block(&set, vec![coinbase(1, block_reward(1, 0) + 1)]);
-        assert_eq!(set.connect_block(&over, 1).unwrap_err().reason, "bad-cb-amount");
+        assert_eq!(
+            set.connect_block(&over, 1).unwrap_err().reason,
+            "bad-cb-amount"
+        );
         let exact = block(&set, vec![coinbase(1, block_reward(1, 0))]);
         assert!(set.connect_block(&exact, 1).is_ok());
     }
@@ -291,11 +323,20 @@ mod tests {
         let now = T0 + 21 * TARGET_SPACING;
         let header = next_header(&mut hist, now, 0x2000_0000);
         let mut cb = coinbase(21, 1);
-        let good = Block { header, txs: vec![cb.clone()] };
+        let good = Block {
+            header,
+            txs: vec![cb.clone()],
+        };
         assert_eq!(check_block_consensus(&good, 21, &mut hist, now), Ok(()));
         cb.inputs[0].script_sig = [encode_bip34_height(22), vec![0]].concat();
-        let bad = Block { header, txs: vec![cb] };
-        assert_eq!(check_block_consensus(&bad, 21, &mut hist, now), Err("bad-cb-height"));
+        let bad = Block {
+            header,
+            txs: vec![cb],
+        };
+        assert_eq!(
+            check_block_consensus(&bad, 21, &mut hist, now),
+            Err("bad-cb-height")
+        );
     }
 
     #[test]
@@ -308,7 +349,10 @@ mod tests {
         // encodée (CHECKSIG faux, NOT vrai : accepté) ; une signature non DER est refusée.
         let mut set = UtxoSet::new();
         let funding = Transaction {
-            outputs: vec![TxOut { value: 1_000, script_pubkey: vec![0xac, 0x91] }],
+            outputs: vec![TxOut {
+                value: 1_000,
+                script_pubkey: vec![0xac, 0x91],
+            }],
             ..coinbase(1, 1_000)
         };
         let b1 = block(&set, vec![funding.clone()]);
@@ -325,16 +369,25 @@ mod tests {
             Transaction {
                 version: 1,
                 inputs: vec![TxIn {
-                    prevout: OutPoint { txid: funding.txid(), vout: 0 },
+                    prevout: OutPoint {
+                        txid: funding.txid(),
+                        vout: 0,
+                    },
                     script_sig,
                     sequence: 0xffff_ffff,
                 }],
-                outputs: vec![TxOut { value: 900, script_pubkey: vec![0x51] }],
+                outputs: vec![TxOut {
+                    value: 900,
+                    script_pubkey: vec![0x51],
+                }],
                 witnesses: vec![],
                 lock_time: 0,
             }
         };
-        let bad = block(&set, vec![coinbase(102, 1), spend(vec![0x30, 0x01, 0x01, 0x01])]);
+        let bad = block(
+            &set,
+            vec![coinbase(102, 1), spend(vec![0x30, 0x01, 0x01, 0x01])],
+        );
         assert_eq!(
             set.connect_block(&bad, 102).unwrap_err().reason,
             "mandatory-script-verify-flag-failed"

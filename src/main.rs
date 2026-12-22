@@ -8,7 +8,7 @@ struct NodeArgs {
     diff: f64,
     node: bool,
     datadir: String,
-    rpc_listen: String,
+    rpc_listen: Option<String>,
     peers: Vec<String>,
 }
 
@@ -20,7 +20,7 @@ impl Default for NodeArgs {
             diff: 1024.0,
             node: false,
             datadir: "monnaie-data".into(),
-            rpc_listen: "127.0.0.1:62457".into(),
+            rpc_listen: None,
             peers: Vec::new(),
         }
     }
@@ -60,7 +60,9 @@ fn run_node(a: NodeArgs) {
     let cfg = node::NodeConfig {
         data_dir: a.datadir.into(),
         peers,
-        rpc_listen: a.rpc_listen,
+        rpc_listen: a
+            .rpc_listen
+            .unwrap_or_else(|| format!("127.0.0.1:{}", params::chain().rpc_port)),
         stratum,
     };
     if let Err(e) = node::run(cfg) {
@@ -117,7 +119,7 @@ fn main() {
                 }))
             }
             "--datadir" => a.datadir = val("--datadir"),
-            "--rpc-listen" => a.rpc_listen = val("--rpc-listen"),
+            "--rpc-listen" => a.rpc_listen = Some(val("--rpc-listen")),
             "--stratum" => a.listen = Some(val("--stratum")),
             "--payout" => a.payout = Some(val("--payout")),
             "--peer" => a.peers.push(val("--peer")),

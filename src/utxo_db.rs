@@ -141,11 +141,8 @@ impl UtxoDb {
                     .map_err(|e| io::Error::other(e.to_string()))?;
                 meta.insert(KEY_TIP, BlockHeader::genesis().hash().as_slice())
                     .map_err(|e| io::Error::other(e.to_string()))?;
-                meta.insert(
-                    KEY_VERIFY_FROM,
-                    0u32.to_le_bytes().as_slice(),
-                )
-                .map_err(|e| io::Error::other(e.to_string()))?;
+                meta.insert(KEY_VERIFY_FROM, 0u32.to_le_bytes().as_slice())
+                    .map_err(|e| io::Error::other(e.to_string()))?;
             }
         }
         wtx.commit().map_err(|e| io::Error::other(e.to_string()))?;
@@ -349,6 +346,31 @@ impl UtxoDb {
             self.dirty.clear();
         }
         commit_result.map(|_| ())
+    }
+
+    /// Toutes les pièces non dépensées dont le script de sortie vaut `script` (parcours complet).
+    pub fn scan_script(&mut self, script: &[u8]) -> io::Result<Vec<(OutPoint, Coin)>> {
+        self.flush()?;
+        let rtx = self
+            .db
+            .begin_read()
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        let utxo = rtx
+            .open_table(UTXO_TABLE)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        let mut out = Vec::new();
+        for item in utxo.iter().map_err(|e| io::Error::other(e.to_string()))? {
+            let (k, v) = item.map_err(|e| io::Error::other(e.to_string()))?;
+            let coin = Coin::decode(&mut Reader::new(v.value()))?;
+            if coin.script == script {
+                let key = k.value();
+                let mut txid = [0u8; 32];
+                txid.copy_from_slice(&key[..32]);
+                let vout = u32::from_le_bytes(key[32..36].try_into().unwrap());
+                out.push((OutPoint { txid, vout }, coin));
+            }
+        }
+        Ok(out)
     }
 
     /// Hash déterministe de l'ensemble UTXO (ordre lexicographique des clés `txid||vout`).

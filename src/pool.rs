@@ -641,7 +641,14 @@ impl PoolState {
                 (session.worker_name == miner && &session.extranonce1 == extranonce1).then_some(*id)
             })
             .ok_or_else(|| "unauthorized-session".to_string())?;
-        self.submit_session_share(session_id, job_id, extranonce2_hex, ntime_hex, nonce_hex, None)
+        self.submit_session_share(
+            session_id,
+            job_id,
+            extranonce2_hex,
+            ntime_hex,
+            nonce_hex,
+            None,
+        )
     }
 }
 
@@ -801,7 +808,10 @@ fn handle_stratum_client(stream: TcpStream, state: Arc<Mutex<PoolState>>) -> std
                             }
                             res.insert(ext.to_string(), json!(version_mask != 0));
                             if version_mask != 0 {
-                                res.insert("version-rolling.mask".into(), json!(format!("{version_mask:08x}")));
+                                res.insert(
+                                    "version-rolling.mask".into(),
+                                    json!(format!("{version_mask:08x}")),
+                                );
                             }
                         } else {
                             res.insert(ext.to_string(), json!(false));
@@ -1027,7 +1037,13 @@ mod tests {
             pplns_window: 100,
             pool_tag: b"/lcc-solo/".to_vec(),
         };
-        let mut pool = PoolState::new(cfg, Box::new(MockSource { tpl: tpl.clone(), submitted: vec![] }));
+        let mut pool = PoolState::new(
+            cfg,
+            Box::new(MockSource {
+                tpl: tpl.clone(),
+                submitted: vec![],
+            }),
+        );
         pool.current_template = Some(tpl);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -1061,15 +1077,30 @@ mod tests {
             })
             .unwrap();
         let submit = |pool: &mut PoolState, bits: Option<&str>| {
-            pool.submit_session_share(sid, &job.job_id, "00000007", &format!("{:08x}", job.template.curtime),
-                                      &format!("{nonce:08x}"), bits)
+            pool.submit_session_share(
+                sid,
+                &job.job_id,
+                "00000007",
+                &format!("{:08x}", job.template.curtime),
+                &format!("{nonce:08x}"),
+                bits,
+            )
         };
 
         // Sans mining.configure, aucun bit ne peut être roulé.
-        assert_eq!(submit(&mut pool, Some("0001a000")), Err("bad-version-bits".into()));
-        pool.set_version_mask(sid, negotiate_version_mask(&json!({ "version-rolling.mask": "1fffe000" })));
+        assert_eq!(
+            submit(&mut pool, Some("0001a000")),
+            Err("bad-version-bits".into())
+        );
+        pool.set_version_mask(
+            sid,
+            negotiate_version_mask(&json!({ "version-rolling.mask": "1fffe000" })),
+        );
         // Bit 29 (fait partie des 3 bits de tête « 001 ») : hors masque, part refusée.
-        assert_eq!(submit(&mut pool, Some("2001a000")), Err("bad-version-bits".into()));
+        assert_eq!(
+            submit(&mut pool, Some("2001a000")),
+            Err("bad-version-bits".into())
+        );
         // La version reconstruite (0x20000000 | 0x0001a000) donne le hash trouvé : part acceptée.
         assert!(submit(&mut pool, Some("0001a000")).is_ok());
     }

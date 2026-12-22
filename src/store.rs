@@ -280,7 +280,8 @@ impl ChunkedStore {
         f.seek(SeekFrom::Start(offset))?;
         let mut head = [0u8; RECORD_HEADER as usize];
         f.read_exact(&mut head)?;
-        if head[0..4] != params::chain().magic || u32::from_le_bytes(head[4..8].try_into().unwrap()) != len
+        if head[0..4] != params::chain().magic
+            || u32::from_le_bytes(head[4..8].try_into().unwrap()) != len
         {
             return Err(bad("enregistrement de bloc corrompu"));
         }

@@ -2,16 +2,15 @@
 //! et source locale branchée sur le nœud.
 
 use crate::block::{merkle_root, Block};
-use crate::header::{
-    compact_to_target, internal_to_hex, sha256d, Hash256,
-};
+use crate::consensus::{block_reward, check_block_consensus, next_bits};
+use crate::header::{compact_to_target, internal_to_hex, sha256d, Hash256};
 use crate::mempool::Mempool;
 use crate::params;
-use crate::consensus::{block_reward, check_block_consensus, next_bits};
 use crate::pow::HeaderHistory;
 use crate::store::{BlockStore, HeaderStore, UndoStore};
 use crate::sync::HeaderSink;
-use crate::tx::Transaction;
+use crate::tx::{OutPoint, Transaction};
+use crate::utxo::{Coin, ConnectError};
 use crate::utxo_db::UtxoDb;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -64,7 +63,28 @@ pub struct LocalNode {
     pub pending_relay: Vec<Block>,
     /// Fin du dernier cycle de synchro réussi ; `None` tant que le nœud n'a jamais atteint la pointe.
     pub synced_at: Option<std::time::Instant>,
+    /// Aucun pair configuré : le nœud mine seul et fournit des templates sans attendre de synchro.
+    pub solo: bool,
 }
+
+/// Vue en lecture seule de l'ensemble UTXO pour le mempool (qui ne fait que lire).
+struct UtxoReadView<'a>(&'a mut UtxoDb);
+
+impl crate::utxo::CoinMap for UtxoReadView<'_> {
+    fn contains_coin(&mut self, op: &OutPoint) -> Result<bool, ConnectError> {
+        Ok(self.0.get(op)?.is_some())
+    }
+    fn get_coin(&mut self, op: &OutPoint) -> Result<Option<Coin>, ConnectError> {
+        self.0.get(op)
+    }
+    fn insert_coin(&mut self, _op: OutPoint, _coin: Coin) {}
+    fn remove_coin(&mut self, op: &OutPoint) -> Result<Option<Coin>, ConnectError> {
+        self.0.get(op)
+    }
+}
+
+/// Taille maximale d'une requête RPC (corps).
+pub const MAX_RPC_BODY: usize = 4 * 1024 * 1024;
 
 /// Au-delà de cette durée sans cycle de synchro réussi, on refuse de fournir des templates
 /// (on risquerait de miner sur une pointe périmée).
@@ -106,6 +126,7 @@ impl TemplateSource for LocalTemplateSource {
         let prev_h = HeaderSink::height(&n.headers);
         let prev_hash = n.headers.tip_hash();
         match n.synced_at {
+            _ if n.solo => {}
             Some(t) if t.elapsed().as_secs() <= MAX_SYNC_AGE_SECS => {}
             _ => {
                 return Err(
@@ -262,7 +283,10 @@ pub fn serve_rpc(addr: &str, node: Arc<Mutex<LocalNode>>) -> std::io::Result<()>
     Ok(())
 }
 
-fn handle_rpc_conn(mut stream: TcpStream, node: Arc<Mutex<LocalNode>>) -> std::io::Result<()> {
+pub(crate) fn handle_rpc_conn(
+    mut stream: TcpStream,
+    node: Arc<Mutex<LocalNode>>,
+) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut req_line = String::new();
     reader.read_line(&mut req_line)?;
@@ -279,6 +303,12 @@ fn handle_rpc_conn(mut stream: TcpStream, node: Arc<Mutex<LocalNode>>) -> std::i
                 content_len = v.trim().parse().unwrap_or(0);
             }
         }
+    }
+    if content_len > MAX_RPC_BODY {
+        stream.write_all(
+            b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )?;
+        return Ok(());
     }
     let mut body = vec![0u8; content_len];
     reader.read_exact(&mut body)?;
@@ -300,7 +330,7 @@ fn handle_rpc_conn(mut stream: TcpStream, node: Arc<Mutex<LocalNode>>) -> std::i
     stream.write_all(http.as_bytes())
 }
 
-fn dispatch_rpc(
+pub(crate) fn dispatch_rpc(
     method: &str,
     params_val: &Value,
     node: &Arc<Mutex<LocalNode>>,
@@ -321,19 +351,19 @@ fn dispatch_rpc(
                 Ok(n) => n,
                 Err(_) => {
                     return Ok(json!({
-                        "chain": "main",
+                        "chain": chain_name(),
                         "blocks": crate::node::utxo_height(),
                         "headers": crate::node::headers_height(),
                         "initialblockdownload": true,
                     }));
                 }
             };
-            let fresh = n
-                .synced_at
-                .map(|t| t.elapsed().as_secs() <= MAX_SYNC_AGE_SECS)
-                .unwrap_or(false);
+            let fresh = n.solo
+                || n.synced_at
+                    .map(|t| t.elapsed().as_secs() <= MAX_SYNC_AGE_SECS)
+                    .unwrap_or(false);
             Ok(json!({
-                "chain": "main",
+                "chain": chain_name(),
                 "blocks": n.utxo.height(),
                 "headers": HeaderSink::height(&n.headers),
                 "bestblockhash": internal_to_hex(&n.utxo.tip()),
@@ -349,6 +379,54 @@ fn dispatch_rpc(
             let tpl = src.get_block_template()?;
             Ok(template_to_json(&tpl))
         }
+        "listunspent" => {
+            let scripts: Vec<Vec<u8>> = params_val[0]
+                .as_array()
+                .ok_or("liste de scripts hex attendue")?
+                .iter()
+                .map(|v| v.as_str().and_then(from_hex).ok_or("script hex invalide"))
+                .collect::<Result<_, _>>()?;
+            let mut n = node.lock().unwrap();
+            let tip = n.utxo.height();
+            let mut out = Vec::new();
+            for script in &scripts {
+                for (op, coin) in n.utxo.scan_script(script).map_err(|e| e.to_string())? {
+                    let confirmations = tip + 1 - coin.height;
+                    out.push(json!({
+                        "txid": internal_to_hex(&op.txid),
+                        "vout": op.vout,
+                        "value": coin.value,
+                        "height": coin.height,
+                        "coinbase": coin.coinbase,
+                        "confirmations": confirmations,
+                        "spendable": !coin.coinbase || confirmations >= params::COINBASE_MATURITY,
+                        "script": to_hex(&coin.script),
+                    }));
+                }
+            }
+            Ok(Value::Array(out))
+        }
+        "sendrawtransaction" => {
+            let raw = params_val[0]
+                .as_str()
+                .and_then(from_hex)
+                .ok_or("hex de transaction attendu")?;
+            let tx = Transaction::from_bytes(&raw)
+                .map_err(|e| format!("transaction illisible : {e}"))?;
+            let mut n = node.lock().unwrap();
+            let LocalNode {
+                headers,
+                utxo,
+                mempool,
+                ..
+            } = &mut *n;
+            let height = utxo.height();
+            let mtp = HeaderHistory::median_time_past(headers, height);
+            let txid = mempool
+                .accept_tx(tx, &mut UtxoReadView(utxo), height, mtp)
+                .map_err(|e| format!("transaction refusée : {e}"))?;
+            Ok(json!(internal_to_hex(&txid)))
+        }
         "submitblock" => {
             let hex_blk = params_val[0].as_str().ok_or("hex bloc attendu")?;
             let raw = from_hex(hex_blk).ok_or("hex invalide")?;
@@ -358,6 +436,13 @@ fn dispatch_rpc(
             Ok(Value::Null)
         }
         _ => Err(format!("méthode RPC inconnue : {method}")),
+    }
+}
+
+fn chain_name() -> &'static str {
+    match params::chain().network {
+        params::Network::Main => "main",
+        params::Network::Regtest => "regtest",
     }
 }
 

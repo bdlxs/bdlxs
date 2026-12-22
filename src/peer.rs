@@ -234,7 +234,12 @@ impl Peer {
         stream.set_write_timeout(Some(Duration::from_secs(30)))?;
         stream.set_nodelay(true)?;
 
-        write_message(&mut stream, params::chain().magic, "version", &build_version())?;
+        write_message(
+            &mut stream,
+            params::chain().magic,
+            "version",
+            &build_version(),
+        )?;
 
         let mut got_version = false;
         let mut got_verack = false;

@@ -934,10 +934,7 @@ mod tests {
     fn bip34_and_nonfinal_and_bip68_and_sigops() {
         // BIP34 : hauteur encodée en tête de coinbase
         let b_bad = block_on(&UtxoSet::new(), vec![coinbase(1, 0)]);
-        assert_eq!(
-            b_bad.check_bip34(1000),
-            Err("bad-cb-height")
-        );
+        assert_eq!(b_bad.check_bip34(1000), Err("bad-cb-height"));
         let mut cb_ok = coinbase(1000, 0);
         cb_ok.inputs[0].script_sig = crate::block::encode_bip34_height(1000);
         let b_ok = block_on(&UtxoSet::new(), vec![cb_ok]);
