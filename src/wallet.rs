@@ -3,6 +3,7 @@
 
 use crate::address::{p2wpkh_address, p2wpkh_script, script_from_address};
 use crate::header::{hex_to_internal, internal_to_hex};
+use crate::mempool::DEFAULT_MIN_RELAY_FEE_PER_KB;
 use crate::mining::to_hex;
 use crate::params::{self, COIN};
 use crate::rpc_client::RpcClient;
@@ -16,6 +17,10 @@ use std::path::Path;
 
 /// Sortie de monnaie plus petite que ce seuil : laissée en frais (poussière P2WPKH).
 const DUST: i64 = 294;
+const USAGE: &str =
+    "usage : monnaie wallet new|address|balance|send ADRESSE MONTANT [--fee-rate UNITÉS_PAR_VB]";
+/// Taux au-delà duquel des frais ne sont jamais payés sans avoir été demandés.
+const MAX_AUTO_FEE_RATE: i64 = 100 * DEFAULT_MIN_RELAY_FEE_PER_KB;
 const SIGHASH_ALL: u32 = 1;
 /// Clés tirées d'avance par `wallet new` : une sauvegarde faite à la création couvre les
 /// `KEYPOOL_SIZE` premières adresses et monnaies rendues.
@@ -336,6 +341,33 @@ impl Wallet {
         }
     }
 
+    /// Taux de frais d'un envoi, en unités par millier de vB : celui demandé (`chosen`), sinon le
+    /// minimum du nœud, avec une marge si son mempool est plein.
+    fn fee_rate(rpc: &dyn NodeRpc, chosen: Option<i64>) -> Result<i64, String> {
+        // Un nœud plus ancien ne donne pas ce taux : minimum ordinaire.
+        let min = rpc
+            .call("getmempoolinfo", json!([]))
+            .ok()
+            .and_then(|v| v["minrate"].as_i64())
+            .unwrap_or(0)
+            .max(DEFAULT_MIN_RELAY_FEE_PER_KB);
+        let per_vb = |r: i64| (r + 999) / 1000;
+        match chosen {
+            Some(r) if r < min => Err(format!(
+                "frais trop bas : le nœud demande au moins {} unité(s) par vB en ce moment",
+                per_vb(min)
+            )),
+            Some(r) => Ok(r),
+            None if min == DEFAULT_MIN_RELAY_FEE_PER_KB => Ok(min),
+            None if min <= MAX_AUTO_FEE_RATE => Ok(min + min / 4),
+            None => Err(format!(
+                "frais très élevés en ce moment : au moins {} unités par vB. Attendez, ou \
+                 choisissez-les avec --fee-rate N",
+                per_vb(min)
+            )),
+        }
+    }
+
     /// Envoie `amount` à `dest`, monnaie rendue sur une nouvelle adresse ; renvoie le txid.
     pub fn send(
         &mut self,
@@ -343,8 +375,10 @@ impl Wallet {
         rpc: &dyn NodeRpc,
         dest: &str,
         amount: i64,
+        fee_rate: Option<i64>,
     ) -> Result<String, String> {
         let dest_script = script_from_address(dest)?;
+        let rate = Self::fee_rate(rpc, fee_rate)?;
         let (mut coins, maturing) = self.unspent(rpc)?;
         coins.sort_by(|a, b| b.value.cmp(&a.value));
         // La clé de monnaie est prise maintenant mais enregistrée seulement si l'envoi part.
@@ -380,9 +414,7 @@ impl Wallet {
                 lock_time: 0,
             }
         };
-        let fee_for = |tx: &Transaction| {
-            ((tx.vsize() as i64) * crate::mempool::DEFAULT_MIN_RELAY_FEE_PER_KB + 999) / 1000
-        };
+        let fee_for = |tx: &Transaction| ((tx.vsize() as i64) * rate + 999) / 1000;
         let mut chosen: Vec<&Utxo> = Vec::new();
         let mut total = 0;
         let mut plan = None;
@@ -467,15 +499,26 @@ pub fn run_command(
                 format_amount(b.maturing)
             ))
         }
-        ["send", dest, amount] => {
+        ["send", dest, amount, rest @ ..] => {
             let amount = parse_amount(amount)?;
+            let fee_rate = match rest {
+                [] => None,
+                ["--fee-rate", n] => Some(
+                    n.parse::<i64>()
+                        .ok()
+                        .filter(|n| (1..=100_000).contains(n))
+                        .ok_or("--fee-rate attend un nombre entier d'unités par vB (1 ou plus)")?
+                        * 1000,
+                ),
+                _ => return Err(USAGE.into()),
+            };
             let mut w = Wallet::load(path, network)?;
             Ok(format!(
                 "envoyé, txid {}\n",
-                w.send(path, need_rpc()?, dest, amount)?
+                w.send(path, need_rpc()?, dest, amount, fee_rate)?
             ))
         }
-        _ => Err("usage : monnaie wallet new|address|balance|send ADRESSE MONTANT".into()),
+        _ => Err(USAGE.into()),
     }
 }
 
@@ -499,6 +542,18 @@ mod tests {
         sent: RefCell<Vec<String>>,
     }
 
+    /// Le même, avec un mempool plein qui demande `rate` unités par millier de vB.
+    struct BusyNode(MockNode, i64);
+
+    impl NodeRpc for BusyNode {
+        fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+            match method {
+                "getmempoolinfo" => Ok(json!({"loaded": true, "size": 9, "minrate": self.1})),
+                _ => self.0.call(method, params),
+            }
+        }
+    }
+
     impl NodeRpc for MockNode {
         fn call(&self, method: &str, params: Value) -> Result<Value, String> {
             match method {
@@ -510,6 +565,7 @@ mod tests {
                     self.sent.borrow_mut().push(hex);
                     Ok(json!(crate::header::internal_to_hex(&tx.txid())))
                 }
+                "getmempoolinfo" => Ok(json!({"loaded": true, "size": 0})), // ancien nœud
                 "getblockchaininfo" => Ok(json!({"blocks": 200, "chain": "regtest"})),
                 m => Err(format!("méthode inattendue {m}")),
             }
@@ -540,7 +596,7 @@ mod tests {
         let mut w = w;
         let dest = crate::address::p2wpkh_address(&[9u8; 20]);
         let txid = w
-            .send(&dir.join("wallet.json"), &mock, &dest, COIN)
+            .send(&dir.join("wallet.json"), &mock, &dest, COIN, None)
             .unwrap();
         let sent = mock.sent.borrow();
         assert_eq!(sent.len(), 1);
@@ -597,7 +653,7 @@ mod tests {
         let dir = temp_dir("insufficient");
         let dest = crate::address::p2wpkh_address(&[9u8; 20]);
         let err = w
-            .send(&dir.join("wallet.json"), &mock, &dest, COIN)
+            .send(&dir.join("wallet.json"), &mock, &dest, COIN, None)
             .unwrap_err();
         assert!(err.contains("fonds insuffisants"), "{err}");
         assert!(mock.sent.borrow().is_empty());
@@ -614,7 +670,7 @@ mod tests {
         let dir = temp_dir("immature");
         let dest = crate::address::p2wpkh_address(&[9u8; 20]);
         let err = w
-            .send(&dir.join("wallet.json"), &mock, &dest, COIN)
+            .send(&dir.join("wallet.json"), &mock, &dest, COIN, None)
             .unwrap_err();
         assert!(err.contains("maturation"), "{err}");
         assert!(mock.sent.borrow().is_empty());
@@ -706,7 +762,7 @@ mod tests {
             sent: RefCell::new(vec![]),
         };
         let dest = crate::address::p2wpkh_address(&[9u8; 20]);
-        w.send(&path, &mock, &dest, COIN).unwrap();
+        w.send(&path, &mock, &dest, COIN, None).unwrap();
         let tx = Transaction::from_bytes(&crate::mining::from_hex(&mock.sent.borrow()[0]).unwrap())
             .unwrap();
         // La monnaie rendue va à une clé déjà présente dans la sauvegarde.
@@ -738,6 +794,52 @@ mod tests {
             .unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fee_follows_the_mempool_and_can_be_chosen() {
+        let dir = temp_dir("feerate");
+        let path = dir.join("wallet.json");
+        let dest = crate::address::p2wpkh_address(&[9u8; 20]);
+        // Unités par millier de vB payées pour un envoi, ou l'erreur.
+        let paid = |rate: i64, extra: &[&str]| -> Result<i64, String> {
+            let _ = std::fs::remove_file(&path);
+            create_wallet(&path, "regtest").unwrap();
+            let w = Wallet::load(&path, "regtest").unwrap();
+            let node = BusyNode(
+                MockNode {
+                    unspent: json!([coin(&w, 0, 5 * COIN, false, 3)]),
+                    sent: RefCell::new(vec![]),
+                },
+                rate,
+            );
+            let mut args = vec!["send", &dest, "1"];
+            args.extend(extra);
+            run_command(&args, &path, "regtest", Some(&node))?;
+            let hex = node.0.sent.borrow()[0].clone();
+            let tx = Transaction::from_bytes(&crate::mining::from_hex(&hex).unwrap()).unwrap();
+            let out: i64 = tx.outputs.iter().map(|o| o.value).sum();
+            Ok((5 * COIN - out) * 1_000 / tx.vsize() as i64)
+        };
+        let near = |r: Result<i64, String>, want: i64| {
+            let r = r.unwrap();
+            assert!(r >= want && r < want + want / 10, "{r} pour {want}");
+        };
+        near(paid(1_000, &[]), 1_000);
+        // Mempool plein : un quart de plus que le minimum du moment.
+        near(paid(8_000, &[]), 10_000);
+        near(paid(1_000, &["--fee-rate", "20"]), 20_000);
+        assert!(
+            paid(8_000, &["--fee-rate", "2"]).is_err(),
+            "refusé par le nœud"
+        );
+        // Frais anormaux : jamais payés sans un choix explicite.
+        let e = paid(500_000, &[]).unwrap_err();
+        assert!(e.contains("--fee-rate"), "{e}");
+        near(paid(500_000, &["--fee-rate", "600"]), 600_000);
+        assert!(paid(1_000, &["--fee-rate", "0"]).is_err());
+        assert!(paid(1_000, &["--fee-rate", "x"]).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

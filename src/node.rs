@@ -80,6 +80,7 @@ pub fn open_node(dir: &Path) -> Result<LocalNode, String> {
         pending_tx_relay: Vec::new(),
         local_txs: std::collections::HashMap::new(),
         peer_wait: None,
+        retry_wait: None,
         sync_watch: None,
         peer_view: None,
         solo: true,
@@ -97,7 +98,9 @@ fn reconcile_headers(
     let target = utxo.height();
     let have = HeaderSink::height(headers);
     if have > target {
-        if !HeaderSink::rewind_to(headers, &utxo.tip()) {
+        // `target` seulement : la suite vérifie que c'est bien la chaîne de l'UTXO.
+        let keep = headers.hash_at(target).unwrap();
+        if !HeaderSink::rewind_to(headers, &keep) {
             return Err(format!(
                 "en-têtes incohérents avec l'UTXO (hauteur {target})"
             ));
@@ -107,7 +110,26 @@ fn reconcile_headers(
             have - target
         );
     }
-    for h in HeaderSink::height(headers) + 1..=target {
+    // Un en-tête écrit à moitié peut sembler relié au précédent : les derniers sont comparés aux
+    // blocs, écrits sur le disque avant l'UTXO.
+    let mut good = HeaderSink::height(headers);
+    while good > 0 && headers.tip_hash() != utxo.tip() {
+        let stored = blocks.get(good).ok().flatten();
+        let hash = stored.and_then(|raw| Block::parse(&raw).ok().map(|b| b.header.hash()));
+        if hash.is_none() || hash == headers.hash_at(good) {
+            break; // même en-tête, ou bloc illisible : rien à lui reprocher
+        }
+        good -= 1;
+    }
+    if good < HeaderSink::height(headers) {
+        let keep = headers.hash_at(good).unwrap();
+        if !HeaderSink::rewind_to(headers, &keep) {
+            return Err(format!(
+                "headers.dat : retour à la hauteur {good} impossible"
+            ));
+        }
+    }
+    for h in good + 1..=target {
         let raw = blocks
             .get(h)
             .map_err(|e| format!("bloc {h} : {e}"))?
@@ -654,6 +676,56 @@ mod tests {
         let _ = c.read_to_string(&mut resp);
         assert!(t.join().unwrap().is_err() || resp.contains("413"), "{resp}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_block_does_not_prevent_starting() {
+        let dir = temp_dir("badblock");
+        let mut n = open_node(&dir).unwrap();
+        let g = crate::chainstate::testutil::g();
+        let tip = *crate::chainstate::testutil::grow(&mut n, g, 4, 1)
+            .last()
+            .unwrap();
+        drop(n);
+        let file = std::fs::read_dir(dir.join("blocks"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|x| x == "dat"))
+            .unwrap();
+        let len = std::fs::metadata(&file).unwrap().len();
+        let f = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+        f.set_len(len - 20).unwrap();
+        drop(f);
+        let n = open_node(&dir).unwrap();
+        assert_eq!(n.headers.tip_hash(), tip);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn half_written_header_is_rebuilt() {
+        // Arrêt brutal : le début d'un en-tête est écrit, le reste est à zéro. Il a l'air
+        // relié à la chaîne, mais ce n'est plus le bon. Il peut être suivi de rien d'autre.
+        for (lost, name) in [(0u64, "half0"), (3, "half3")] {
+            let dir = crate::chainstate::testutil::temp_dir(name);
+            let mut n = open_node(&dir).unwrap();
+            let tip =
+                *crate::chainstate::testutil::grow(&mut n, crate::chainstate::testutil::g(), 8, 1)
+                    .last()
+                    .unwrap();
+            drop(n);
+            let f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(dir.join("headers.dat"))
+                .unwrap();
+            let end = 8 + 80 * (8 - lost);
+            f.set_len(end - 30).unwrap();
+            f.set_len(end).unwrap();
+            drop(f);
+            let n = open_node(&dir).unwrap();
+            assert_eq!(n.headers.tip_hash(), tip);
+            assert_eq!(n.tree.active_tip(), tip);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
 

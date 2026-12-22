@@ -69,7 +69,9 @@ pub struct LocalNode {
     pub pending_tx_relay: Vec<Hash256>,
     /// Transactions du portefeuille local, réannoncées jusqu'à leur confirmation, avec
     /// l'heure de leur envoi.
-    pub local_txs: std::collections::HashMap<Hash256, (Transaction, Instant)>,
+    pub local_txs: std::collections::HashMap<Hash256, LocalTx>,
+    /// Reprises de la chaîne ratées de suite, et heure avant laquelle ne pas réessayer.
+    pub retry_wait: Option<(u32, Instant)>,
     /// Des pairs sont connus mais aucun n'a encore répondu : pas de template, sauf après
     /// l'échéance s'il y en a une (`None` : attente sans limite).
     pub peer_wait: Option<Option<Instant>>,
@@ -85,6 +87,18 @@ pub struct LocalNode {
 const MAX_LOCAL_TXS: usize = 1_000;
 const LOCAL_TX_KEEP: Duration = Duration::from_secs(48 * 3600);
 
+/// Une transaction locale n'est oubliée que sous ce nombre de blocs : un changement de chaîne
+/// peut retirer celui qui la contient.
+const LOCAL_TX_DEPTH: u32 = 100;
+
+/// Transaction du portefeuille local suivie par le nœud.
+pub struct LocalTx {
+    pub tx: Transaction,
+    pub sent: Instant,
+    /// Hauteur et hash du dernier bloc connecté qui la contient.
+    pub confirmed: Option<(u32, Hash256)>,
+}
+
 impl LocalNode {
     /// Attend encore la première réponse d'un pair (voir `peer_wait`).
     pub fn waiting_for_peers(&self) -> bool {
@@ -94,22 +108,30 @@ impl LocalNode {
 
     /// Transactions locales encore à confirmer, remises au mempool si elles en sont sorties.
     pub fn local_txids(&mut self) -> Vec<Hash256> {
-        self.local_txs
-            .retain(|_, (_, sent)| sent.elapsed() < LOCAL_TX_KEEP);
         let LocalNode {
             headers,
             utxo,
             mempool,
             local_txs,
+            tree,
             ..
         } = self;
         let height = utxo.height();
+        local_txs.retain(|_, l| {
+            if l.confirmed
+                .is_some_and(|(h, b)| tree.active_hash_at(h) != Some(b))
+            {
+                l.confirmed = None; // son bloc a été retiré de la chaîne
+            }
+            l.sent.elapsed() < LOCAL_TX_KEEP
+                && l.confirmed.is_none_or(|(h, _)| height < h + LOCAL_TX_DEPTH)
+        });
         let mtp = HeaderHistory::median_time_past(headers, height);
         let mut out = Vec::new();
-        for (txid, (tx, _)) in local_txs.iter() {
+        for (txid, l) in local_txs.iter().filter(|(_, l)| l.confirmed.is_none()) {
             if mempool.contains(txid)
                 || mempool
-                    .accept_tx(tx.clone(), &mut UtxoReadView(utxo), height, mtp)
+                    .accept_tx(l.tx.clone(), &mut UtxoReadView(utxo), height, mtp)
                     .is_ok()
             {
                 out.push(*txid);
@@ -181,6 +203,9 @@ impl TemplateSource for LocalTemplateSource {
         crate::chainstate::retry(&mut n);
         let prev_h = HeaderSink::height(&n.headers);
         let prev_hash = n.headers.tip_hash();
+        if n.utxo.tip() != prev_hash {
+            return Err("changement de chaîne interrompu par une erreur de disque".into());
+        }
         if n.waiting_for_peers() {
             return Err("en attente d'un premier pair avant de miner".into());
         }
@@ -543,7 +568,8 @@ pub(crate) fn dispatch_rpc(
         }
         "getmempoolinfo" => {
             let n = node.lock().unwrap();
-            Ok(json!({ "loaded": true, "size": n.mempool.len() }))
+            Ok(json!({ "loaded": true, "size": n.mempool.len(),
+                "minrate": n.mempool.entry_rate() }))
         }
         "getblocktemplate" => {
             let mut src = LocalTemplateSource::new(Arc::clone(node));
@@ -603,8 +629,16 @@ pub(crate) fn dispatch_rpc(
                 .map_err(|e| format!("transaction refusée : {e}"))?;
             if !n.solo {
                 n.pending_tx_relay.push(txid);
+                if n.local_txs.len() >= MAX_LOCAL_TXS {
+                    n.local_txs.retain(|_, l| l.confirmed.is_none());
+                }
                 if n.local_txs.len() < MAX_LOCAL_TXS {
-                    n.local_txs.insert(txid, (tx, Instant::now()));
+                    let l = LocalTx {
+                        tx,
+                        sent: Instant::now(),
+                        confirmed: None,
+                    };
+                    n.local_txs.insert(txid, l);
                 }
             }
             Ok(json!(internal_to_hex(&txid)))

@@ -252,8 +252,14 @@ pub fn add_block(node: &mut LocalNode, block: Block) -> Result<BlockOutcome, Blo
 /// Reprend un changement de chaîne resté en plan (erreur de disque) si tous les blocs de la
 /// meilleure branche sont là. Le dernier bloc connecté est à annoncer (`pending_relay`).
 pub fn retry(node: &mut LocalNode) -> Option<TipChange> {
+    if node
+        .retry_wait
+        .is_some_and(|(_, until)| std::time::Instant::now() < until)
+    {
+        return None;
+    }
     if let Err(e) = align(node) {
-        eprintln!("reprise de la chaîne : {e:?}");
+        retry_later(node, &e);
         return None;
     }
     if node.tree.best_tip() == node.tree.active_tip() || !missing_blocks(node, 1).is_empty() {
@@ -261,6 +267,7 @@ pub fn retry(node: &mut LocalNode) -> Option<TipChange> {
     }
     match activate_best_chain(node) {
         Ok(change) if change.new_tip != change.old_tip => {
+            node.retry_wait = None;
             let h = node.utxo.height();
             if let Ok(b) = read_block(node, h) {
                 node.pending_relay.push(b);
@@ -269,10 +276,23 @@ pub fn retry(node: &mut LocalNode) -> Option<TipChange> {
         }
         Ok(_) => None,
         Err(e) => {
-            eprintln!("reprise de la chaîne : {e:?}");
+            retry_later(node, &e);
             None
         }
     }
+}
+
+/// Espace les reprises après une erreur de disque : 2 s, 4 s, 8 s… jusqu'à 5 minutes.
+fn retry_later(node: &mut LocalNode, e: &BlockReject) {
+    if !matches!(e, BlockReject::Storage(_)) {
+        eprintln!("reprise de la chaîne : {e:?}");
+        return;
+    }
+    let fails = node.retry_wait.map_or(0, |(n, _)| n).saturating_add(1);
+    let secs = 2u64.pow(fails.min(9)).min(300);
+    eprintln!("reprise de la chaîne : {e:?} ; nouvel essai dans {secs} s");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    node.retry_wait = Some((fails, until));
 }
 
 /// Blocs de la meilleure branche qui manquent pour l'activer, dans l'ordre (au plus `max`), et
@@ -505,6 +525,14 @@ fn switch_to(
         // anciennes d'abord), puis tout son contenu est revérifié sur la nouvelle chaîne
         // (entrées disparues, dépendances changées) : une seule transaction périmée
         // invaliderait les blocs minés ici.
+        // Même si une erreur de disque a tout interrompu : la reprise ne connaîtra plus ces
+        // blocs. L'UTXO fait foi : la chaîne active de l'arbre peut être en retard sur lui.
+        let tip = node.utxo.tip();
+        let returned: Vec<Hash256> = (fork_h + 1..)
+            .zip(&old)
+            .filter(|(h, hash)| node.tree.ancestor(&tip, *h) != Some(**hash))
+            .map(|(_, hash)| *hash)
+            .collect();
         let LocalNode {
             headers,
             utxo,
@@ -515,8 +543,7 @@ fn switch_to(
         let height = utxo.height();
         let mtp = HeaderHistory::median_time_past(headers, height);
         let start = std::time::Instant::now();
-        let returned = if res.is_ok() { &old[..] } else { &[] };
-        'blocks: for hash in returned {
+        'blocks: for hash in &returned {
             let Some(b) = side_blocks.get(hash) else {
                 continue;
             };
@@ -643,7 +670,9 @@ fn connect_tip(node: &mut LocalNode, block: &Block, flush: bool) -> Result<(), B
     mempool.remove_for_block(block);
     if !local_txs.is_empty() {
         for tx in &block.txs {
-            local_txs.remove(&tx.txid());
+            if let Some(l) = local_txs.get_mut(&tx.txid()) {
+                l.confirmed = Some((height, hash));
+            }
         }
     }
     tree.set_active_tip(&hash);
@@ -1396,6 +1425,90 @@ mod tests {
         let res = add_block(&mut n, b.clone());
         assert!(matches!(res, Ok(BlockOutcome::Connected(_))), "{res:?}");
         assert_consistent(&mut n, &b.header.hash(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn interrupted_reorg_keeps_the_payments_of_removed_blocks() {
+        let dir = temp_dir("interruptedpay");
+        let mut n = open_node(&dir).unwrap();
+        let base = *grow(&mut n, g(), 101, 1).last().unwrap();
+        let cb = Block::parse(&n.blocks.get(1).unwrap().unwrap())
+            .unwrap()
+            .txs[0]
+            .txid();
+        let pay = spend(
+            cb,
+            49 * params::COIN,
+            crate::address::p2wpkh_script(&[5; 20]),
+        );
+        let txid = pay.txid();
+        let b = block_on(&n, &base, vec![pay], 1);
+        add_block(&mut n, b).unwrap();
+        let side = header_branch(&mut n, base, 3, 2);
+        let _ = add_block(&mut n, side[0].clone());
+        n.utxo
+            .set_fail_flush_after(1, std::io::Error::other("disque plein"));
+        assert!(add_block(&mut n, side[1].clone()).is_err());
+        add_block(&mut n, side[2].clone()).unwrap();
+        assert_consistent(&mut n, &side[2].header.hash(), 104);
+        assert!(n.mempool.contains(&txid), "paiement perdu");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_tx_is_followed_after_its_block_is_removed() {
+        let dir = temp_dir("localreorg");
+        let mut n = open_node(&dir).unwrap();
+        n.solo = false;
+        let base = *grow(&mut n, g(), 101, 1).last().unwrap();
+        let cb = Block::parse(&n.blocks.get(1).unwrap().unwrap())
+            .unwrap()
+            .txs[0]
+            .txid();
+        let pay = spend(
+            cb,
+            49 * params::COIN,
+            crate::address::p2wpkh_script(&[5; 20]),
+        );
+        let txid = pay.txid();
+        let node = std::sync::Arc::new(std::sync::Mutex::new(n));
+        let hex = crate::mining::to_hex(&pay.serialize(true));
+        crate::mining::dispatch_rpc("sendrawtransaction", &serde_json::json!([hex]), &node)
+            .unwrap();
+        let mut n = node.lock().unwrap();
+        let b = block_on(&n, &base, vec![pay], 1);
+        add_block(&mut n, b).unwrap();
+        assert!(n.local_txids().is_empty(), "confirmée : plus d'annonce");
+        for b in header_branch(&mut n, base, 2, 2) {
+            let _ = add_block(&mut n, b); // le premier ne suffit pas encore
+        }
+        assert_eq!(n.utxo.height(), 103);
+        // Sortie du mempool pour une raison quelconque : elle y revient.
+        n.mempool.take_ordered();
+        assert_eq!(n.local_txids(), vec![txid]);
+        assert!(n.mempool.contains(&txid));
+        drop(n);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repeated_disk_errors_wait_longer_and_longer() {
+        let dir = temp_dir("diskretry");
+        let mut n = open_node(&dir).unwrap();
+        let a = grow(&mut n, g(), 3, 1);
+        let b = block_on(&n, &a[2], vec![], 1);
+        let full = || std::io::Error::other("disque plein");
+        n.utxo.set_fail_flush_after(0, full());
+        assert!(add_block(&mut n, b.clone()).is_err());
+        n.utxo.set_fail_flush_after(0, full());
+        assert!(retry(&mut n).is_none());
+        // Le disque refonctionne, mais l'essai suivant attend.
+        assert!(retry(&mut n).is_none());
+        assert_eq!(n.utxo.height(), 3);
+        std::thread::sleep(std::time::Duration::from_millis(2_100));
+        assert!(retry(&mut n).is_some());
+        assert_consistent(&mut n, &b.header.hash(), 4);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

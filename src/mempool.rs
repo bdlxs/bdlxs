@@ -464,6 +464,18 @@ impl Mempool {
         }
     }
 
+    /// Taux à payer pour entrer maintenant, en unités par millier de vB : le minimum ordinaire,
+    /// ou plus que la moins bonne transaction si le mempool est plein.
+    pub fn entry_rate(&self) -> u64 {
+        let mut rate = self.min_rate().max(self.min_relay_fee_per_kb as u64);
+        if !self.has_room(MAX_STANDARD_TX_WEIGHT) {
+            if let Some((worst, _)) = self.by_score.first() {
+                rate = rate.max(worst + INCREMENTAL_FEE);
+            }
+        }
+        rate
+    }
+
     /// Ancêtres dans le mempool de transactions dépendant de `parents`, eux compris.
     fn ancestors(&self, parents: &[Hash256]) -> HashSet<Hash256> {
         let mut out = HashSet::new();
@@ -1224,5 +1236,22 @@ mod tests {
             m.accept_tx(open_tx(out0([1; 32]), 990_000), &mut coins, 10, 0),
             Err("mempool-min-fee-not-met")
         );
+    }
+
+    #[test]
+    fn advertised_rate_is_enough_to_enter() {
+        let mut coins = open_coins(3);
+        let mut m = Mempool::new();
+        assert_eq!(m.entry_rate(), DEFAULT_MIN_RELAY_FEE_PER_KB as u64);
+        for (i, fee) in [(1u8, 5_000), (2, 9_000)] {
+            m.accept_tx(open_tx(out0([i; 32]), 1_000_000 - fee), &mut coins, 10, 0)
+                .unwrap();
+        }
+        m.total_weight = MAX_MEMPOOL_WEIGHT;
+        let vsize = open_tx(out0([3; 32]), 0).vsize() as i64;
+        let fee = (m.entry_rate() as i64 * vsize + 999) / 1000;
+        assert!(fee > 5_000 && fee < 9_000, "{fee}");
+        m.accept_tx(open_tx(out0([3; 32]), 1_000_000 - fee), &mut coins, 10, 0)
+            .unwrap();
     }
 }

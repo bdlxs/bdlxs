@@ -42,32 +42,44 @@ impl HeaderStore {
     /// Ouvre (ou crée) le fichier et recharge la chaîne en vérifiant le chaînage depuis le genesis.
     pub fn open(path: &Path) -> io::Result<HeaderStore> {
         let mut hashes = Vec::new();
+        let mut magic = Vec::new();
         if path.exists() {
+            File::open(path)?.take(8).read_to_end(&mut magic)?;
+        }
+        if magic.len() < 8 && HDR_MAGIC.starts_with(&magic) {
+            // Fichier neuf, ou arrêt brutal pendant sa création.
+            let mut f = File::create(path)?;
+            f.write_all(HDR_MAGIC)?;
+            f.sync_data()?;
+        } else if magic != HDR_MAGIC {
+            return Err(bad("fichier d'en-têtes invalide"));
+        } else {
             let mut r = BufReader::new(File::open(path)?);
-            let mut magic = [0u8; 8];
-            r.read_exact(&mut magic)?;
-            if &magic != HDR_MAGIC {
-                return Err(bad("fichier d'en-têtes invalide"));
-            }
+            r.read_exact(&mut [0u8; 8])?;
             let len = fs::metadata(path)?.len();
-            if (len - 8) % 80 != 0 {
-                return Err(bad("taille du fichier d'en-têtes incohérente"));
-            }
             let mut prev = BlockHeader::genesis().hash();
             let mut raw = [0u8; 80];
             for _ in 0..(len - 8) / 80 {
                 r.read_exact(&mut raw)?;
                 let h = BlockHeader::deserialize(&raw);
                 if h.prev_block != prev {
-                    return Err(bad("en-têtes non chaînés dans le fichier"));
+                    break;
                 }
                 prev = h.hash();
                 hashes.push(prev);
             }
-        } else {
-            let mut f = File::create(path)?;
-            f.write_all(HDR_MAGIC)?;
-            f.sync_data()?;
+            // Fin abîmée par un arrêt brutal : coupée au dernier en-tête chaîné. L'appelant
+            // reconstruit la suite depuis les blocs.
+            let good = 8 + 80 * hashes.len() as u64;
+            if good != len {
+                eprintln!(
+                    "headers.dat : fin abîmée retirée après la hauteur {}",
+                    hashes.len()
+                );
+                let f = OpenOptions::new().write(true).open(path)?;
+                f.set_len(good)?;
+                f.sync_data()?;
+            }
         }
         let mut file = OpenOptions::new().read(true).write(true).open(path)?;
         file.seek(SeekFrom::End(0))?;
@@ -243,15 +255,20 @@ impl ChunkedStore {
     }
 
     fn put(&mut self, height: u32, raw: &[u8]) -> io::Result<()> {
+        // Déjà écrit (nouvel essai après une erreur de disque) : ne pas remplir le disque.
+        let same_len = matches!(self.entry(height), Ok(Some((_, _, l))) if l as usize == raw.len());
+        if same_len && matches!(self.get(height), Ok(Some(old)) if old == raw) {
+            return Ok(());
+        }
         let record = RECORD_HEADER + raw.len() as u64;
         if self.cur_len > 0 && self.cur_len + record > self.max_file {
             self.cur.sync_data()?;
-            self.cur_no += 1;
             self.cur = OpenOptions::new()
                 .read(true)
                 .append(true)
                 .create(true)
-                .open(chunk_path(&self.dir, self.prefix, self.cur_no))?;
+                .open(chunk_path(&self.dir, self.prefix, self.cur_no + 1))?;
+            self.cur_no += 1;
             self.cur_len = 0;
         }
         let offset = self.cur_len;
@@ -259,7 +276,14 @@ impl ChunkedStore {
         buf.extend_from_slice(&params::chain().magic);
         buf.extend_from_slice(&(raw.len() as u32).to_le_bytes());
         buf.extend_from_slice(raw);
-        self.cur.write_all(&buf)?;
+        // Reste d'une écriture ratée : retiré, sinon ce bloc ne serait pas où l'index le dit.
+        if self.cur.metadata()?.len() != self.cur_len {
+            self.cur.set_len(self.cur_len)?;
+        }
+        if let Err(e) = self.cur.write_all(&buf) {
+            let _ = self.cur.set_len(self.cur_len);
+            return Err(e);
+        }
         self.cur_len += record;
 
         let mut e = [0u8; IDX_ENTRY as usize];
@@ -481,15 +505,69 @@ mod tests {
     }
 
     #[test]
-    fn header_store_rejects_broken_chain() {
-        let dir = tmp("hdrbad");
+    fn damaged_header_tail_is_cut() {
+        // Coupure de courant : fin du fichier incomplète, remplie de zéros ou non chaînée.
+        let chain = fake_headers(5);
+        let raw: Vec<u8> = chain.iter().flat_map(|(h, _)| h.serialize()).collect();
+        let stray = fake_headers(9)[8].0.serialize();
+        for (n, tail) in [&[7u8; 33][..], &[0u8; 80], &[0u8; 200], &stray]
+            .into_iter()
+            .enumerate()
+        {
+            let dir = tmp(&format!("hdrtail{n}"));
+            let path = dir.join("headers.dat");
+            fs::write(&path, [&HDR_MAGIC[..], &raw, tail].concat()).unwrap();
+            let mut s = HeaderStore::open(&path).unwrap();
+            assert_eq!((s.height(), s.tip_hash()), (5, chain[4].1));
+            assert_eq!(fs::metadata(&path).unwrap().len(), 8 + 5 * 80);
+            let (h, hash) = fake_headers(6)[5];
+            s.push(h, hash).unwrap();
+            drop(s);
+            assert_eq!(HeaderStore::open(&path).unwrap().height(), 6);
+            fs::remove_dir_all(&dir).ok();
+        }
+        // Un fichier d'un autre genre n'est jamais modifié.
+        let dir = tmp("hdrother");
         let path = dir.join("headers.dat");
-        let chain = fake_headers(3);
-        let mut data = HDR_MAGIC.to_vec();
-        data.extend_from_slice(&chain[0].0.serialize());
-        data.extend_from_slice(&chain[2].0.serialize()); // saute chain[1]
-        fs::write(&path, data).unwrap();
+        fs::write(&path, b"autre chose, a ne pas toucher").unwrap();
         assert!(HeaderStore::open(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"autre chose, a ne pas toucher");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn partial_write_does_not_shift_the_next_blocks() {
+        let dir = tmp("partial");
+        let mut s = BlockStore::open_with(&dir, 10_000).unwrap();
+        s.put(1, &[1u8; 60]).unwrap();
+        // Disque plein au milieu d'un bloc : des octets restent en fin de fichier.
+        OpenOptions::new()
+            .append(true)
+            .open(blk_path(&dir, 0))
+            .unwrap()
+            .write_all(&[0xaa; 25])
+            .unwrap();
+        s.put(2, &[2u8; 60]).unwrap();
+        s.put(3, &[3u8; 60]).unwrap();
+        for h in 1..=3u8 {
+            assert_eq!(s.get(h as u32).unwrap().unwrap(), vec![h; 60]);
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn same_block_written_twice_takes_no_more_room() {
+        let dir = tmp("twice");
+        let mut s = BlockStore::open_with(&dir, 10_000).unwrap();
+        s.put(1, &[1u8; 60]).unwrap();
+        let len = || fs::metadata(blk_path(&dir, 0)).unwrap().len();
+        let before = len();
+        for _ in 0..5 {
+            s.put(1, &[1u8; 60]).unwrap();
+        }
+        assert_eq!(len(), before);
+        s.put(1, &[2u8; 60]).unwrap();
+        assert_eq!(s.get(1).unwrap().unwrap(), vec![2u8; 60]);
         fs::remove_dir_all(&dir).ok();
     }
 }

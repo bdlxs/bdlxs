@@ -69,6 +69,11 @@ permissions 600.
 ./target/release/monnaie wallet send ADRESSE 1.5
 ```
 
+Les frais sont au minimum du nœud, soit 1 unité (0,00000001 BXL) par vB en temps normal, et
+montent seuls si sa file d'attente est pleine. `--fee-rate N` les fixe à N unités par vB. Un envoi
+sorti de la file y revient tant qu'il n'est pas confirmé (48 h au plus) : ne le refaites pas
+aussitôt, il pourrait partir deux fois.
+
 **Sauvegardez `wallet.json` juste après `wallet new`** : la copie couvre les 100 premières
 adresses et monnaies rendues. Le portefeuille parle au RPC local du nœud ; gardez-les sur la
 même machine.

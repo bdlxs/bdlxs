@@ -323,7 +323,9 @@ impl HeaderTree {
     pub fn allow_probed(&mut self, probe: &HeaderProbe) -> bool {
         let better = probe.work > self.entries[&self.best].work;
         if better {
-            self.extra_side = self.extra_side.max(probe.count);
+            // En plus de ce qui est déjà pris, qui peut dépasser la limite.
+            let need = self.side_count() + probe.count;
+            self.extra_side = self.extra_side.max(need.saturating_sub(self.max_side));
         }
         better
     }
@@ -1035,5 +1037,42 @@ mod tests {
         assert_eq!(tree.work(&a[3]), scratch.work(&a[3]));
         let _ = params::chain();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn allowed_branch_gets_room_on_top_of_what_is_taken() {
+        // L'arbre dépasse déjà sa limite : l'ancienne meilleure chaîne, longue, est devenue une
+        // branche latérale. Elle reprend l'avantage : ses en-têtes doivent pouvoir entrer.
+        let mut tree = HeaderTree::new_genesis();
+        tree.set_max_side(3);
+        let a = extend(&mut tree, g(), 10, 1);
+        let mut probe = tree.probe(&g()).unwrap();
+        let mut other = HeaderTree::new_genesis();
+        for h in extend(&mut other, g(), 11, 2) {
+            probe.push(other.get(&h).unwrap(), NOW).unwrap();
+        }
+        assert!(tree.allow_probed(&probe));
+        for h in 1..=11 {
+            let hash = other.best_hash_at(h).unwrap();
+            let header = *other.get(&hash).unwrap();
+            tree.accept_header(header, NOW).unwrap();
+        }
+        assert_eq!(tree.best_tip(), other.best_tip());
+        // La première chaîne repart, de deux blocs.
+        let mut longer = HeaderTree::new_genesis();
+        for h in &a {
+            longer.accept_header(*tree.get(h).unwrap(), NOW).unwrap();
+        }
+        let more = extend(&mut longer, a[9], 2, 1);
+        let mut probe = tree.probe(&a[9]).unwrap();
+        for h in &more {
+            probe.push(longer.get(h).unwrap(), NOW).unwrap();
+        }
+        assert!(tree.allow_probed(&probe));
+        for h in &more {
+            let header = *longer.get(h).unwrap();
+            assert_eq!(tree.accept_header(header, NOW), Ok(Accepted::New));
+        }
+        assert_eq!(tree.best_tip(), more[1]);
     }
 }
