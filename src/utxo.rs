@@ -435,7 +435,7 @@ fn check_bip68(
     block_height: u32,
     block_prev_mtp: u32,
 ) -> bool {
-    if tx.version < 2 {
+    if (tx.version as u32) < 2 {
         return true;
     }
     for (inp, &(coin_height, coin_prev_mtp)) in tx.inputs.iter().zip(coins_meta) {
@@ -979,5 +979,27 @@ mod tests {
             "bad-blk-sigops"
         );
         let _ = tx_sig;
+    }
+
+    #[test]
+    fn bip68_reads_version_unsigned() {
+        // Comme Bitcoin Core : version 0xffffffff (-1 en signé) est ≥ 2, les verrous s'appliquent.
+        let mut tx = Transaction {
+            version: -1,
+            inputs: vec![TxIn {
+                prevout: OutPoint {
+                    txid: [1; 32],
+                    vout: 0,
+                },
+                script_sig: vec![],
+                sequence: 10, // 10 blocs après le coin
+            }],
+            outputs: vec![],
+            witnesses: vec![],
+            lock_time: 0,
+        };
+        assert!(!check_bip68(&tx, &[(100, 0)], 105, 0));
+        tx.version = 1;
+        assert!(check_bip68(&tx, &[(100, 0)], 105, 0));
     }
 }

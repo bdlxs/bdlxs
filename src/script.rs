@@ -440,7 +440,7 @@ fn check_locktime(ctx: &Ctx, n: i64) -> bool {
 
 fn check_sequence(ctx: &Ctx, n: i64) -> bool {
     let seq = ctx.tx.inputs[ctx.n_in].sequence;
-    if ctx.tx.version < 2 || seq & SEQ_DISABLE != 0 {
+    if (ctx.tx.version as u32) < 2 || seq & SEQ_DISABLE != 0 {
         return false;
     }
     let mask = SEQ_TYPE as i64 | SEQ_MASK;
