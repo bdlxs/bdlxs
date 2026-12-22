@@ -302,6 +302,7 @@ impl Shared {
         {
             return Err("banni");
         }
+        let proto = self.proto.lock().unwrap();
         let conns = self.conns.lock().unwrap();
         let inbound: Vec<&Conn> = conns.values().filter(|c| c.inbound).collect();
         let ip = host(addr.ip());
@@ -324,9 +325,10 @@ impl Shared {
         if !is_local(&addr.ip()) && largest.len() < own + 2 {
             return Err("trop de pairs entrants");
         }
-        let newest = *largest.iter().max().unwrap();
+        let out = proto.least_useful(largest).unwrap();
         drop(conns);
-        self.forget(newest);
+        drop(proto);
+        self.forget(out);
         Ok(())
     }
 
@@ -1040,11 +1042,24 @@ mod tests {
                 std::net::Ipv4Addr::new(203, 0, 113, i as u8).into()
             }
         });
+        let idle = {
+            let conns = hb.shared.conns.lock().unwrap();
+            let public = |c: &Conn| c.addr.ip().to_string().starts_with("203.");
+            *conns
+                .iter()
+                .filter(|(_, c)| public(c))
+                .map(|(id, _)| id)
+                .min()
+                .unwrap()
+        };
+        hb.shared.proto.lock().unwrap().set_greeted(idle, false);
         let same: SocketAddr = "203.0.113.200:9".parse().unwrap();
         let other: SocketAddr = "198.51.100.1:9".parse().unwrap();
         assert!(hb.shared.admit(&same).is_err());
         assert!(hb.shared.admit(&other).is_ok());
         assert_eq!(hb.peer_count(), 3, "une place libérée");
+        // La plus ancienne n'avait pas fini de se présenter : c'est elle qui part.
+        assert!(!hb.shared.conns.lock().unwrap().contains_key(&idle));
         let lan = |c: &Conn| c.addr.ip().to_string() == "192.168.1.73";
         assert!(hb.shared.conns.lock().unwrap().values().any(lan));
         hb.stop();

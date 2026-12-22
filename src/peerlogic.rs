@@ -114,6 +114,8 @@ pub struct PeerInfo {
     serving: VecDeque<Hash256>,
     /// Octets en attente d'envoi vers lui (tenu par `net`).
     queued: Arc<AtomicUsize>,
+    /// Il nous a déjà appris un bloc ou une transaction valable.
+    useful: bool,
     /// Branche trop longue pour l'arbre, en cours de vérification.
     probe: Option<HeaderProbe>,
 }
@@ -184,6 +186,24 @@ impl Protocol {
         }
     }
 
+    /// Pair à écarter parmi `ids` s'il faut une place : d'abord ceux qui n'ont pas fini de se
+    /// présenter, puis ceux qui n'ont rien apporté, les plus récents en premier.
+    pub fn least_useful(&self, ids: &[PeerId]) -> Option<PeerId> {
+        ids.iter().copied().min_by_key(|id| {
+            let p = self.peers.get(id);
+            (
+                p.is_some_and(|p| p.handshake_done),
+                p.is_some_and(|p| p.useful),
+                std::cmp::Reverse(*id),
+            )
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_greeted(&mut self, id: PeerId, done: bool) {
+        self.peers.get_mut(&id).unwrap().handshake_done = done;
+    }
+
     #[cfg(test)]
     pub(crate) fn ready_count(&self) -> usize {
         self.peers.values().filter(|p| p.handshake_done).count()
@@ -252,6 +272,7 @@ impl Protocol {
                 last_block: now,
                 serving: VecDeque::new(),
                 queued: Arc::new(AtomicUsize::new(0)),
+                useful: false,
                 probe: None,
             },
         );
@@ -646,9 +667,20 @@ impl Protocol {
             }
         }
         let mut n = node.lock().unwrap();
+        // Pas de priorité pour l'en-tête d'un bloc reçu, contrairement à un bloc miné ici.
+        let full = n
+            .tree
+            .accept_header_from(id, b.header, crate::consensus::now())
+            == Err(HeaderReject::TooManySideHeaders);
+        if full {
+            return vec![];
+        }
         let mut acts = Vec::new();
         match chainstate::add_block(&mut n, b) {
             Ok(BlockOutcome::Connected(change)) => {
+                if let Some(p) = self.peers.get_mut(&id) {
+                    p.useful = true;
+                }
                 acts.push(Action::TipChanged);
                 acts.extend(self.announce(&n, &change.connected, Some(id)));
             }
@@ -864,13 +896,16 @@ impl Protocol {
         let height = utxo.height();
         let mtp = HeaderHistory::median_time_past(headers, height);
         match mempool.accept_tx(tx, &mut UtxoReadView(utxo), height, mtp) {
-            Ok(txid) => vec![Action::Broadcast {
-                msg: NetMsg::Inv(vec![Inv {
-                    kind: InvKind::Tx,
-                    hash: txid,
-                }]),
-                except: Some(id),
-            }],
+            Ok(txid) => {
+                self.peers.get_mut(&id).unwrap().useful = true;
+                vec![Action::Broadcast {
+                    msg: NetMsg::Inv(vec![Inv {
+                        kind: InvKind::Tx,
+                        hash: txid,
+                    }]),
+                    except: Some(id),
+                }]
+            }
             // Longue à vérifier et refusée à la fin : un nœud honnête, qui vérifie avant de
             // relayer, n'en envoie jamais.
             Err(crate::mempool::BAD_SCRIPT) => {
@@ -1988,5 +2023,40 @@ mod tests {
             acts.iter().any(|x| matches!(x, Action::Ban(1, _))),
             "{acts:?}"
         );
+    }
+
+    #[test]
+    fn peers_cannot_push_side_branches_out_with_easy_headers() {
+        // Nœud encore au genesis : ses enfants sont faciles à produire. Envoyés par un pair, en
+        // en-têtes ou en blocs, ils ne chassent pas une branche de plus de travail.
+        let mut a = side("easyhdr", 0);
+        let t = Instant::now();
+        handshake(&mut a, 1, "203.0.113.5:5000", t);
+        let mut other = side("easyhdr-b", 0);
+        let (good, best, easy) = {
+            let mut n = a.node.lock().unwrap();
+            n.tree.set_max_side(3);
+            let mut m = other.node.lock().unwrap();
+            let best = grow(&mut m, g(), 5, 1);
+            let good = grow(&mut m, g(), 3, 2);
+            for h in best.iter().chain(&good) {
+                let header = *m.tree.get(h).unwrap();
+                n.tree
+                    .accept_header(header, crate::consensus::now())
+                    .unwrap();
+            }
+            let easy: Vec<Block> = (10..16).map(|i| block_on(&n, &g(), vec![], i)).collect();
+            (good, best, easy)
+        };
+        other.proto.peers.clear();
+        for b in &easy[..3] {
+            a.proto
+                .on_message(&a.node, 1, NetMsg::Headers(vec![b.header]), t);
+        }
+        for b in &easy[3..] {
+            a.proto.on_message(&a.node, 1, NetMsg::Block(b.clone()), t);
+        }
+        let n = a.node.lock().unwrap();
+        assert!(n.tree.get(&good[2]).is_some() && n.tree.get(&best[4]).is_some());
     }
 }

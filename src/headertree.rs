@@ -319,7 +319,10 @@ impl HeaderTree {
 
     /// Vérifie l'en-tête dans le contexte de sa propre branche puis l'ajoute.
     pub fn accept_header(&mut self, h: BlockHeader, now: u32) -> Result<Accepted, HeaderReject> {
-        self.accept(h, now, false)
+        // Suite de notre chaîne active (bloc miné ici, par exemple) : passe avant toute branche
+        // latérale, mais en prend la place, sans agrandir l'arbre.
+        let first = h.prev_block == self.active_tip();
+        self.accept(h, now, false, first)
     }
 
     /// Comme `accept_header`, pour un en-tête envoyé par `peer` : la suite de la branche qui lui
@@ -339,7 +342,7 @@ impl HeaderTree {
             self.release(peer); // ce n'est pas la branche vérifiée
         }
         let granted = expected == Some(true);
-        let res = self.accept(h, now, granted);
+        let res = self.accept(h, now, granted, false);
         if granted && res.is_ok() {
             let g = self.grants.get_mut(&peer).unwrap();
             g.next = hash;
@@ -354,6 +357,7 @@ impl HeaderTree {
         h: BlockHeader,
         now: u32,
         granted: bool,
+        first: bool,
     ) -> Result<Accepted, HeaderReject> {
         let hash = h.hash();
         if let Some(e) = self.entries.get(&hash) {
@@ -377,13 +381,7 @@ impl HeaderTree {
             "time-too-new" => HeaderReject::TimeTooNew,
             e => HeaderReject::Invalid(e),
         })?;
-        // Suite de notre chaîne active (bloc miné ici, par exemple) : passe avant toute branche
-        // latérale, mais en prend la place, sans agrandir l'arbre.
-        let worth = if h.prev_block == self.active_tip() {
-            U256([u64::MAX; 4])
-        } else {
-            work
-        };
+        let worth = if first { U256([u64::MAX; 4]) } else { work };
         if !granted
             && h.prev_block != self.best
             && self.side_count() >= self.max_side
