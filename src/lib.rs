@@ -15,6 +15,7 @@ pub mod mempool;
 pub mod message;
 pub mod mining;
 pub mod node;
+pub mod p2p;
 pub mod params;
 pub mod peer;
 pub mod pool;
