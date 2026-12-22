@@ -133,6 +133,8 @@ pub fn witness_commitment_script(txs: &[Transaction]) -> Vec<u8> {
 impl TemplateSource for LocalTemplateSource {
     fn get_block_template(&mut self) -> Result<BlockTemplate, String> {
         let mut n = self.node.lock().unwrap();
+        // Erreur de disque passée : le changement de chaîne interrompu est repris ici aussi.
+        crate::chainstate::retry(&mut n);
         let prev_h = HeaderSink::height(&n.headers);
         let prev_hash = n.headers.tip_hash();
         // Garde d'IBD : on ne mine que sur la meilleure chaîne connue. Sans pair joignable,

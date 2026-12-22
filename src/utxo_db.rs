@@ -106,6 +106,9 @@ pub struct UtxoDb {
     /// Injection d'erreur pour les tests : si Some, flush échoue avant commit avec cette erreur.
     #[cfg(test)]
     fail_before_commit: Option<io::Error>,
+    /// Écritures qui réussissent encore avant l'erreur injectée.
+    #[cfg(test)]
+    fail_after: u32,
 }
 
 impl UtxoDb {
@@ -189,6 +192,8 @@ impl UtxoDb {
             verify_from,
             #[cfg(test)]
             fail_before_commit: None,
+            #[cfg(test)]
+            fail_after: 0,
         })
     }
 
@@ -337,8 +342,11 @@ impl UtxoDb {
         }
         // Injection d'erreur pour tests : échoue avant commit si configuré
         #[cfg(test)]
-        if let Some(e) = self.fail_before_commit.take() {
-            return Err(e);
+        if self.fail_before_commit.is_some() {
+            if self.fail_after == 0 {
+                return Err(self.fail_before_commit.take().unwrap());
+            }
+            self.fail_after -= 1;
         }
         let commit_result = wtx.commit().map_err(|e| io::Error::other(e.to_string()));
         // Ne vide dirty qu'après un commit réussi
@@ -407,7 +415,14 @@ impl UtxoDb {
     /// Réservé aux tests.
     #[cfg(test)]
     pub fn set_fail_before_commit(&mut self, err: io::Error) {
+        self.set_fail_flush_after(0, err);
+    }
+
+    /// Fait échouer un seul `flush()`, après `ok` écritures réussies. Réservé aux tests.
+    #[cfg(test)]
+    pub fn set_fail_flush_after(&mut self, ok: u32, err: io::Error) {
         self.fail_before_commit = Some(err);
+        self.fail_after = ok;
     }
 }
 

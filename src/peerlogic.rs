@@ -597,7 +597,7 @@ impl Protocol {
                             .ok()
                             .flatten()
                             .and_then(|raw| Block::parse(&raw).ok()),
-                        None => n.side_blocks.get(&inv.hash).cloned(),
+                        None => n.side_blocks.get(&inv.hash),
                     };
                     match block {
                         Some(b) => {
@@ -723,7 +723,10 @@ impl Protocol {
                 acts.push(Action::Send(id, NetMsg::Ping(nonce)));
             }
         }
-        let n = node.lock().unwrap();
+        let mut n = node.lock().unwrap();
+        if chainstate::retry(&mut n).is_some() {
+            acts.push(Action::TipChanged);
+        }
         acts.extend(self.request_blocks(&n, now));
         acts
     }

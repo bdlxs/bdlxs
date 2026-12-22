@@ -118,8 +118,9 @@ impl HeaderStore {
     }
 
     fn truncate_to(&mut self, n: usize) -> io::Result<()> {
-        self.hashes.truncate(n);
+        // Le fichier d'abord : s'il ne peut pas être raccourci, rien n'a changé.
         self.file.set_len(8 + 80 * n as u64)?;
+        self.hashes.truncate(n);
         self.file.seek(SeekFrom::End(0))?;
         Ok(())
     }
@@ -165,9 +166,20 @@ impl HeaderSink for HeaderStore {
     }
 
     fn push(&mut self, h: BlockHeader, hash: Hash256) -> Result<(), String> {
-        self.file
-            .write_all(&h.serialize())
-            .map_err(|e| e.to_string())?;
+        if h.prev_block != self.tip_hash() {
+            return Err("en-tête qui ne prolonge pas la pointe".into());
+        }
+        let end = 8 + 80 * self.hashes.len() as u64;
+        // Position et longueur imposées : le reste d'une écriture ratée est recouvert.
+        let write = |f: &mut File| {
+            f.set_len(end)?;
+            f.seek(SeekFrom::Start(end))?;
+            f.write_all(&h.serialize())
+        };
+        if let Err(e) = write(&mut self.file) {
+            let _ = self.file.set_len(end);
+            return Err(e.to_string());
+        }
         self.hashes.push(hash);
         Ok(())
     }
