@@ -232,9 +232,16 @@ impl AddrBook {
             .iter()
             .filter(|x| !x.good && group(&x.addr.ip()) == g)
             .count();
-        if same_group < MAX_PER_GROUP {
-            self.entries.push(e);
+        if same_group >= MAX_PER_GROUP {
+            // Une adresse qui a déjà répondu vaut mieux qu'une adresse reçue par ouï-dire :
+            // une non éprouvée du même groupe, au hasard, lui laisse la place.
+            let gossip: Vec<usize> = (0..self.entries.len())
+                .filter(|i| !self.entries[*i].good && group(&self.entries[*i].addr.ip()) == g)
+                .collect();
+            let pick = gossip[(random_u64(gossip.len() as u64) % gossip.len() as u64) as usize];
+            self.entries.remove(pick);
         }
+        self.entries.push(e);
     }
 
     /// Jusqu'à `n` adresses à essayer, les bonnes d'abord.
@@ -665,6 +672,21 @@ mod tests {
             .filter(|x| matches!(x.ip(), std::net::IpAddr::V4(v) if v.octets()[..2] == [198, 51]))
             .count();
         assert!(in_group <= MAX_PER_GROUP + MAX_GOOD_PER_GROUP, "{in_group}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn demoted_proven_peer_beats_gossip() {
+        let dir = temp_dir("demotegossip");
+        let mut book = AddrBook::load(&dir.join("peers.dat"));
+        let proven = a("198.51.200.1:1");
+        book.mark_good(proven);
+        for i in 0..MAX_PER_GROUP as u8 {
+            book.add(SocketAddr::from(([198, 51, 7, i], 1)));
+        }
+        book.mark_failed(proven);
+        assert!(book.candidates(MAX_ADDRS).contains(&proven));
+        assert_eq!(book.len(), MAX_PER_GROUP);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
