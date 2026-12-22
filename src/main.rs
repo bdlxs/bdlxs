@@ -6,6 +6,7 @@ struct NodeArgs {
     listen: Option<String>,
     payout: Option<String>,
     diff: f64,
+    min_diff: f64,
     node: bool,
     datadir: String,
     rpc_listen: Option<String>,
@@ -18,6 +19,7 @@ impl Default for NodeArgs {
             listen: None,
             payout: None,
             diff: 1024.0,
+            min_diff: monnaie::pool::DEFAULT_MIN_DIFFICULTY,
             node: false,
             datadir: "monnaie-data".into(),
             rpc_listen: None,
@@ -52,8 +54,7 @@ fn run_node(a: NodeArgs) {
             listen_addr: listen,
             payout_script,
             share_difficulty: a.diff,
-            pool_fee_bps: 0,
-            pplns_window: 1000,
+            min_difficulty: a.min_diff,
             pool_tag: b"/monnaie/".to_vec(),
         }
     });
@@ -74,7 +75,7 @@ fn run_node(a: NodeArgs) {
 fn usage() -> ! {
     eprintln!(
         "usage : monnaie --node [--regtest] [--datadir DOSSIER] [--rpc-listen IP:PORT] \
-         [--stratum IP:PORT --payout ADRESSE --diff N] [--peer IP:PORT]...\n\
+         [--stratum IP:PORT --payout ADRESSE --diff N --min-diff N] [--peer IP:PORT]...\n\
          \x20       monnaie --mine-genesis --main|--regtest --time UNIX --message TEXTE"
     );
     std::process::exit(2)
@@ -123,6 +124,12 @@ fn main() {
             "--stratum" => a.listen = Some(val("--stratum")),
             "--payout" => a.payout = Some(val("--payout")),
             "--peer" => a.peers.push(val("--peer")),
+            "--min-diff" => {
+                a.min_diff = val("--min-diff").parse().unwrap_or_else(|_| {
+                    eprintln!("--min-diff attend un nombre");
+                    usage()
+                })
+            }
             "--diff" => {
                 a.diff = val("--diff").parse().unwrap_or_else(|_| {
                     eprintln!("--diff attend un nombre");

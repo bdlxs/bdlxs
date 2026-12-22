@@ -8,7 +8,7 @@ use crate::params;
 use crate::pow::{pow_hash, U256};
 use crate::tx::{Transaction, TxOut};
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
@@ -18,13 +18,17 @@ use std::time::{Duration, Instant};
 pub struct PoolConfig {
     pub listen_addr: String,
     pub payout_script: Vec<u8>,
+    /// Difficulté de départ des parts (`--diff`).
     pub share_difficulty: f64,
-    /// Frais du pool en points de base (ex: 100 = 1.00 %).
-    pub pool_fee_bps: u16,
-    /// Fenêtre PPLNS (nombre de dernières parts considérées lors d'un bloc trouvé).
-    pub pplns_window: usize,
+    /// Plancher de difficulté des parts (`--min-diff`, 256 par défaut).
+    pub min_difficulty: f64,
     pub pool_tag: Vec<u8>,
 }
+
+/// Le BM1370 (Bitaxe Gamma) ne rapporte aucune part sous la difficulté 256.
+pub const DEFAULT_MIN_DIFFICULTY: f64 = 256.0;
+/// Code d'erreur Stratum d'une part sur un job périmé.
+pub const STALE_SHARE_CODE: i64 = 21;
 
 #[derive(Debug, Clone)]
 pub struct StratumJob {
@@ -169,8 +173,13 @@ pub fn share_target(diff: f64) -> [u8; 32] {
     if diff <= 0.0 {
         return [0xff; 32];
     }
-    if diff < 1e-9 {
-        return [0xff; 32];
+    if diff < 1.0 {
+        // diff1 < 2^224 : multiplier par 1/diff (au plus 2^31) ne déborde pas.
+        let inv = 1.0 / diff;
+        if inv >= (1u64 << 31) as f64 {
+            return [0xff; 32];
+        }
+        return diff1.mul_u64(inv.round() as u64).to_be_bytes();
     }
     let scale = 1_000_000u64;
     let d_scaled = (diff * scale as f64) as u64;
@@ -181,51 +190,26 @@ pub fn share_target(diff: f64) -> [u8; 32] {
 // Comptabilité du pool (PPLNS + soldes)
 // ---------------------------------------------------------------------------------------------
 
-#[derive(Debug, Clone)]
-pub struct ShareEntry {
-    pub miner: String,
-    pub weight: u64,
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct MinerStats {
     pub accepted_shares: u64,
     pub rejected_shares: u64,
-    pub balance: i64,
-    pub paid: i64,
 }
 
+/// Statistiques solo : parts par worker et blocs trouvés (aucun solde ni paiement :
+/// la récompense va directement dans la coinbase du worker).
+#[derive(Default)]
 pub struct PoolAccounting {
-    pub pool_fee_bps: u16,
-    pub pplns_window: usize,
-    pub pool_fee_balance: i64,
-    pub recent_shares: VecDeque<ShareEntry>,
     pub miners: HashMap<String, MinerStats>,
     pub blocks_found: Vec<(u32, Hash256, i64)>,
 }
 
 impl PoolAccounting {
-    pub fn new(pool_fee_bps: u16, pplns_window: usize) -> Self {
-        PoolAccounting {
-            pool_fee_bps,
-            pplns_window: pplns_window.max(1),
-            pool_fee_balance: 0,
-            recent_shares: VecDeque::new(),
-            miners: HashMap::new(),
-            blocks_found: Vec::new(),
-        }
-    }
-
-    pub fn record_accepted(&mut self, miner: &str, diff_weight: u64) {
-        let stats = self.miners.entry(miner.to_string()).or_default();
-        stats.accepted_shares += 1;
-        self.recent_shares.push_back(ShareEntry {
-            miner: miner.to_string(),
-            weight: diff_weight.max(1),
-        });
-        while self.recent_shares.len() > self.pplns_window {
-            self.recent_shares.pop_front();
-        }
+    pub fn record_accepted(&mut self, miner: &str) {
+        self.miners
+            .entry(miner.to_string())
+            .or_default()
+            .accepted_shares += 1;
     }
 
     pub fn record_rejected(&mut self, miner: &str) {
@@ -233,44 +217,6 @@ impl PoolAccounting {
             .entry(miner.to_string())
             .or_default()
             .rejected_shares += 1;
-    }
-
-    /// Distribue la récompense d'un bloc trouvé selon les parts de la fenêtre PPLNS.
-    pub fn credit_block(&mut self, height: u32, hash: Hash256, reward: i64) {
-        self.blocks_found.push((height, hash, reward));
-        let fee = (reward as i128 * self.pool_fee_bps as i128 / 10_000) as i64;
-        let distributable = reward - fee;
-        self.pool_fee_balance += fee;
-
-        let total_weight: u128 = self.recent_shares.iter().map(|s| s.weight as u128).sum();
-        if total_weight == 0 {
-            self.pool_fee_balance += distributable;
-            return;
-        }
-        let mut by_miner: HashMap<String, u128> = HashMap::new();
-        for s in &self.recent_shares {
-            *by_miner.entry(s.miner.clone()).or_default() += s.weight as u128;
-        }
-        let mut distributed = 0i64;
-        for (miner, w) in by_miner {
-            let share_amt = ((distributable as i128 * w as i128) / total_weight as i128) as i64;
-            if share_amt > 0 {
-                self.miners.entry(miner).or_default().balance += share_amt;
-                distributed += share_amt;
-            }
-        }
-        // Reste d'arrondi entier conservé dans les frais du pool.
-        self.pool_fee_balance += distributable - distributed;
-    }
-
-    pub fn record_payout(&mut self, miner: &str, amount: i64) -> Result<(), &'static str> {
-        let stats = self.miners.get_mut(miner).ok_or("mineur inconnu")?;
-        if amount <= 0 || stats.balance < amount {
-            return Err("solde insuffisant");
-        }
-        stats.balance -= amount;
-        stats.paid += amount;
-        Ok(())
     }
 }
 
@@ -320,14 +266,15 @@ const MAX_JOBS_PER_SESSION: usize = 16;
 const VARDIFF_TARGET_SECS: f64 = 15.0;
 
 // Une part trop lente fait baisser la difficulté ; une part trop rapide l'augmente.
-fn vardiff_next_difficulty(current: f64, avg: f64) -> f64 {
+// Jamais sous `min` (plancher de la puce).
+fn vardiff_next_difficulty(current: f64, avg: f64, min: f64) -> f64 {
     let factor = (VARDIFF_TARGET_SECS / avg.max(f64::MIN_POSITIVE)).clamp(0.5, 2.0);
-    (current * factor).clamp(1e-9, 1e12)
+    (current * factor).clamp(min.max(1e-9), 1e12)
 }
 
 impl PoolState {
     pub fn new(cfg: PoolConfig, source: Box<dyn TemplateSource>) -> Self {
-        let accounting = PoolAccounting::new(cfg.pool_fee_bps, cfg.pplns_window);
+        let accounting = PoolAccounting::default();
         PoolState {
             cfg,
             source,
@@ -350,6 +297,14 @@ impl PoolState {
         v.to_be_bytes()
     }
 
+    /// Difficulté de départ d'une session : `--diff`, jamais sous `--min-diff`.
+    pub fn session_start_difficulty(&self) -> f64 {
+        self.cfg
+            .share_difficulty
+            .max(self.cfg.min_difficulty)
+            .max(1e-9)
+    }
+
     fn add_session(
         &mut self,
         writer: SharedWriter,
@@ -364,7 +319,7 @@ impl PoolState {
             worker_name,
             payout_script,
             extranonce1,
-            difficulty: self.cfg.share_difficulty.max(1e-9),
+            difficulty: self.session_start_difficulty(),
             window_started: Instant::now(),
             window_shares: 0,
             jobs: HashMap::new(),
@@ -506,12 +461,24 @@ impl PoolState {
     ) -> Result<bool, String> {
         let (miner, session_job, version_mask) = {
             let session = self.sessions.get(&session_id).ok_or("unauthorized")?;
-            let sj = session.jobs.get(job_id).cloned().ok_or("job-not-found")?;
+            // Job inconnu de la session : effacé par un job « clean », donc périmé (code 21).
+            let sj = session.jobs.get(job_id).cloned().ok_or("stale")?;
             (session.worker_name.clone(), sj, session.version_mask)
         };
         let job = session_job.job;
+        // Part sur un job dont le bloc précédent n'est plus la pointe : périmée. On renvoie
+        // tout de suite un job « clean » sur la pointe actuelle.
+        if let Some(cur) = &self.current_template {
+            if cur.previousblockhash != job.template.previousblockhash {
+                self.accounting.record_rejected(&miner);
+                let tpl = cur.clone();
+                self.install_session_job(session_id, tpl, true);
+                self.send_current_job(session_id, true);
+                return Err("stale".into());
+            }
+        }
         // BIP310 : version = (version du job & !masque) | (bits & masque). Un bit hors du
-        // masque négocié rendrait le bloc invalide (bits 16-31 figés depuis MinotaurX).
+        // masque négocié est refusé (il pourrait toucher les 3 bits de tête « 001 »).
         let version = match version_bits_hex {
             None => job.template.version,
             Some(hex) => {
@@ -564,8 +531,7 @@ impl PoolState {
             self.accounting.record_rejected(&miner);
             return Err("low-difficulty-share".into());
         }
-        self.accounting
-            .record_accepted(&miner, (job.share_difficulty.max(1.0) * 1000.0) as u64);
+        self.accounting.record_accepted(&miner);
 
         // VARDIFF individuel : fenêtre de 8 parts, cible moyenne de 15 secondes.
         let mut vardiff_change = None;
@@ -574,7 +540,8 @@ impl PoolState {
             let elapsed = session.window_started.elapsed().as_secs_f64();
             if session.window_shares >= 8 && elapsed >= 15.0 {
                 let avg = elapsed / session.window_shares as f64;
-                let next = vardiff_next_difficulty(session.difficulty, avg);
+                let next =
+                    vardiff_next_difficulty(session.difficulty, avg, self.cfg.min_difficulty);
                 if (next / session.difficulty - 1.0).abs() >= 0.05 {
                     session.difficulty = next;
                     vardiff_change = Some(next);
@@ -606,12 +573,15 @@ impl PoolState {
                         crate::header::internal_to_hex(&block.header.hash())
                     );
                     // La récompense est déjà dans la coinbase vers le script de CE mineur.
-                    // Ne jamais créditer les soldes PPLNS ici.
                     self.accounting.blocks_found.push((
                         job.template.height,
                         block.header.hash(),
                         job.template.coinbasevalue,
                     ));
+                    // Nouvelle pointe : jobs « clean » pour tous, sans attendre le sondage.
+                    if let Err(e) = self.refresh_job() {
+                        eprintln!("rafraîchissement après bloc impossible : {e}");
+                    }
                     Ok(true)
                 }
                 Err(e) => {
@@ -653,8 +623,8 @@ impl PoolState {
 }
 
 /// Masque de version accordé pour `mining.configure` (BIP310) : celui du mineur,
-/// limité aux bits 13-15, seuls libres depuis MinotaurX. Sans masque, BIP310
-/// laisse le serveur choisir : on accorde les trois bits.
+/// limité aux bits BIP320 (`0x1fffe000`). Sans masque, BIP310 laisse le serveur
+/// choisir : on accorde tous ces bits.
 fn negotiate_version_mask(options: &Value) -> u32 {
     let requested = options["version-rolling.mask"]
         .as_str()
@@ -848,7 +818,10 @@ fn handle_stratum_client(stream: TcpStream, state: Arc<Mutex<PoolState>>) -> std
                 };
                 let resp = match result {
                     Ok(_) => json!({"id": id, "result": true, "error": null}),
-                    Err(e) => json!({"id": id, "result": false, "error": [20, e, null]}),
+                    Err(e) => {
+                        let code = if e == "stale" { STALE_SHARE_CODE } else { 20 };
+                        json!({"id": id, "result": false, "error": [code, e, null]})
+                    }
                 };
                 send_json(&writer, &resp)?;
             }
@@ -888,33 +861,258 @@ mod tests {
     }
 
     #[test]
-    fn pplns_accounting_distributes_rewards_and_fees() {
-        let mut acc = PoolAccounting::new(100, 10); // 1% frais, fenêtre 10
-        acc.record_accepted("alice", 300);
-        acc.record_accepted("bob", 100);
-        acc.credit_block(2_600_000, [7u8; 32], 10_000);
-        // 1% = 100 de frais, 9900 distribuables : alice 75% (7425), bob 25% (2475).
-        assert_eq!(acc.pool_fee_balance, 100);
-        assert_eq!(acc.miners["alice"].balance, 7425);
-        assert_eq!(acc.miners["bob"].balance, 2475);
-        acc.record_payout("alice", 5000).unwrap();
-        assert_eq!(acc.miners["alice"].balance, 2425);
-        assert_eq!(acc.miners["alice"].paid, 5000);
-        assert!(acc.record_payout("alice", 5000).is_err());
-    }
-
-    #[test]
     fn vardiff_moves_difficulty_in_the_correct_direction() {
         let current = 100.0;
 
         // Parts trop lentes : la difficulté diminue.
-        assert_eq!(vardiff_next_difficulty(current, 30.0), 50.0);
+        assert_eq!(vardiff_next_difficulty(current, 30.0, 1.0), 50.0);
 
         // Parts trop rapides : la difficulté augmente.
-        assert_eq!(vardiff_next_difficulty(current, 7.5), 200.0);
+        assert_eq!(vardiff_next_difficulty(current, 7.5, 1.0), 200.0);
 
         // À la cible : la difficulté reste stable.
-        assert_eq!(vardiff_next_difficulty(current, 15.0), 100.0);
+        assert_eq!(vardiff_next_difficulty(current, 15.0, 1.0), 100.0);
+    }
+
+    fn test_cfg(share_difficulty: f64, min_difficulty: f64) -> PoolConfig {
+        PoolConfig {
+            listen_addr: "127.0.0.1:0".into(),
+            payout_script: vec![],
+            share_difficulty,
+            min_difficulty,
+            pool_tag: b"/monnaie/".to_vec(),
+        }
+    }
+
+    fn test_tpl(prev: u8) -> BlockTemplate {
+        BlockTemplate {
+            version: 0x2000_0000,
+            previousblockhash: [prev; 32],
+            height: 10,
+            curtime: 1_700_000_000,
+            mintime: 1_699_999_000,
+            bits: 0x207f_ffff,
+            target: compact_to_target(0x207f_ffff).unwrap(),
+            coinbasevalue: 50 * crate::params::COIN,
+            default_witness_commitment: None,
+            transactions: vec![],
+        }
+    }
+
+    #[test]
+    fn share_difficulty_floor() {
+        assert_eq!(DEFAULT_MIN_DIFFICULTY, 256.0);
+        let mut pool = PoolState::new(
+            test_cfg(1.0, DEFAULT_MIN_DIFFICULTY),
+            Box::new(MockSource {
+                tpl: test_tpl(1),
+                submitted: vec![],
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        let sid = pool.add_session(
+            Arc::new(Mutex::new(server)),
+            "a.w".into(),
+            vec![0x51],
+            [0, 0, 0, 1],
+        );
+        assert_eq!(pool.sessions[&sid].difficulty, 256.0);
+        // Parts très lentes, de façon répétée : jamais sous le plancher.
+        let mut d = 1024.0;
+        for _ in 0..20 {
+            d = vardiff_next_difficulty(d, 3600.0, 256.0);
+        }
+        assert_eq!(d, 256.0);
+        // Parts très rapides puis très lentes.
+        let d = vardiff_next_difficulty(256.0, 0.001, 256.0);
+        assert_eq!(d, 512.0);
+        assert_eq!(vardiff_next_difficulty(d, 3600.0, 256.0), 256.0);
+        // Plancher abaissé (tests de bout en bout seulement).
+        let pool = PoolState::new(
+            test_cfg(0.00001, 0.00001),
+            Box::new(MockSource {
+                tpl: test_tpl(1),
+                submitted: vec![],
+            }),
+        );
+        assert_eq!(pool.session_start_difficulty(), 0.00001);
+    }
+
+    #[test]
+    fn share_target_small_difficulties() {
+        let diff1 = U256::from_compact(0x1d00_ffff);
+        assert_eq!(U256::from_be_bytes(share_target(1.0)), diff1);
+        assert_eq!(
+            U256::from_be_bytes(share_target(0.00001)),
+            diff1.mul_u64(100_000)
+        );
+        assert_eq!(U256::from_be_bytes(share_target(0.5)), diff1.mul_u64(2));
+        assert!(U256::from_be_bytes(share_target(256.0)) < diff1.div_u64(255));
+        assert_eq!(share_target(1e-12), [0xff; 32]);
+    }
+
+    #[test]
+    fn stale_share_rejected() {
+        use std::io::{BufRead, BufReader};
+        let mut pool = PoolState::new(
+            test_cfg(0.0, 0.0),
+            Box::new(MockSource {
+                tpl: test_tpl(0x22),
+                submitted: vec![],
+            }),
+        );
+        pool.current_template = Some(test_tpl(0x22));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        let en1 = [0, 0, 0, 9];
+        let sid = pool.add_session(Arc::new(Mutex::new(server)), "m.w".into(), vec![0x51], en1);
+        let job = pool.sessions[&sid]
+            .jobs
+            .values()
+            .next()
+            .unwrap()
+            .clone()
+            .job;
+        let mut cb = job.coinb1.clone();
+        cb.extend_from_slice(&en1);
+        cb.extend_from_slice(&[0, 0, 0, 7]);
+        cb.extend_from_slice(&job.coinb2);
+        let merkle = Transaction::from_bytes(&cb).unwrap().txid();
+        let target = share_target(job.share_difficulty);
+        let nonce = (0u32..)
+            .find(|&nonce| {
+                let mut h = pow_hash(&BlockHeader {
+                    version: 0x2000_0000,
+                    prev_block: job.template.previousblockhash,
+                    merkle_root: merkle,
+                    time: job.template.curtime,
+                    bits: job.template.bits,
+                    nonce,
+                });
+                h.reverse();
+                h <= target
+            })
+            .unwrap();
+        let submit = |pool: &mut PoolState| {
+            pool.submit_session_share(
+                sid,
+                &job.job_id,
+                "00000007",
+                &format!("{:08x}", job.template.curtime),
+                &format!("{nonce:08x}"),
+                None,
+            )
+        };
+        let first = submit(&mut pool);
+        assert!(first.is_ok(), "{first:?}");
+        // Ce bloc a fait avancer la pointe et effacé les jobs : la même part est périmée.
+        assert_eq!(submit(&mut pool), Err("stale".into()));
+        // La pointe avance encore (bloc venu d'ailleurs) alors que le job courant reste
+        // connu : une part dessus est périmée aussi.
+        let j2 = pool.sessions[&sid]
+            .jobs
+            .values()
+            .next()
+            .unwrap()
+            .clone()
+            .job;
+        pool.current_template = Some(test_tpl(0x33));
+        assert_eq!(
+            pool.submit_session_share(sid, &j2.job_id, "00000007", "6553f100", "00000000", None),
+            Err("stale".into())
+        );
+        assert_eq!(STALE_SHARE_CODE, 21);
+        // Un nouveau job « clean » est envoyé à la session.
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut last_clean = None;
+        for line in BufReader::new(client).lines() {
+            let Ok(line) = line else { break };
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v["method"] == "mining.notify" {
+                last_clean = Some((v["params"][1].clone(), v["params"][8].clone()));
+                if v["params"][8] == true {
+                    break;
+                }
+            }
+        }
+        let (_, clean) = last_clean.expect("aucun mining.notify reçu");
+        assert_eq!(clean, true);
+    }
+
+    /// Source dont la pointe devient le dernier bloc soumis.
+    struct ChainSource(BlockTemplate);
+    impl TemplateSource for ChainSource {
+        fn get_block_template(&mut self) -> Result<BlockTemplate, String> {
+            Ok(self.0.clone())
+        }
+        fn submit_block(&mut self, block: &Block) -> Result<(), String> {
+            self.0.previousblockhash = block.header.hash();
+            self.0.height += 1;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn found_block_refreshes_jobs_at_once() {
+        let mut pool = PoolState::new(test_cfg(0.0, 0.0), Box::new(ChainSource(test_tpl(0x22))));
+        pool.current_template = Some(test_tpl(0x22));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        let en1 = [0, 0, 0, 3];
+        let sid = pool.add_session(Arc::new(Mutex::new(server)), "m.w".into(), vec![0x51], en1);
+        let job = pool.sessions[&sid]
+            .jobs
+            .values()
+            .next()
+            .unwrap()
+            .clone()
+            .job;
+        let mut cb = job.coinb1.clone();
+        cb.extend_from_slice(&en1);
+        cb.extend_from_slice(&[0, 0, 0, 1]);
+        cb.extend_from_slice(&job.coinb2);
+        let merkle = Transaction::from_bytes(&cb).unwrap().txid();
+        let mut header = BlockHeader {
+            version: 0x2000_0000,
+            prev_block: job.template.previousblockhash,
+            merkle_root: merkle,
+            time: job.template.curtime,
+            bits: job.template.bits,
+            nonce: 0,
+        };
+        let target = share_target(job.share_difficulty);
+        while {
+            let mut h = pow_hash(&header);
+            h.reverse();
+            h > target || !header.check_pow()
+        } {
+            header.nonce += 1;
+        }
+        let found = pool.submit_session_share(
+            sid,
+            &job.job_id,
+            "00000001",
+            &format!("{:08x}", header.time),
+            &format!("{:08x}", header.nonce),
+            None,
+        );
+        assert_eq!(found, Ok(true));
+        // Sans attendre le sondage de 2 s : la pointe et les jobs suivent le nouveau bloc.
+        let tip = header.hash();
+        assert_eq!(
+            pool.current_template.as_ref().unwrap().previousblockhash,
+            tip
+        );
+        assert!(pool.sessions[&sid]
+            .jobs
+            .values()
+            .all(|j| j.job.template.previousblockhash == tip));
     }
 
     #[test]
@@ -936,9 +1134,8 @@ mod tests {
             listen_addr: "127.0.0.1:0".into(),
             payout_script: vec![],
             share_difficulty: 1.0,
-            pool_fee_bps: 0,
-            pplns_window: 100,
-            pool_tag: b"/lcc-solo/".to_vec(),
+            min_difficulty: 0.0,
+            pool_tag: b"/monnaie/".to_vec(),
         };
 
         let source = Box::new(MockSource {
@@ -1033,9 +1230,8 @@ mod tests {
             listen_addr: "127.0.0.1:0".into(),
             payout_script: vec![],
             share_difficulty: 0.0,
-            pool_fee_bps: 0,
-            pplns_window: 100,
-            pool_tag: b"/lcc-solo/".to_vec(),
+            min_difficulty: 0.0,
+            pool_tag: b"/monnaie/".to_vec(),
         };
         let mut pool = PoolState::new(
             cfg,
@@ -1106,7 +1302,7 @@ mod tests {
     }
 
     #[test]
-    fn solo_job_embeds_worker_payout_without_pplns_credit() {
+    fn solo_job_embeds_worker_payout() {
         let tpl = BlockTemplate {
             version: 0x0000_0000,
             previousblockhash: [0x22; 32],
@@ -1124,16 +1320,12 @@ mod tests {
             "session-1".into(),
             tpl,
             &payout,
-            b"/lcc-solo/",
+            b"/monnaie/",
             0.25,
         );
         assert_eq!(job.share_difficulty, 0.25);
         // coinb2 = sequence(4), output count(1), value(8), script length(1), script...
         assert_eq!(&job.coinb2[14..15], payout.as_slice());
         assert_eq!(job.template.coinbasevalue, 625_000_000);
-
-        let accounting = PoolAccounting::new(0, 100);
-        assert!(accounting.miners.is_empty());
-        assert!(accounting.blocks_found.is_empty());
     }
 }
