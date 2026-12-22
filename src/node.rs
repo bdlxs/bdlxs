@@ -197,9 +197,14 @@ fn reconcile_headers(
     let have = HeaderSink::height(headers);
     if have > target {
         if !HeaderSink::rewind_to(headers, &utxo.tip()) {
-            return Err(format!("en-têtes incohérents avec l'UTXO (hauteur {target})"));
+            return Err(format!(
+                "en-têtes incohérents avec l'UTXO (hauteur {target})"
+            ));
         }
-        eprintln!("reprise : {} en-tête(s) non connecté(s) retiré(s)", have - target);
+        eprintln!(
+            "reprise : {} en-tête(s) non connecté(s) retiré(s)",
+            have - target
+        );
     }
     for h in HeaderSink::height(headers) + 1..=target {
         let raw = blocks

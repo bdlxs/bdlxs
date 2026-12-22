@@ -85,7 +85,7 @@ fn usage() -> ! {
 /// `--mine-genesis --main|--regtest --time UNIX --message TEXTE` : affiche les valeurs du genesis.
 fn run_mine_genesis(network: params::Network, time: u32, message: &str) {
     let p = params::params_for(network);
-    let (nonce, hash) = monnaie::genesis::mine_genesis(p, time, message);
+    let (time, nonce, hash) = monnaie::genesis::mine_genesis(p, time, message);
     let root = monnaie::genesis::genesis_header(p, time, message).merkle_root;
     println!("genesis_time: {time},");
     println!("genesis_nonce: {nonce},");
@@ -198,6 +198,10 @@ fn main() {
     }
     if !a.node {
         usage();
+    }
+    if let Err(e) = monnaie::genesis::check_genesis_published(params::chain()) {
+        eprintln!("nœud : {e}");
+        std::process::exit(1);
     }
     run_node(a);
 }

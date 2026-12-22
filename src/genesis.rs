@@ -57,18 +57,46 @@ pub fn genesis_block(p: &ChainParams) -> Block {
     }
 }
 
-/// Cherche un nonce valide pour `genesis_bits` (CPU, tous les nonces de 0 à 2^32 - 1).
-pub fn mine_genesis(p: &ChainParams, time: u32, message: &str) -> (u32, Hash256) {
+/// Cherche un nonce valide pour `genesis_bits` ; quand les 2^32 nonces sont épuisés, avance
+/// l'heure d'une seconde. Renvoie `(heure, nonce, hash)`.
+pub fn mine_genesis(p: &ChainParams, time: u32, message: &str) -> (u32, u32, Hash256) {
+    mine_genesis_limited(p, time, message, u32::MAX)
+}
+
+/// Comme `mine_genesis`, avec au plus `max_nonce` + 1 nonces par seconde.
+pub fn mine_genesis_limited(
+    p: &ChainParams,
+    time: u32,
+    message: &str,
+    max_nonce: u32,
+) -> (u32, u32, Hash256) {
     let mut h = genesis_header(p, time, message);
     loop {
         if h.check_pow() {
-            return (h.nonce, h.hash());
+            return (h.time, h.nonce, h.hash());
         }
-        h.nonce = h
-            .nonce
-            .checked_add(1)
-            .expect("aucun nonce valide : changer l'heure du genesis");
+        if h.nonce >= max_nonce {
+            h.nonce = 0;
+            h.time += 1;
+        } else {
+            h.nonce += 1;
+        }
     }
+}
+
+/// Le genesis du réseau est-il publié dans les paramètres (et cohérent) ?
+pub fn check_genesis_published(p: &ChainParams) -> Result<(), String> {
+    if p.genesis_hash.is_empty() {
+        return Err(format!(
+            "genesis du réseau {} pas encore miné : lancer --mine-genesis et recopier les valeurs",
+            p.name
+        ));
+    }
+    let g = genesis_block(p);
+    if crate::header::internal_to_hex(&g.header.hash()) != p.genesis_hash || !g.header.check_pow() {
+        return Err("genesis publié incohérent avec ses paramètres".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -112,10 +140,51 @@ mod tests {
     #[test]
     fn mine_genesis_finds_regtest_nonce() {
         let p = params_for(Network::Regtest);
-        let (nonce, hash) = mine_genesis(p, 1_798_000_123, "essai");
-        let mut h = genesis_header(p, 1_798_000_123, "essai");
+        let (time, nonce, hash) = mine_genesis(p, 1_798_000_123, "essai");
+        let mut h = genesis_header(p, time, "essai");
         h.nonce = nonce;
         assert_eq!(h.hash(), hash);
         assert!(h.check_pow());
+    }
+
+    #[test]
+    fn mine_genesis_moves_time_when_nonces_run_out() {
+        // Avec 4 nonces seulement par seconde, il faut parfois avancer l'heure.
+        let p = params_for(Network::Regtest);
+        let (time, nonce, _) = mine_genesis_limited(p, 1_765_000_000, "x", 3);
+        assert!(nonce <= 3);
+        let mut tried = 0;
+        for t in 1_765_000_000..=time {
+            let mut h = genesis_header(p, t, "x");
+            for n in 0..=3 {
+                h.nonce = n;
+                tried += 1;
+                if t == time && n == nonce {
+                    assert!(h.check_pow());
+                }
+            }
+        }
+        assert!(tried >= 4);
+    }
+
+    #[test]
+    fn main_genesis_is_mineable_and_published_values_match() {
+        let p = params_for(Network::Main);
+        // Difficulté 1 pour le genesis : trouvable sur CPU ; LWMA ne lit jamais ces bits.
+        assert_eq!(p.genesis_bits, p.pow_limit_bits);
+        assert_eq!(
+            check_genesis_published(p).is_ok(),
+            !p.genesis_hash.is_empty()
+        );
+        if !p.genesis_hash.is_empty() {
+            let g = genesis_block(p);
+            assert_eq!(internal_to_hex(&g.header.hash()), p.genesis_hash);
+            assert_eq!(
+                internal_to_hex(&g.header.merkle_root),
+                p.genesis_merkle_root
+            );
+            assert!(g.header.check_pow());
+        }
+        assert!(check_genesis_published(params_for(Network::Regtest)).is_ok());
     }
 }

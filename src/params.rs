@@ -50,7 +50,7 @@ static MAIN: ChainParams = ChainParams {
     pow_limit_bits: 0x1d00ffff,
     start_bits: 0x1b04b0ed, // difficulté 13 970 : ~1 TH/s pour un bloc par minute
     genesis_time: 0,
-    genesis_bits: 0x1b04b0ed,
+    genesis_bits: 0x1d00ffff, // difficulté 1 : genesis trouvable sur CPU
     genesis_nonce: 0,
     genesis_message: "",
     genesis_merkle_root: "0000000000000000000000000000000000000000000000000000000000000000",
