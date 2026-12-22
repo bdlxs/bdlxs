@@ -272,6 +272,18 @@ fn vardiff_next_difficulty(current: f64, avg: f64, min: f64) -> f64 {
     (current * factor).clamp(min.max(1e-9), 1e12)
 }
 
+/// Script de paiement d'un mineur `ADRESSE.worker`. Le mot de passe est ignoré (nœud local,
+/// mineur solo) : ESP-Miner envoie « x », rien, ou « d=N ».
+pub fn authorize_payout(username: &str, _password: &str) -> Result<Vec<u8>, String> {
+    let (address, worker) = username
+        .rsplit_once('.')
+        .ok_or_else(|| "format attendu ADRESSE.worker".to_string())?;
+    if address.is_empty() || worker.is_empty() {
+        return Err("worker vide ou adresse absente".into());
+    }
+    crate::address::script_from_address(address)
+}
+
 /// Difficulté du bloc (même échelle que Stratum : `0x1d00ffff` -> 1).
 pub fn network_difficulty(bits: u32) -> f64 {
     let exp = (bits >> 24) as i32;
@@ -740,20 +752,7 @@ fn handle_stratum_client(stream: TcpStream, state: Arc<Mutex<PoolState>>) -> std
             "mining.authorize" => {
                 let username = params[0].as_str().unwrap_or("");
                 let password = params[1].as_str().unwrap_or("");
-                let auth = if password != "x" {
-                    Err("mot de passe attendu : x".to_string())
-                } else {
-                    username
-                        .rsplit_once('.')
-                        .ok_or_else(|| "format attendu ADRESSE.worker".to_string())
-                        .and_then(|(address, worker)| {
-                            if address.is_empty() || worker.is_empty() {
-                                Err("worker vide ou adresse absente".to_string())
-                            } else {
-                                crate::address::script_from_address(address)
-                            }
-                        })
-                };
+                let auth = authorize_payout(username, password);
                 match auth {
                     Ok(script) => {
                         if let Some(old) = session_id.take() {
@@ -953,6 +952,19 @@ mod tests {
         assert_eq!(first["params"][0], 1.0);
         let second: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
         assert_eq!(second["method"], "mining.notify");
+    }
+
+    #[test]
+    fn authorize_ignores_password() {
+        let addr = crate::address::p2wpkh_address(&[3u8; 20]);
+        let user = format!("{addr}.bitaxe");
+        let script = crate::address::p2wpkh_script(&[3u8; 20]);
+        // ESP-Miner : « x », vide, ou « d=1000 » pour demander une difficulté.
+        for pass in ["x", "", "d=1000"] {
+            assert_eq!(authorize_payout(&user, pass), Ok(script.clone()));
+        }
+        assert!(authorize_payout(&addr, "x").is_err());
+        assert!(authorize_payout("pas-une-adresse.w", "x").is_err());
     }
 
     #[test]
