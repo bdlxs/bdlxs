@@ -707,6 +707,43 @@ mod tests {
     }
 
     #[test]
+    fn listunspent_limits_scripts() {
+        let dir = temp_dir("lulimit");
+        let (node, _src) = source(&dir);
+        let many: Vec<String> = (0..101u8).map(|i| to_hex(&[0x51, i])).collect();
+        assert!(dispatch_rpc("listunspent", &json!([many]), &node).is_err());
+        let ok: Vec<String> = (0..100u8).map(|i| to_hex(&[0x51, i])).collect();
+        assert!(dispatch_rpc("listunspent", &json!([ok]), &node).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rpc_rejects_browser_requests() {
+        let dir = temp_dir("rpcorigin");
+        let (node, _src) = source(&dir);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let t = std::thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            crate::mining::handle_rpc_conn(s, node)
+        });
+        let mut c = std::net::TcpStream::connect(addr).unwrap();
+        use std::io::{Read, Write};
+        let body = r#"{"id":1,"method":"getblockcount","params":[]}"#;
+        write!(
+            c,
+            "POST / HTTP/1.1\r\nOrigin: http://exemple.test\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut resp = String::new();
+        let _ = c.read_to_string(&mut resp);
+        let _ = t.join();
+        assert!(resp.starts_with("HTTP/1.1 403"), "{resp}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn rpc_rejects_oversized_body() {
         let dir = temp_dir("rpcsize");
         let (node, _src) = source(&dir);

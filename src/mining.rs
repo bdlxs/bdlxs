@@ -85,6 +85,8 @@ impl crate::utxo::CoinMap for UtxoReadView<'_> {
 
 /// Taille maximale d'une requête RPC (corps).
 pub const MAX_RPC_BODY: usize = 4 * 1024 * 1024;
+/// Nombre maximal de scripts par appel `listunspent`.
+pub const MAX_LISTUNSPENT_SCRIPTS: usize = 100;
 
 /// Au-delà de cette durée sans cycle de synchro réussi, on refuse de fournir des templates
 /// (on risquerait de miner sur une pointe périmée).
@@ -291,6 +293,7 @@ pub(crate) fn handle_rpc_conn(
     let mut req_line = String::new();
     reader.read_line(&mut req_line)?;
     let mut content_len = 0usize;
+    let mut from_browser = false;
     loop {
         let mut line = String::new();
         reader.read_line(&mut line)?;
@@ -300,9 +303,19 @@ pub(crate) fn handle_rpc_conn(
         }
         if let Some((k, v)) = t.split_once(':') {
             if k.eq_ignore_ascii_case("content-length") {
-                content_len = v.trim().parse().unwrap_or(0);
+                content_len = v.trim().parse().unwrap_or(usize::MAX);
+            }
+            // Une page web peut viser 127.0.0.1 : toute requête portant Origin est refusée.
+            if k.eq_ignore_ascii_case("origin") {
+                from_browser = true;
             }
         }
+    }
+    if from_browser {
+        stream.write_all(
+            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )?;
+        return Ok(());
     }
     if content_len > MAX_RPC_BODY {
         stream.write_all(
@@ -386,11 +399,16 @@ pub(crate) fn dispatch_rpc(
                 .iter()
                 .map(|v| v.as_str().and_then(from_hex).ok_or("script hex invalide"))
                 .collect::<Result<_, _>>()?;
+            if scripts.len() > MAX_LISTUNSPENT_SCRIPTS {
+                return Err(format!(
+                    "au plus {MAX_LISTUNSPENT_SCRIPTS} scripts par appel"
+                ));
+            }
             let mut n = node.lock().unwrap();
             let tip = n.utxo.height();
             let mut out = Vec::new();
-            for script in &scripts {
-                for (op, coin) in n.utxo.scan_script(script).map_err(|e| e.to_string())? {
+            {
+                for (op, coin) in n.utxo.scan_scripts(&scripts).map_err(|e| e.to_string())? {
                     let confirmations = tip + 1 - coin.height;
                     out.push(json!({
                         "txid": internal_to_hex(&op.txid),

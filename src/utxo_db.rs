@@ -350,6 +350,13 @@ impl UtxoDb {
 
     /// Toutes les pièces non dépensées dont le script de sortie vaut `script` (parcours complet).
     pub fn scan_script(&mut self, script: &[u8]) -> io::Result<Vec<(OutPoint, Coin)>> {
+        self.scan_scripts(&[script.to_vec()])
+    }
+
+    /// Pièces non dépensées dont le script est l'un de `scripts`, en un seul parcours.
+    pub fn scan_scripts(&mut self, scripts: &[Vec<u8>]) -> io::Result<Vec<(OutPoint, Coin)>> {
+        let wanted: std::collections::HashSet<&[u8]> =
+            scripts.iter().map(|s| s.as_slice()).collect();
         self.flush()?;
         let rtx = self
             .db
@@ -362,7 +369,7 @@ impl UtxoDb {
         for item in utxo.iter().map_err(|e| io::Error::other(e.to_string()))? {
             let (k, v) = item.map_err(|e| io::Error::other(e.to_string()))?;
             let coin = Coin::decode(&mut Reader::new(v.value()))?;
-            if coin.script == script {
+            if wanted.contains(coin.script.as_slice()) {
                 let key = k.value();
                 let mut txid = [0u8; 32];
                 txid.copy_from_slice(&key[..32]);
