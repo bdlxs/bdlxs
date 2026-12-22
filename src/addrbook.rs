@@ -11,6 +11,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const MAX_ADDRS: usize = 1_000;
 /// Adresses gardées au plus par groupe de réseau (/16 en IPv4, /32 en IPv6), hors bonnes.
 pub const MAX_PER_GROUP: usize = 32;
+/// Adresses éprouvées gardées au plus par groupe de réseau.
+pub const MAX_GOOD_PER_GROUP: usize = 8;
+/// Au-delà de ce nombre de /64 bannis dans un même /48, c'est le /48 qui est banni.
+pub const MAX_V6_PER_48: usize = 16;
 pub const BAN_TIME: Duration = Duration::from_secs(24 * 3600);
 /// Bannissements en cours gardés au plus.
 pub const MAX_BANS: usize = 10_000;
@@ -189,6 +193,14 @@ impl AddrBook {
         }
         if let Some(i) = self.position(&addr) {
             self.entries.remove(i);
+        }
+        let g = group(&addr.ip());
+        let same_group: Vec<usize> = (0..self.entries.len())
+            .filter(|i| self.entries[*i].good && group(&self.entries[*i].addr.ip()) == g)
+            .collect();
+        if same_group.len() >= MAX_GOOD_PER_GROUP {
+            // Le groupe est plein : sa plus ancienne adresse éprouvée laisse la place.
+            self.entries.remove(*same_group.last().unwrap());
         } else if self.entries.len() >= MAX_ADDRS {
             self.make_room(true);
         }
@@ -248,8 +260,9 @@ impl AddrBook {
 
 pub struct BanList {
     path: PathBuf,
-    /// Adresse bannie (IPv4, ou préfixe /64 en IPv6) → fin du bannissement (secondes Unix).
-    until: HashMap<IpAddr, u64>,
+    /// (adresse ou préfixe, longueur du préfixe) → fin du bannissement (secondes Unix).
+    /// IPv4 : l'adresse (/32). IPv6 : le /64, ou le /48 quand trop de /64 y sont bannis.
+    until: HashMap<(IpAddr, u8), u64>,
 }
 
 fn secs(t: SystemTime) -> u64 {
@@ -258,11 +271,14 @@ fn secs(t: SystemTime) -> u64 {
         .unwrap_or(0)
 }
 
-/// Clé de bannissement : IPv4 telle quelle, IPv6 réduite à son préfixe /64.
-fn ban_key(ip: IpAddr) -> IpAddr {
+/// Préfixe `/bits` de l'adresse : IPv4 toujours entière (/32), IPv6 tronquée.
+fn prefix(ip: IpAddr, bits: u8) -> (IpAddr, u8) {
     match ip.to_canonical() {
-        IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) & !((1u128 << 64) - 1)).into()),
-        v4 => v4,
+        IpAddr::V6(v6) => (
+            IpAddr::V6((u128::from(v6) & !(u128::MAX >> bits)).into()),
+            bits,
+        ),
+        v4 => (v4, 32),
     }
 }
 
@@ -272,11 +288,16 @@ impl BanList {
         if let Ok(text) = std::fs::read_to_string(path) {
             for line in text.lines().take(MAX_BANS) {
                 let mut parts = line.split_whitespace();
-                if let (Some(Ok(ip)), Some(Ok(t))) = (
-                    parts.next().map(str::parse::<IpAddr>),
-                    parts.next().map(str::parse::<u64>),
-                ) {
-                    until.insert(ban_key(ip), t);
+                let (Some(key), Some(Ok(t))) = (parts.next(), parts.next().map(str::parse::<u64>))
+                else {
+                    continue;
+                };
+                let (ip, bits) = match key.split_once('/') {
+                    Some((ip, bits)) => (ip.parse::<IpAddr>(), bits.parse::<u8>().unwrap_or(64)),
+                    None => (key.parse::<IpAddr>(), 64),
+                };
+                if let Ok(ip) = ip {
+                    until.insert(prefix(ip, if bits == 48 { 48 } else { 64 }), t);
                 }
             }
         }
@@ -295,37 +316,63 @@ impl BanList {
     }
 
     /// Bannit `ip` (son /64 en IPv6) pour `BAN_TIME` ; sans effet sur une adresse locale.
-    /// Au-delà de `MAX_BANS`, les bannissements expirés puis les plus proches de leur fin partent.
+    /// Plus de `MAX_V6_PER_48` /64 bannis dans un même /48 : le /48 entier est banni à leur
+    /// place. Au-delà de `MAX_BANS`, les bannissements expirés puis les plus proches de leur
+    /// fin partent (jamais pour re-bannir une adresse déjà bannie).
     pub fn ban(&mut self, ip: IpAddr, now: SystemTime) {
         if is_loopback(&ip) {
             return;
         }
         let now_s = secs(now);
-        if self.until.len() >= MAX_BANS {
-            self.until.retain(|_, t| *t >= now_s);
+        let end = secs(now + BAN_TIME);
+        let mut key = prefix(ip, 64);
+        if ip.to_canonical().is_ipv6() {
+            let p48 = prefix(ip, 48);
+            if self.until.contains_key(&p48) {
+                key = p48;
+            } else {
+                let same_48: Vec<(IpAddr, u8)> = self
+                    .until
+                    .keys()
+                    .filter(|k| k.1 == 64 && prefix(k.0, 48) == p48)
+                    .copied()
+                    .collect();
+                if same_48.len() >= MAX_V6_PER_48 {
+                    for k in same_48 {
+                        self.until.remove(&k);
+                    }
+                    key = p48;
+                }
+            }
         }
-        while self.until.len() >= MAX_BANS {
-            let soonest = *self.until.iter().min_by_key(|(_, t)| **t).unwrap().0;
-            self.until.remove(&soonest);
+        if !self.until.contains_key(&key) {
+            if self.until.len() >= MAX_BANS {
+                self.until.retain(|_, t| *t >= now_s);
+            }
+            while self.until.len() >= MAX_BANS {
+                let soonest = *self.until.iter().min_by_key(|(_, t)| **t).unwrap().0;
+                self.until.remove(&soonest);
+            }
         }
-        self.until.insert(ban_key(ip), secs(now + BAN_TIME));
+        self.until.insert(key, end);
     }
 
     pub fn is_banned(&self, ip: IpAddr, now: SystemTime) -> bool {
-        !is_loopback(&ip)
-            && self
-                .until
-                .get(&ban_key(ip))
-                .is_some_and(|t| *t >= secs(now))
+        let now_s = secs(now);
+        let active = |k: (IpAddr, u8)| self.until.get(&k).is_some_and(|t| *t >= now_s);
+        if is_loopback(&ip) {
+            return false;
+        }
+        active(prefix(ip, 64)) || (ip.to_canonical().is_ipv6() && active(prefix(ip, 48)))
     }
 
     /// Écrit les bannissements encore en cours.
     pub fn save(&self) -> io::Result<()> {
         let now = secs(SystemTime::now());
         let mut out = String::new();
-        for (ip, t) in &self.until {
+        for ((ip, bits), t) in &self.until {
             if *t >= now {
-                out.push_str(&format!("{ip} {t}\n"));
+                out.push_str(&format!("{ip}/{bits} {t}\n"));
             }
         }
         write_atomic(&self.path, &out)
@@ -509,6 +556,41 @@ mod tests {
             );
         }
         assert!(bans.len() <= MAX_BANS);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn good_addresses_capped_per_group() {
+        let dir = temp_dir("goodgroup");
+        let mut book = AddrBook::load(&dir.join("peers.dat"));
+        for i in 0..50u32 {
+            book.mark_good(SocketAddr::from(([198, 51, 0, i as u8 + 1], 1)));
+        }
+        assert_eq!(book.good_len(), MAX_GOOD_PER_GROUP);
+        // Les plus récentes restent.
+        assert_eq!(book.candidates(1), vec![a("198.51.0.50:1")]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ban_list_pressure_stays_in_the_attacker_prefix() {
+        let dir = temp_dir("ban48");
+        let mut bans = BanList::load(&dir.join("banned.dat"));
+        let now = SystemTime::now();
+        let victim: std::net::IpAddr = "203.0.113.66".parse().unwrap();
+        bans.ban(victim, now);
+        // Des milliers de /64 d'un même /48 : un seul bannissement du /48.
+        for i in 0..5_000u32 {
+            let ip = std::net::Ipv6Addr::new(0x2001, 0xdb8, 0x77, i as u16, 0, 0, 0, 1);
+            bans.ban(ip.into(), now);
+        }
+        assert!(bans.len() <= MAX_V6_PER_48 + 2);
+        assert!(bans.is_banned("2001:db8:77:ffff::9".parse().unwrap(), now));
+        assert!(bans.is_banned(victim, now));
+        // Re-bannir une adresse déjà bannie ne fait partir personne.
+        let before = bans.len();
+        bans.ban(victim, now);
+        assert_eq!(bans.len(), before);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
