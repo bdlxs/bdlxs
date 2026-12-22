@@ -44,8 +44,8 @@ static MAIN: ChainParams = ChainParams {
     p2p_port: 39735,                 // À CHOISIR
     rpc_port: 39736,                 // À CHOISIR
     stratum_port: 39737,             // À CHOISIR
-    pubkey_prefix: 50,               // À CHOISIR
-    script_prefix: 55,               // À CHOISIR
+    pubkey_prefix: 53,               // « N », à choisir
+    script_prefix: 57,               // « Q », à choisir
     bech32_hrp: "mna",               // À CHOISIR
     pow_limit_bits: 0x1d00ffff,
     start_bits: 0x1b04b0ed, // difficulté 13 970 : ~1 TH/s pour un bloc par minute
@@ -184,6 +184,15 @@ mod tests {
                 assert_ne!(p.bech32_hrp, hrp);
             }
             assert_ne!(p.pubkey_prefix, p.script_prefix);
+        }
+        // Préfixes Base58 du réseau principal : aucun préfixe (P2PKH ou P2SH) d'une monnaie connue.
+        // BTC 0/5, LTC 48/50, LCC 28/50, DGB 30/63, DOGE 30/22, PPC 55/117, QTUM 58, DASH 76/16,
+        // réseaux de test 111/196.
+        let known = [
+            0u8, 5, 48, 50, 28, 30, 63, 22, 55, 117, 58, 76, 16, 111, 196,
+        ];
+        for prefix in [m.pubkey_prefix, m.script_prefix] {
+            assert!(!known.contains(&prefix), "préfixe {prefix} déjà utilisé");
         }
         for (a, b) in [
             (m.p2p_port, r.p2p_port),
