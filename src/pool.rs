@@ -272,6 +272,16 @@ fn vardiff_next_difficulty(current: f64, avg: f64, min: f64) -> f64 {
     (current * factor).clamp(min.max(1e-9), 1e12)
 }
 
+/// Difficulté du bloc (même échelle que Stratum : `0x1d00ffff` -> 1).
+pub fn network_difficulty(bits: u32) -> f64 {
+    let exp = (bits >> 24) as i32;
+    let mant = (bits & 0x007f_ffff) as f64;
+    if mant == 0.0 {
+        return f64::MAX;
+    }
+    0xffff as f64 / mant * 2f64.powi(208 - 8 * (exp - 3))
+}
+
 impl PoolState {
     pub fn new(cfg: PoolConfig, source: Box<dyn TemplateSource>) -> Self {
         let accounting = PoolAccounting::default();
@@ -354,12 +364,14 @@ impl PoolState {
             }
         }
         let job_id = format!("{:x}-{:08x}", session_id, seq);
+        let tpl_bits = tpl.bits;
         let job = StratumJob::from_template_for_miner(
             job_id.clone(),
             tpl,
             &session.payout_script,
             &self.cfg.pool_tag,
-            session.difficulty,
+            // Jamais au-dessus du bloc : le mineur jetterait des solutions de bloc.
+            session.difficulty.min(network_difficulty(tpl_bits)),
         );
         session.jobs.insert(
             job_id,
@@ -373,6 +385,11 @@ impl PoolState {
     fn send_current_job(&self, session_id: u64, clean: bool) {
         if let Some(session) = self.sessions.get(&session_id) {
             if let Some(job) = session.jobs.values().max_by_key(|j| j.job.job_id.clone()) {
+                // Difficulté du job juste avant lui (plafonnée par le bloc, elle peut changer).
+                let _ = send_json(
+                    &session.writer,
+                    &json!({"id": null, "method": "mining.set_difficulty", "params": [job.job.share_difficulty]}),
+                );
                 let _ = send_json(
                     &session.writer,
                     &json!({"id": null, "method": "mining.notify", "params": job.job.notify_params(clean)}),
@@ -527,7 +544,7 @@ impl PoolState {
         };
         let mut pow_be = pow_hash(&header);
         pow_be.reverse();
-        if pow_be > share_target(job.share_difficulty) {
+        if pow_be > share_target(job.share_difficulty) && pow_be > job.template.target {
             self.accounting.record_rejected(&miner);
             return Err("low-difficulty-share".into());
         }
@@ -897,6 +914,45 @@ mod tests {
             default_witness_commitment: None,
             transactions: vec![],
         }
+    }
+
+    #[test]
+    fn share_difficulty_never_above_block_difficulty() {
+        // Difficulté réseau 1 (premiers blocs d'un gros mineur, ou --diff trop haut) :
+        // le Bitaxe ne doit jamais filtrer une solution de bloc sous sa difficulté de part.
+        let mut tpl = test_tpl(1);
+        tpl.bits = 0x1d00_ffff;
+        tpl.target = compact_to_target(0x1d00_ffff).unwrap();
+        assert_eq!(network_difficulty(tpl.bits), 1.0);
+        let mut pool = PoolState::new(
+            test_cfg(1000.0, DEFAULT_MIN_DIFFICULTY),
+            Box::new(MockSource {
+                tpl,
+                submitted: vec![],
+            }),
+        );
+        pool.refresh_job().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        let sid = pool.add_session(
+            Arc::new(Mutex::new(server)),
+            "a.w".into(),
+            vec![0x51],
+            [0, 0, 0, 1],
+        );
+        let job = pool.sessions[&sid].jobs.values().next().unwrap();
+        assert_eq!(job.job.share_difficulty, 1.0);
+        pool.send_current_job(sid, true);
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut lines = std::io::BufReader::new(client).lines();
+        let first: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        assert_eq!(first["method"], "mining.set_difficulty");
+        assert_eq!(first["params"][0], 1.0);
+        let second: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        assert_eq!(second["method"], "mining.notify");
     }
 
     #[test]
