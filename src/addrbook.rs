@@ -191,17 +191,20 @@ impl AddrBook {
         if !usable(&addr) {
             return;
         }
-        if let Some(i) = self.position(&addr) {
-            self.entries.remove(i);
-        }
+        // Une seule entrée éprouvée par machine : l'ancienne (autre port) est remplacée.
+        self.entries
+            .retain(|e| e.addr != addr && !(e.good && e.addr.ip() == addr.ip()));
         let g = group(&addr.ip());
         let same_group: Vec<usize> = (0..self.entries.len())
             .filter(|i| self.entries[*i].good && group(&self.entries[*i].addr.ip()) == g)
             .collect();
         if same_group.len() >= MAX_GOOD_PER_GROUP {
-            // Le groupe est plein : sa plus ancienne adresse éprouvée laisse la place.
-            self.entries.remove(*same_group.last().unwrap());
-        } else if self.entries.len() >= MAX_ADDRS {
+            // Le groupe est plein : sa plus ancienne adresse éprouvée est rétrogradée.
+            let mut old = self.entries.remove(*same_group.last().unwrap());
+            old.good = false;
+            self.entries.push(old);
+        }
+        if self.entries.len() >= MAX_ADDRS {
             self.make_room(true);
         }
         self.entries.insert(0, Entry { addr, good: true });
@@ -325,6 +328,8 @@ impl BanList {
         }
         let now_s = secs(now);
         let end = secs(now + BAN_TIME);
+        // Seuls les bannissements en cours comptent (regroupement en /48, limite).
+        self.until.retain(|_, t| *t >= now_s);
         let mut key = prefix(ip, 64);
         if ip.to_canonical().is_ipv6() {
             let p48 = prefix(ip, 48);
@@ -591,6 +596,42 @@ mod tests {
         let before = bans.len();
         bans.ban(victim, now);
         assert_eq!(bans.len(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn expired_bans_do_not_escalate() {
+        let dir = temp_dir("expired");
+        let mut bans = BanList::load(&dir.join("banned.dat"));
+        let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        for i in 0..MAX_V6_PER_48 as u16 {
+            bans.ban(
+                std::net::Ipv6Addr::new(0x2001, 0xdb8, 5, i, 0, 0, 0, 1).into(),
+                t,
+            );
+        }
+        let later = t + BAN_TIME + Duration::from_secs(10);
+        bans.ban("2001:db8:5:ff::1".parse().unwrap(), later);
+        assert!(!bans.is_banned("2001:db8:5:fe::1".parse().unwrap(), later));
+        assert!(bans.is_banned("2001:db8:5:ff::1".parse().unwrap(), later));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn proven_peers_are_demoted_not_dropped() {
+        let dir = temp_dir("demote");
+        let mut book = AddrBook::load(&dir.join("peers.dat"));
+        // Une seule entrée éprouvée par machine, quel que soit le port.
+        book.mark_good(a("198.51.0.1:1"));
+        book.mark_good(a("198.51.0.1:2"));
+        assert_eq!(book.good_len(), 1);
+        assert_eq!(book.len(), 1);
+        for i in 2..=(MAX_GOOD_PER_GROUP as u8 + 1) {
+            book.mark_good(SocketAddr::from(([198, 51, 0, i], 1)));
+        }
+        assert_eq!(book.good_len(), MAX_GOOD_PER_GROUP);
+        // La plus ancienne éprouvée du groupe est rétrogradée, toujours dans le carnet.
+        assert!(book.candidates(100).contains(&a("198.51.0.1:2")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
