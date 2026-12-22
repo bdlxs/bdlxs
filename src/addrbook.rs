@@ -6,7 +6,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const MAX_ADDRS: usize = 1_000;
 /// Adresses gardées au plus par groupe de réseau (/16 en IPv4, /32 en IPv6), hors bonnes.
@@ -15,6 +15,10 @@ pub const MAX_PER_GROUP: usize = 32;
 pub const MAX_GOOD_PER_GROUP: usize = 8;
 /// Au-delà de ce nombre de /64 bannis dans un même /48, c'est le /48 qui est banni.
 pub const MAX_V6_PER_48: usize = 16;
+/// Échecs de connexion de suite avant de retirer une adresse (ou de rétrograder une bonne).
+pub const MAX_FAILURES: u32 = 5;
+/// Attente après un premier échec, doublée à chaque suivant.
+const RETRY_BASE: Duration = Duration::from_secs(60);
 pub const BAN_TIME: Duration = Duration::from_secs(24 * 3600);
 /// Bannissements en cours gardés au plus.
 pub const MAX_BANS: usize = 10_000;
@@ -95,16 +99,43 @@ fn random_u64(salt: u64) -> u64 {
     h.finish()
 }
 
+/// Mélange de Fisher-Yates.
+pub(crate) fn shuffle<T>(v: &mut [T]) {
+    let seed = random_u64(v.len() as u64);
+    for i in (1..v.len()).rev() {
+        let j = (random_u64(seed ^ i as u64) % (i as u64 + 1)) as usize;
+        v.swap(i, j);
+    }
+}
+
 struct Entry {
     addr: SocketAddr,
     /// L'adresse a déjà répondu.
     good: bool,
+    /// Échecs de connexion de suite, et fin de l'attente avant un nouvel essai.
+    failures: u32,
+    retry_at: Option<Instant>,
+}
+
+impl Entry {
+    fn new(addr: SocketAddr, good: bool) -> Entry {
+        Entry {
+            addr,
+            good,
+            failures: 0,
+            retry_at: None,
+        }
+    }
 }
 
 pub struct AddrBook {
     path: PathBuf,
     /// Les adresses ayant répondu le plus récemment d'abord.
     entries: Vec<Entry>,
+    /// Modifié depuis le dernier enregistrement ; `new_good` : une adresse vient de répondre
+    /// pour la première fois, à enregistrer sans attendre.
+    dirty: bool,
+    new_good: bool,
 }
 
 impl AddrBook {
@@ -113,6 +144,8 @@ impl AddrBook {
         let mut book = AddrBook {
             path: path.to_path_buf(),
             entries: Vec::new(),
+            dirty: false,
+            new_good: false,
         };
         if let Ok(text) = std::fs::read_to_string(path) {
             let mut good = Vec::new();
@@ -131,6 +164,7 @@ impl AddrBook {
                 book.mark_good(addr);
             }
         }
+        book.saved();
         book
     }
 
@@ -144,6 +178,21 @@ impl AddrBook {
 
     pub fn good_len(&self) -> usize {
         self.entries.iter().filter(|e| e.good).count()
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    pub fn has_new_good(&self) -> bool {
+        self.new_good
+    }
+
+    /// Le contenu actuel est enregistré (ou son écriture vient d'échouer : prochain essai à la
+    /// prochaine modification).
+    pub fn saved(&mut self) {
+        self.dirty = false;
+        self.new_good = false;
     }
 
     pub fn save(&self) -> io::Result<()> {
@@ -199,7 +248,8 @@ impl AddrBook {
         if self.entries.len() >= MAX_ADDRS && !self.make_room(false) {
             return;
         }
-        self.entries.push(Entry { addr, good: false });
+        self.entries.push(Entry::new(addr, false));
+        self.dirty = true;
     }
 
     /// Ajoute une adresse donnée par `peer` : il ne peut pas nous envoyer vers notre propre
@@ -216,6 +266,9 @@ impl AddrBook {
         if !usable(&addr) {
             return;
         }
+        let known = self.entries.iter().any(|e| e.good && e.addr == addr);
+        self.dirty = true;
+        self.new_good |= !known;
         // Une seule entrée éprouvée par machine : l'ancienne (autre port) est remplacée.
         self.entries
             .retain(|e| e.addr != addr && !(e.good && e.addr.ip() == addr.ip()));
@@ -231,15 +284,24 @@ impl AddrBook {
         if self.entries.len() >= MAX_ADDRS {
             self.make_room(true);
         }
-        self.entries.insert(0, Entry { addr, good: true });
+        self.entries.insert(0, Entry::new(addr, true));
     }
 
-    /// L'adresse n'a pas répondu : retirée si elle n'a jamais répondu, sinon rétrogradée.
+    /// L'adresse n'a pas répondu : nouvel essai plus tard, de plus en plus espacé. Après
+    /// `MAX_FAILURES` échecs de suite : retirée si elle n'a jamais répondu, sinon rétrogradée.
     pub fn mark_failed(&mut self, addr: SocketAddr) {
         let addr = canon(&addr);
         if let Some(i) = self.position(&addr) {
-            let e = self.entries.remove(i);
+            let e = &mut self.entries[i];
+            e.failures += 1;
+            e.retry_at = Some(Instant::now() + RETRY_BASE * 2u32.pow(e.failures.min(8) - 1));
+            if e.failures < MAX_FAILURES {
+                return;
+            }
+            self.dirty = true;
+            let mut e = self.entries.remove(i);
             if e.good {
+                e.failures = 0;
                 self.demote(e);
             }
         }
@@ -276,6 +338,26 @@ impl AddrBook {
         good.chain(rest).map(|e| e.addr).take(n).collect()
     }
 
+    /// Jusqu'à `n` adresses à essayer maintenant, au hasard, les bonnes d'abord. Celles que
+    /// `skip` écarte et celles qui ont échoué il y a peu ne prennent la place de personne.
+    pub fn pick(&self, n: usize, skip: impl Fn(&SocketAddr) -> bool) -> Vec<SocketAddr> {
+        let now = Instant::now();
+        let mut out = Vec::new();
+        for good in [true, false] {
+            let mut some: Vec<SocketAddr> = self
+                .entries
+                .iter()
+                .filter(|e| e.good == good && e.retry_at.is_none_or(|t| t <= now))
+                .map(|e| e.addr)
+                .filter(|a| !skip(a))
+                .collect();
+            shuffle(&mut some);
+            out.extend(some);
+        }
+        out.truncate(n);
+        out
+    }
+
     /// Jusqu'à `n` adresses au hasard à donner à `for_peer` : adresses privées seulement à un
     /// pair du même réseau privé, adresses locales seulement à un pair local.
     pub fn sample(&self, n: usize, for_peer: &SocketAddr) -> Vec<SocketAddr> {
@@ -286,12 +368,7 @@ impl AddrBook {
             .map(|e| e.addr)
             .filter(|a| shareable(&a.ip(), &peer_ip))
             .collect();
-        // Mélange de Fisher-Yates.
-        let seed = random_u64(out.len() as u64);
-        for i in (1..out.len()).rev() {
-            let j = (random_u64(seed ^ i as u64) % (i as u64 + 1)) as usize;
-            out.swap(i, j);
-        }
+        shuffle(&mut out);
         out.truncate(n);
         out
     }
@@ -308,6 +385,12 @@ fn secs(t: SystemTime) -> u64 {
     t.duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// Identifie une machine pour les limites par adresse : l'IPv4, ou le /64 en IPv6 (qu'une
+/// seule machine contrôle en entier).
+pub fn host(ip: IpAddr) -> IpAddr {
+    prefix(ip, 64).0
 }
 
 /// Préfixe `/bits` de l'adresse : IPv4 toujours entière (/32), IPv6 tronquée.
@@ -558,7 +641,9 @@ mod tests {
         assert_eq!(book.len(), MAX_ADDRS);
         assert_eq!(book.good_len(), MAX_ADDRS);
         // Une adresse qui ne répond pas est retirée.
-        book.mark_failed(a("203.0.113.200:1"));
+        for _ in 0..MAX_FAILURES {
+            book.mark_failed(a("203.0.113.200:1"));
+        }
         assert!(!book.candidates(MAX_ADDRS).contains(&a("203.0.113.200:1")));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -679,7 +764,9 @@ mod tests {
             let x = SocketAddr::from(([198, 51, (i / 250) as u8, (i % 250) as u8], 1 + i as u16));
             book.mark_good(x);
             if i % 3 == 0 {
-                book.mark_failed(x);
+                for _ in 0..MAX_FAILURES {
+                    book.mark_failed(x);
+                }
             }
         }
         let in_group = book
@@ -700,7 +787,9 @@ mod tests {
         for i in 0..MAX_PER_GROUP as u8 {
             book.add(SocketAddr::from(([198, 51, 7, i], 1)));
         }
-        book.mark_failed(proven);
+        for _ in 0..MAX_FAILURES {
+            book.mark_failed(proven);
+        }
         assert!(book.candidates(MAX_ADDRS).contains(&proven));
         assert_eq!(book.len(), MAX_PER_GROUP);
         let _ = std::fs::remove_dir_all(&dir);
@@ -715,6 +804,43 @@ mod tests {
         bans.ban("::1".parse().unwrap(), now);
         assert!(!bans.is_banned("127.0.0.2".parse().unwrap(), now));
         assert!(!bans.is_banned("::1".parse().unwrap(), now));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn short_outage_keeps_addresses() {
+        let dir = temp_dir("outage");
+        let mut book = AddrBook::load(&dir.join("peers.dat"));
+        let (new, proven) = (a("198.51.0.1:1"), a("198.52.0.1:1"));
+        book.add(new);
+        book.mark_good(proven);
+        for _ in 1..MAX_FAILURES {
+            book.mark_failed(new);
+            book.mark_failed(proven);
+        }
+        assert_eq!((book.len(), book.good_len()), (2, 1));
+        // En attente : pas réessayées tout de suite ; une réponse efface les échecs.
+        assert!(book.pick(10, |_| false).is_empty());
+        book.mark_good(proven);
+        assert_eq!(book.pick(10, |_| false), vec![proven]);
+        book.mark_failed(proven);
+        assert_eq!(book.good_len(), 1);
+        book.mark_failed(new);
+        assert_eq!(book.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skipped_addresses_do_not_hide_the_others() {
+        let dir = temp_dir("pick");
+        let mut book = AddrBook::load(&dir.join("peers.dat"));
+        for i in 0..200u32 {
+            book.add(SocketAddr::from(([20 + i as u8, 1, 1, 1], 443)));
+        }
+        let last = a("219.1.1.1:443");
+        assert_eq!(book.pick(48, |x| *x != last), vec![last]);
+        // Ordre au hasard : une adresse ajoutée en dernier finit par être proposée.
+        assert!((0..200).any(|_| book.pick(48, |_| false).contains(&last)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

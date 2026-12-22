@@ -97,6 +97,11 @@ gardées dans `<datadir>/peers.dat`, les adresses IP bannies (24 h) dans `banned
 `--stratum IP_DU_PC:39737` pour miner : le travail n'est distribué que lorsque le nœud est sur
 la meilleure chaîne connue. Attendez la fin de la synchronisation avant de brancher un mineur.
 
+Avec `--peer`, le nœud attend la réponse d'un premier pair avant de distribuer du travail : sans
+limite s'il est neuf (il commencerait sinon une chaîne à part), 10 minutes au plus s'il a déjà
+des blocs. Sans `--peer`, l'attente est d'une minute au plus si `peers.dat` contient des adresses.
+Ensuite, perdre ses pairs n'arrête pas le minage.
+
 **Gardez l'horloge à l'heure (NTP)** : un bloc daté de plus de 10 minutes dans le futur est
 refusé, et le nœud n'ajuste jamais son heure d'après le réseau.
 
@@ -109,7 +114,7 @@ refusé, et le nœud n'ajuste jamais son heure d'après le réseau.
 Pour être joignable depuis Internet, redirigez sur la box **le seul port TCP 39735** vers le PC
 et autorisez-le dans le pare-feu. **Jamais 39736 (RPC) ni 39737 (Stratum).** Un nœud ouvert
 montre son adresse IP publique aux autres nœuds. Limites : 32 pairs entrants
-(`--max-inbound N`), 4 par adresse IP, 8 sortants.
+(`--max-inbound N`), 4 par adresse IP (par /64 en IPv6), 8 sortants.
 
 ## Suivre le nœud (RPC)
 

@@ -10,6 +10,7 @@ use crate::script::{
 use crate::tx::{OutPoint, Transaction};
 use crate::utxo::{check_transaction, Coin, CoinMap};
 use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
+use std::time::{Duration, Instant};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MAX_STANDARD_TX_WEIGHT: usize = 400_000;
@@ -23,6 +24,12 @@ pub const MAX_MEMPOOL_WEIGHT: usize = 10 * params::MAX_BLOCK_WEIGHT;
 /// Transactions non confirmées au plus dans une même lignée : une transaction et ses ancêtres,
 /// une transaction et ses descendants.
 pub const MAX_CHAIN: usize = 25;
+/// Et leur poids total au plus.
+pub const MAX_CHAIN_WEIGHT: usize = 404_000;
+/// Taux ajouté au prix d'entrée après chaque éviction, en unités par millier de vB.
+const INCREMENTAL_FEE: u64 = 1_000;
+/// Le prix d'entrée relevé par les évictions baisse de moitié à chaque période.
+const FLOOR_HALF_LIFE: Duration = Duration::from_secs(3 * 3600);
 
 /// Flags de script standard (consensus + politique de relais).
 pub const STANDARD_SCRIPT_FLAGS: u32 = CONSENSUS_FLAGS
@@ -211,8 +218,12 @@ pub struct Mempool {
     spent: HashMap<OutPoint, Hash256>,
     /// Transactions du mempool qui dépensent une sortie de la clé.
     children: HashMap<Hash256, HashSet<Hash256>>,
-    /// Transactions sans enfant, de la moins à la mieux payée : les seules évinçables.
-    leaves: BTreeSet<(u64, Hash256)>,
+    /// Frais et poids de chaque transaction avec tous ses descendants.
+    packages: HashMap<Hash256, (i64, usize)>,
+    /// Transactions par valeur croissante (`score`) : ordre d'éviction.
+    by_score: BTreeSet<(u64, Hash256)>,
+    /// Taux minimum depuis la dernière éviction, et l'heure de celle-ci.
+    floor: Option<(u64, Instant)>,
     total_weight: usize,
     min_relay_fee_per_kb: i64,
 }
@@ -229,7 +240,9 @@ impl Mempool {
             entries: HashMap::new(),
             spent: HashMap::new(),
             children: HashMap::new(),
-            leaves: BTreeSet::new(),
+            packages: HashMap::new(),
+            by_score: BTreeSet::new(),
+            floor: None,
             total_weight: 0,
             min_relay_fee_per_kb: DEFAULT_MIN_RELAY_FEE_PER_KB,
         }
@@ -264,7 +277,7 @@ impl Mempool {
         mtp: u32,
     ) -> Result<Hash256, &'static str> {
         let weight = tx.weight();
-        if !self.has_room(weight) && self.leaves.is_empty() {
+        if !self.has_room(weight) && self.entries.is_empty() {
             return Err("mempool-full");
         }
         if tx.is_coinbase() {
@@ -336,8 +349,11 @@ impl Mempool {
         if fee < min_fee {
             return Err("min-relay-fee-not-met");
         }
-        let ancestors = self.check_chain(&depends)?;
         let rate = ((fee as u128 * 1000) / vsize as u128) as u64;
+        if rate < self.min_rate() {
+            return Err("mempool-min-fee-not-met");
+        }
+        let ancestors = self.check_chain(&depends, weight)?;
         // Avant les scripts : une transaction trop peu payée est refusée à peu de frais.
         let evicted = self.plan_eviction(weight, rate, &ancestors)?;
 
@@ -366,8 +382,12 @@ impl Mempool {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        for old in &evicted {
-            self.remove_entry(old);
+        for (score, old) in &evicted {
+            // Entrer après une éviction coûte plus que ce qui vient de sortir : remplir le
+            // mempool en boucle se paie de plus en plus cher.
+            let min = self.min_rate().max(score + INCREMENTAL_FEE);
+            self.floor = Some((min, Instant::now()));
+            self.remove_with_descendants(old);
         }
         self.insert(MempoolEntry {
             txid,
@@ -421,7 +441,7 @@ impl Mempool {
             };
             check_relative_lock(&entry.tx, inp.sequence, height, chain_height)?;
         }
-        self.check_chain(&entry.depends)?;
+        self.check_chain(&entry.depends, entry.weight)?;
         self.insert(entry);
         Ok(())
     }
@@ -430,21 +450,53 @@ impl Mempool {
         self.entries.len() < MAX_MEMPOOL_TXS && self.total_weight + weight <= MAX_MEMPOOL_WEIGHT
     }
 
-    /// Ancêtres dans le mempool d'une transaction dépendant de `parents`, si `MAX_CHAIN` reste
-    /// respecté pour elle comme pour eux.
-    fn check_chain(&self, parents: &[Hash256]) -> Result<HashSet<Hash256>, &'static str> {
-        let too_long = Err("too-long-mempool-chain");
-        let mut ancestors: HashSet<Hash256> = HashSet::new();
+    /// Taux minimum pour entrer, relevé par les évictions récentes.
+    fn min_rate(&self) -> u64 {
+        match self.floor {
+            Some((rate, at)) if self.total_weight >= MAX_MEMPOOL_WEIGHT / 2 => {
+                let halvings = at.elapsed().as_secs() / FLOOR_HALF_LIFE.as_secs();
+                rate.checked_shr(halvings as u32).unwrap_or(0)
+            }
+            _ => 0,
+        }
+    }
+
+    /// Ancêtres dans le mempool de transactions dépendant de `parents`, eux compris.
+    fn ancestors(&self, parents: &[Hash256]) -> HashSet<Hash256> {
+        let mut out = HashSet::new();
         let mut stack = parents.to_vec();
         while let Some(txid) = stack.pop() {
-            if ancestors.insert(txid) {
-                if ancestors.len() >= MAX_CHAIN {
-                    return too_long;
+            if let Some(e) = self.entries.get(&txid) {
+                if out.insert(txid) {
+                    stack.extend(&e.depends);
                 }
-                stack.extend(&self.entries[&txid].depends);
             }
         }
+        out
+    }
+
+    /// Ancêtres d'une nouvelle transaction de poids `weight` dépendant de `parents`, si
+    /// `MAX_CHAIN` et `MAX_CHAIN_WEIGHT` restent respectés pour elle comme pour eux.
+    fn check_chain(
+        &self,
+        parents: &[Hash256],
+        weight: usize,
+    ) -> Result<HashSet<Hash256>, &'static str> {
+        let too_long = Err("too-long-mempool-chain");
+        if parents.len() >= MAX_CHAIN {
+            return too_long;
+        }
+        let ancestors = self.ancestors(parents);
+        let above: usize = ancestors.iter().map(|a| self.entries[a].weight).sum();
+        if ancestors.len() >= MAX_CHAIN
+            || (!ancestors.is_empty() && above + weight > MAX_CHAIN_WEIGHT)
+        {
+            return too_long;
+        }
         for a in &ancestors {
+            if self.packages[a].1 + weight > MAX_CHAIN_WEIGHT {
+                return too_long;
+            }
             let mut family = HashSet::from([*a]);
             let mut stack = vec![*a];
             while let Some(txid) = stack.pop() {
@@ -461,75 +513,101 @@ impl Mempool {
         Ok(ancestors)
     }
 
-    /// Transactions à retirer pour faire de la place à une transaction payée `rate` : les moins
-    /// payées, enfants avant parents, jamais un de ses ancêtres (`keep`) ni une transaction au
-    /// moins aussi bien payée. Ne modifie rien.
+    /// Valeur d'une transaction pour l'éviction : son taux, ou celui de l'ensemble formé avec
+    /// ses descendants s'il est meilleur. Un petit enfant bien payé ne protège donc pas un gros
+    /// parent bon marché.
+    fn score(&self, txid: &Hash256) -> u64 {
+        let (fee, weight) = self.packages[txid];
+        let package = (fee as u128 * 4_000 / weight.max(1) as u128) as u64;
+        self.entries[txid].fee_rate_sat_per_kb().max(package)
+    }
+
+    /// Transactions à retirer (avec leurs descendants), et leur valeur, pour faire de la place
+    /// à une transaction payée `rate` : les moins bonnes d'abord, jamais un de ses ancêtres
+    /// (`keep`) ni une transaction qui vaut autant qu'elle. Ne modifie rien.
     fn plan_eviction(
         &self,
         weight: usize,
         rate: u64,
         keep: &HashSet<Hash256>,
-    ) -> Result<Vec<Hash256>, &'static str> {
+    ) -> Result<Vec<(u64, Hash256)>, &'static str> {
         let mut plan = Vec::new();
         let mut gone: HashSet<Hash256> = HashSet::new();
         let mut freed = 0;
-        let mut leaves = self.leaves.iter().peekable();
-        // Parents dont tous les enfants sont déjà à retirer.
-        let mut exposed: BTreeSet<(u64, Hash256)> = BTreeSet::new();
-        while self.entries.len() - plan.len() >= MAX_MEMPOOL_TXS
+        let mut worst = self.by_score.iter();
+        while self.entries.len() - gone.len() >= MAX_MEMPOOL_TXS
             || self.total_weight - freed + weight > MAX_MEMPOOL_WEIGHT
         {
-            let from_exposed = match (exposed.first(), leaves.peek()) {
-                (Some(e), Some(l)) => e < *l,
-                (e, _) => e.is_some(),
-            };
-            let next = if from_exposed {
-                exposed.pop_first()
-            } else {
-                leaves.next().copied()
-            };
-            let Some((_, txid)) = next.filter(|(r, _)| *r < rate) else {
+            let Some((score, txid)) = worst.next().filter(|(s, _)| *s < rate) else {
                 return Err("mempool-full");
             };
-            if keep.contains(&txid) {
+            if keep.contains(txid) || gone.contains(txid) {
                 continue;
             }
-            let e = &self.entries[&txid];
-            freed += e.weight;
-            gone.insert(txid);
-            plan.push(txid);
-            for p in &e.depends {
-                if self.children[p].iter().all(|c| gone.contains(c)) {
-                    exposed.insert((self.entries[p].fee_rate_sat_per_kb(), *p));
+            plan.push((*score, *txid));
+            let mut stack = vec![*txid];
+            while let Some(t) = stack.pop() {
+                if gone.insert(t) {
+                    freed += self.entries[&t].weight;
+                    stack.extend(self.children.get(&t).into_iter().flatten());
                 }
             }
         }
         Ok(plan)
     }
 
-    fn insert(&mut self, entry: MempoolEntry) {
-        for inp in &entry.tx.inputs {
-            self.spent.insert(inp.prevout.clone(), entry.txid);
+    /// Ajoute (`sign` = 1) ou retire (-1) `fee` et `weight` aux ensembles des ancêtres.
+    fn update_ancestors(&mut self, parents: &[Hash256], sign: i64, fee: i64, weight: usize) {
+        for a in self.ancestors(parents) {
+            self.by_score.remove(&(self.score(&a), a));
+            let p = self.packages.get_mut(&a).unwrap();
+            p.0 += sign * fee;
+            p.1 = (p.1 as i64 + sign * weight as i64) as usize;
+            self.by_score.insert((self.score(&a), a));
         }
-        for p in &entry.depends {
-            self.children.entry(*p).or_default().insert(entry.txid);
-            if let Some(e) = self.entries.get(p) {
-                self.leaves.remove(&(e.fee_rate_sat_per_kb(), *p));
-            }
-        }
-        self.leaves
-            .insert((entry.fee_rate_sat_per_kb(), entry.txid));
-        self.total_weight += entry.weight;
-        self.entries.insert(entry.txid, entry);
     }
 
-    /// Retire une transaction seule ; ses enfants éventuels n'en dépendent plus.
+    fn insert(&mut self, entry: MempoolEntry) {
+        let txid = entry.txid;
+        for inp in &entry.tx.inputs {
+            self.spent.insert(inp.prevout.clone(), txid);
+        }
+        for p in &entry.depends {
+            self.children.entry(*p).or_default().insert(txid);
+        }
+        self.update_ancestors(&entry.depends, 1, entry.fee, entry.weight);
+        self.total_weight += entry.weight;
+        self.packages.insert(txid, (entry.fee, entry.weight));
+        self.entries.insert(txid, entry);
+        self.by_score.insert((self.score(&txid), txid));
+    }
+
+    /// Retire une transaction et tous ses descendants, enfants d'abord.
+    fn remove_with_descendants(&mut self, txid: &Hash256) {
+        let kids: Vec<Hash256> = self
+            .children
+            .get(txid)
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        for c in kids {
+            self.remove_with_descendants(&c); // `MAX_CHAIN` niveaux au plus
+        }
+        self.remove_entry(txid);
+    }
+
+    /// Retire une transaction seule ; ses enfants éventuels n'en dépendent plus. Elle n'a alors
+    /// plus d'ancêtre dans le mempool (confirmée après eux), ou plus de descendant.
     fn remove_entry(&mut self, txid: &Hash256) {
-        let Some(entry) = self.entries.remove(txid) else {
+        if !self.entries.contains_key(txid) {
             return;
-        };
+        }
+        self.by_score.remove(&(self.score(txid), *txid));
+        self.packages.remove(txid);
+        let entry = self.entries.remove(txid).unwrap();
         self.total_weight -= entry.weight;
-        self.leaves.remove(&(entry.fee_rate_sat_per_kb(), *txid));
+        self.update_ancestors(&entry.depends, -1, entry.fee, entry.weight);
         for inp in &entry.tx.inputs {
             self.spent.remove(&inp.prevout);
         }
@@ -539,14 +617,10 @@ impl Mempool {
             }
         }
         for p in &entry.depends {
-            let Some(kids) = self.children.get_mut(p) else {
-                continue;
-            };
-            kids.remove(txid);
-            if kids.is_empty() {
-                self.children.remove(p);
-                if let Some(e) = self.entries.get(p) {
-                    self.leaves.insert((e.fee_rate_sat_per_kb(), *p));
+            if let Some(kids) = self.children.get_mut(p) {
+                kids.remove(txid);
+                if kids.is_empty() {
+                    self.children.remove(p);
                 }
             }
         }
@@ -556,7 +630,8 @@ impl Mempool {
     pub fn take_ordered(&mut self) -> Vec<MempoolEntry> {
         self.spent.clear();
         self.children.clear();
-        self.leaves.clear();
+        self.packages.clear();
+        self.by_score.clear();
         self.total_weight = 0;
         let mut entries = std::mem::take(&mut self.entries);
         let mut waiting: HashMap<Hash256, usize> = HashMap::new();
@@ -595,15 +670,10 @@ impl Mempool {
         for tx in &block.txs {
             self.remove_entry(&tx.txid());
         }
-        let mut dead: Vec<Hash256> = block
-            .txs
-            .iter()
-            .flat_map(|tx| &tx.inputs)
-            .filter_map(|inp| self.spent.get(&inp.prevout).copied())
-            .collect();
-        while let Some(txid) = dead.pop() {
-            dead.extend(self.children.get(&txid).into_iter().flatten());
-            self.remove_entry(&txid);
+        for inp in block.txs.iter().flat_map(|tx| &tx.inputs) {
+            if let Some(txid) = self.spent.get(&inp.prevout).copied() {
+                self.remove_with_descendants(&txid);
+            }
         }
     }
 
@@ -998,14 +1068,18 @@ mod tests {
                 vsize: 100,
                 sigops_cost: 0,
                 time_added: 0,
-                depends: if i == 0 { vec![] } else { vec![id(i - 1)] },
+                depends: if i % 25 == 0 { vec![] } else { vec![id(i - 1)] },
             });
         }
         let t0 = std::time::Instant::now();
         let sel = m.select_for_block(4_000_000, 80_000);
         let took = t0.elapsed();
         assert_eq!(sel.len(), 9_000);
-        assert!(sel.windows(2).all(|w| w[1].depends == vec![w[0].txid]));
+        let mut seen = HashSet::new();
+        for e in &sel {
+            assert!(e.depends.iter().all(|d| seen.contains(d)));
+            seen.insert(e.txid);
+        }
         assert!(took < std::time::Duration::from_millis(300), "{took:?}");
     }
 
@@ -1032,13 +1106,13 @@ mod tests {
         let mut m = Mempool::new();
         // Une dépendance bon marché, une autre transaction mieux payée.
         let cheap = open_tx(out0([1; 32]), 998_000);
-        let cheap_child = open_tx(out0(cheap.txid()), 996_000);
+        let cheap_child = open_tx(out0(cheap.txid()), 997_000);
         let good = open_tx(out0([2; 32]), 950_000);
         for tx in [&cheap, &cheap_child, &good] {
             m.accept_tx(tx.clone(), &mut coins, 10, 0).unwrap();
         }
         m.total_weight = MAX_MEMPOOL_WEIGHT; // plein
-        let poor = open_tx(out0([3; 32]), 998_500);
+        let poor = open_tx(out0([3; 32]), 999_100);
         assert_eq!(m.accept_tx(poor, &mut coins, 10, 0), Err("mempool-full"));
         assert_eq!(m.len(), 3, "un refus ne retire rien");
         let rich = open_tx(out0([4; 32]), 900_000);
@@ -1066,5 +1140,60 @@ mod tests {
         assert!(m.get(&child.txid()).unwrap().depends.is_empty());
         assert_eq!(m.total_weight, child.weight());
         assert_eq!(m.select_for_block(4_000_000, 80_000).len(), 1);
+    }
+
+    #[test]
+    fn small_rich_child_does_not_protect_a_big_cheap_parent() {
+        let mut coins = open_coins(2);
+        let mut m = Mempool::new();
+        let mut big = open_tx(out0([1; 32]), 1_000);
+        big.outputs = vec![big.outputs[0].clone(); 900]; // environ 29 000 vB
+        big.outputs[0].value = 1_000_000 - 899_000 - 30_000;
+        let child = open_tx(out0(big.txid()), big.outputs[0].value - 20_000);
+        for tx in [&big, &child] {
+            m.accept_tx(tx.clone(), &mut coins, 10, 0).unwrap();
+        }
+        m.total_weight = MAX_MEMPOOL_WEIGHT;
+        // Bien mieux payée que l'ensemble, un peu moins que l'enfant seul.
+        let new = open_tx(out0([2; 32]), 1_000_000 - 10_000);
+        m.accept_tx(new.clone(), &mut coins, 10, 0).unwrap();
+        assert_eq!(m.txids(), vec![new.txid()]);
+    }
+
+    #[test]
+    fn each_eviction_raises_the_entry_price() {
+        let mut coins = open_coins(3);
+        let mut m = Mempool::new();
+        m.accept_tx(open_tx(out0([1; 32]), 990_000), &mut coins, 10, 0)
+            .unwrap();
+        m.total_weight = MAX_MEMPOOL_WEIGHT;
+        m.accept_tx(open_tx(out0([2; 32]), 980_000), &mut coins, 10, 0)
+            .unwrap();
+        // De la place se libère : le prix de la transaction évincée ne suffit plus pour autant.
+        m.total_weight = MAX_MEMPOOL_WEIGHT - 10_000;
+        let same = open_tx(out0([3; 32]), 990_000);
+        assert_eq!(
+            m.accept_tx(same.clone(), &mut coins, 10, 0),
+            Err("mempool-min-fee-not-met")
+        );
+        // Mempool à moitié vide : retour au prix ordinaire.
+        m.total_weight = MAX_MEMPOOL_WEIGHT / 4;
+        m.accept_tx(same, &mut coins, 10, 0).unwrap();
+    }
+
+    #[test]
+    fn unconfirmed_chain_weight_is_bounded() {
+        let mut coins = open_coins(1);
+        let mut m = Mempool::new();
+        let mut big = open_tx(out0([1; 32]), 1_000);
+        big.outputs = vec![big.outputs[0].clone(); 900];
+        big.outputs[0].value = 1_000_000 - 899_000 - 30_000;
+        m.accept_tx(big.clone(), &mut coins, 10, 0).unwrap();
+        m.packages.get_mut(&big.txid()).unwrap().1 = MAX_CHAIN_WEIGHT;
+        let child = open_tx(out0(big.txid()), 50_000);
+        assert_eq!(
+            m.accept_tx(child, &mut coins, 10, 0),
+            Err("too-long-mempool-chain")
+        );
     }
 }

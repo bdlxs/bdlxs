@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::addrbook::AddrBook;
+use crate::addrbook::{shuffle, AddrBook};
 use crate::block::Block;
 use crate::chainstate::{self, BlockOutcome, BlockReject, MAX_MISSING};
 use crate::header::Hash256;
@@ -25,6 +25,9 @@ pub const BLOCKS_IN_FLIGHT_PER_PEER: usize = 16;
 pub const BLOCK_STALL: Duration = Duration::from_secs(60);
 /// Transactions demandées au plus pour un même `inv`.
 pub const MAX_TX_REQUEST: usize = 128;
+/// Au-delà de ce nombre de `block_stall`, un bloc promis est demandé à un autre pair, même si
+/// celui-ci en envoie d'autres au compte-gouttes.
+const MAX_STALLS: u32 = 5;
 /// Blocs demandés par un même pair en attente d'envoi au plus (le reste est ignoré).
 pub const MAX_BLOCKS_SERVED: usize = 128;
 /// Entrées d'un `getdata` prises en compte au plus : aucun nœud n'en demande davantage.
@@ -142,6 +145,24 @@ fn synced(n: &LocalNode) -> bool {
         || n.tree
             .get(&n.tree.active_tip())
             .is_some_and(|h| h.time.saturating_add(RECENT_TIP) >= crate::consensus::now())
+}
+
+/// Transactions à annoncer : celles du portefeuille local, mêlées à d'autres du mempool pour ne
+/// pas les désigner comme parties d'ici. Pas plus qu'un pair n'en demande à la fois.
+fn known_txids(n: &mut LocalNode) -> Vec<Hash256> {
+    let mut out = n.local_txids();
+    shuffle(&mut out);
+    let mut others = n.mempool.txids();
+    others.retain(|h| !n.local_txs.contains_key(h));
+    shuffle(&mut others);
+    if others.len() + out.len() > MAX_TX_REQUEST {
+        // Toujours une moitié au moins de transactions venues d'ailleurs, s'il y en a.
+        out.truncate(MAX_TX_REQUEST - others.len().min(MAX_TX_REQUEST / 2));
+    }
+    out.extend(others);
+    out.truncate(MAX_TX_REQUEST);
+    shuffle(&mut out);
+    out
 }
 
 fn tx_inv(txids: &[Hash256]) -> NetMsg {
@@ -403,9 +424,9 @@ impl Protocol {
                 },
             ),
         ];
-        let local = n.local_txids();
-        if !local.is_empty() {
-            acts.push(Action::Send(id, tx_inv(&local)));
+        let known = known_txids(&mut n);
+        if !known.is_empty() {
+            acts.push(Action::Send(id, tx_inv(&known)));
         }
         acts
     }
@@ -859,10 +880,14 @@ impl Protocol {
             if p.closing {
                 continue;
             }
-            let stalled = p
-                .in_flight
-                .values()
-                .any(|at| now.duration_since(p.last_block.max(*at)) > t.block_stall);
+            let other = self
+                .peers
+                .iter()
+                .any(|(o, q)| *o != id && q.handshake_done && !q.closing);
+            let stalled = p.in_flight.values().any(|at| {
+                now.duration_since(p.last_block.max(*at)) > t.block_stall
+                    || (other && now.duration_since(*at) > t.block_stall * MAX_STALLS)
+            });
             if (!p.handshake_done && now.duration_since(p.connected_at) > t.handshake)
                 || now.duration_since(p.last_recv) > t.silent
                 || stalled
@@ -884,10 +909,10 @@ impl Protocol {
         }
         if now.duration_since(self.last_reannounce) >= t.reannounce {
             self.last_reannounce = now;
-            let local = n.local_txids();
-            if !local.is_empty() {
+            let known = known_txids(&mut n);
+            if !known.is_empty() {
                 acts.push(Action::Broadcast {
-                    msg: tx_inv(&local),
+                    msg: tx_inv(&known),
                     except: None,
                 });
             }
@@ -1722,5 +1747,92 @@ mod tests {
         // Plus rien pendant plus d'une minute : coupé.
         let acts = a.proto.on_tick(&a.node, t + Duration::from_secs(262));
         assert!(acts.contains(&Action::Disconnect(1)));
+    }
+
+    #[test]
+    fn peer_dripping_blocks_loses_them_when_another_can_serve() {
+        let mut a = side("drip", 0);
+        let mut b = side("drip-b", 16);
+        let t = Instant::now();
+        handshake(&mut a, 1, "203.0.113.5:5000", t);
+        let blocks: Vec<Block> = {
+            let mut n = b.node.lock().unwrap();
+            (1..=16)
+                .map(|h| Block::parse(&n.blocks.get(h).unwrap().unwrap()).unwrap())
+                .collect()
+        };
+        b.proto.peers.clear();
+        let hs = blocks.iter().map(|b| b.header).collect();
+        a.proto.on_message(&a.node, 1, NetMsg::Headers(hs), t);
+        handshake(&mut a, 2, "198.51.100.5:5000", t);
+        // Il garde le premier bloc et envoie les autres un à un, juste avant le délai.
+        let mut cut = false;
+        for (i, blk) in blocks.iter().skip(1).enumerate() {
+            let now = t + Duration::from_secs(50 * (i as u64 + 1));
+            a.proto
+                .on_message(&a.node, 1, NetMsg::Block(blk.clone()), now);
+            a.proto.on_message(&a.node, 2, NetMsg::Ping(1), now);
+            cut |= a
+                .proto
+                .on_tick(&a.node, now)
+                .contains(&Action::Disconnect(1));
+        }
+        assert!(cut);
+    }
+
+    #[test]
+    fn announces_do_not_single_out_local_txs() {
+        let mut a = side("mixtx", 103);
+        let t = Instant::now();
+        let mk = |n: &mut LocalNode, h: u32| {
+            let cb = Block::parse(&n.blocks.get(h).unwrap().unwrap()).unwrap();
+            Transaction {
+                version: 2,
+                inputs: vec![TxIn {
+                    prevout: OutPoint {
+                        txid: cb.txs[0].txid(),
+                        vout: 0,
+                    },
+                    script_sig: vec![],
+                    sequence: 0xffff_ffff,
+                }],
+                outputs: vec![TxOut {
+                    value: 49 * params::COIN,
+                    script_pubkey: crate::address::p2wpkh_script(&[5; 20]),
+                }],
+                witnesses: vec![],
+                lock_time: 0,
+            }
+        };
+        let (mine, relayed) = {
+            let mut n = a.node.lock().unwrap();
+            n.solo = false;
+            (mk(&mut n, 1), mk(&mut n, 2))
+        };
+        handshake(&mut a, 1, "203.0.113.5:5000", t);
+        a.proto
+            .on_message(&a.node, 1, NetMsg::Tx(relayed.clone()), t);
+        let hex = crate::mining::to_hex(&mine.serialize(true));
+        crate::mining::dispatch_rpc("sendrawtransaction", &serde_json::json!([hex]), &a.node)
+            .unwrap();
+        let both = |acts: &[Action]| {
+            acts.iter().any(|x| match x {
+                Action::Send(_, NetMsg::Inv(v))
+                | Action::Broadcast {
+                    msg: NetMsg::Inv(v),
+                    ..
+                } => [&mine, &relayed]
+                    .iter()
+                    .all(|tx| v.iter().any(|i| i.hash == tx.txid())),
+                _ => false,
+            })
+        };
+        a.proto
+            .on_connected(&a.node, 2, addr("198.51.100.5:5000"), true, t);
+        a.proto.on_message(&a.node, 2, version(2), t);
+        assert!(both(&a.proto.on_message(&a.node, 2, NetMsg::Verack, t)));
+        assert!(both(
+            &a.proto.on_tick(&a.node, t + Duration::from_secs(660))
+        ));
     }
 }

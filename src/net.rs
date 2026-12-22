@@ -3,15 +3,15 @@
 //! réseau ne se fait verrou du nœud tenu.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{self, BufReader, BufWriter, Write};
-use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::io::{self, BufReader, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::addrbook::{AddrBook, BanList};
+use crate::addrbook::{host, AddrBook, BanList};
 use crate::mining::LocalNode;
 use crate::p2p::{read_net, write_net, NetMsg};
 use crate::peerlogic::{Action, PeerId, Protocol, Timeouts};
@@ -23,7 +23,11 @@ pub const MAX_QUEUE: usize = 256;
 const TICK: Duration = Duration::from_secs(1);
 /// Les blocs minés ici sont annoncés au plus tard après ce délai.
 const LOCAL_BLOCK_POLL: Duration = Duration::from_millis(200);
-const SAVE_EVERY: Duration = Duration::from_secs(5 * 60);
+/// Délai au plus avant d'enregistrer un carnet d'adresses modifié.
+const SAVE_EVERY: Duration = Duration::from_secs(60);
+/// Octets en attente d'envoi au plus par pair ; au-delà, le pair est coupé. Laisse passer un
+/// bloc plein après `SERVE_AHEAD`, et les petites réponses.
+pub const MAX_QUEUE_BYTES: usize = 12 * 1024 * 1024;
 /// Une adresse sortante n'est réessayée qu'après ce délai.
 const RETRY_AFTER: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -43,7 +47,9 @@ pub struct NetConfig {
 struct Conn {
     addr: SocketAddr,
     inbound: bool,
-    tx: SyncSender<NetMsg>,
+    /// Messages encodés à envoyer, et leur taille totale.
+    tx: SyncSender<Vec<u8>>,
+    queued: Arc<AtomicUsize>,
     /// Pour couper la connexion depuis un autre thread.
     stream: TcpStream,
 }
@@ -84,15 +90,14 @@ struct Shared {
     listen: Option<SocketAddr>,
     max_inbound: usize,
     max_outbound: usize,
+    /// Fait échouer la création du thread de lecture (tests).
+    #[cfg(test)]
+    fail_spawn: AtomicBool,
 }
 
 pub struct NetHandle {
     shared: Arc<Shared>,
     local: Option<SocketAddr>,
-}
-
-fn canon(ip: IpAddr) -> IpAddr {
-    ip.to_canonical()
 }
 
 /// Démarre l'écoute (si demandée), la tenue et les connexions sortantes.
@@ -109,7 +114,20 @@ pub fn start(cfg: NetConfig, node: Arc<Mutex<LocalNode>>) -> io::Result<NetHandl
     let mut proto = Protocol::new(book, local);
     proto.timeouts = cfg.timeouts;
     let conns: Conns = Arc::new(Mutex::new(HashMap::new()));
-    node.lock().unwrap().peer_view = Some(PeerView(Arc::clone(&conns)));
+    {
+        // Des pairs sont connus : l'un d'eux doit répondre avant que ce nœud mine, sinon il
+        // commencerait une chaîne à part. Un nœud neuf attend sans limite.
+        let mut n = node.lock().unwrap();
+        n.peer_view = Some(PeerView(Arc::clone(&conns)));
+        n.peer_wait = if !cfg.peers.is_empty() {
+            let fresh = n.utxo.height() == 0;
+            Some((!fresh).then(|| Instant::now() + cfg.timeouts.peer_wait))
+        } else if !proto.book.is_empty() {
+            Some(Some(Instant::now() + cfg.timeouts.book_wait))
+        } else {
+            None
+        };
+    }
     let shared = Arc::new(Shared {
         node,
         proto: Mutex::new(proto),
@@ -122,6 +140,8 @@ pub fn start(cfg: NetConfig, node: Arc<Mutex<LocalNode>>) -> io::Result<NetHandl
         listen: local,
         max_inbound: cfg.max_inbound,
         max_outbound: cfg.max_outbound,
+        #[cfg(test)]
+        fail_spawn: AtomicBool::new(false),
     });
     if let Some(l) = listener {
         l.set_nonblocking(true)?;
@@ -168,8 +188,12 @@ impl Shared {
     }
 
     fn save(&self) {
-        if let Err(e) = self.proto.lock().unwrap().book.save() {
-            eprintln!("peers.dat : {e}");
+        {
+            let mut proto = self.proto.lock().unwrap();
+            if let Err(e) = proto.book.save() {
+                eprintln!("peers.dat : {e}");
+            }
+            proto.book.saved();
         }
         if let Err(e) = self.bans.lock().unwrap().save() {
             eprintln!("banned.dat : {e}");
@@ -203,7 +227,23 @@ impl Shared {
     fn queue(&self, id: PeerId, msg: NetMsg) {
         let conns = self.conns.lock().unwrap();
         let Some(c) = conns.get(&id) else { return };
-        match c.tx.try_send(msg) {
+        let mut frame = Vec::new();
+        if let Err(e) = write_net(&mut frame, &msg) {
+            eprintln!("pair {} : {e}", c.addr);
+            return;
+        }
+        // Compté avant l'envoi : le thread d'écriture peut le retirer aussitôt.
+        let size = frame.len();
+        let total = c.queued.fetch_add(size, Ordering::SeqCst) + size;
+        let sent = if total > MAX_QUEUE_BYTES {
+            Err(TrySendError::Full(frame))
+        } else {
+            c.tx.try_send(frame)
+        };
+        if sent.is_err() {
+            c.queued.fetch_sub(size, Ordering::SeqCst);
+        }
+        match sent {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => {
                 eprintln!("pair {} : file d'envoi pleine, coupé", c.addr);
@@ -232,6 +272,14 @@ impl Shared {
             eprintln!("pair {addr} banni : {reason}");
         }
         self.cut(id);
+        // Ses autres connexions aussi.
+        let conns = self.conns.lock().unwrap();
+        let bans = self.bans.lock().unwrap();
+        for c in conns.values() {
+            if bans.is_banned(c.addr.ip(), SystemTime::now()) {
+                let _ = c.stream.shutdown(Shutdown::Both);
+            }
+        }
     }
 
     /// Refuse une connexion entrante : IP bannie, trop d'entrants, ou trop depuis cette IP.
@@ -249,8 +297,8 @@ impl Shared {
         if inbound.len() >= self.max_inbound {
             return Err("trop de pairs entrants");
         }
-        let ip = canon(addr.ip());
-        if inbound.iter().filter(|c| canon(c.addr.ip()) == ip).count() >= MAX_PER_IP {
+        let ip = host(addr.ip());
+        if inbound.iter().filter(|c| host(c.addr.ip()) == ip).count() >= MAX_PER_IP {
             return Err("trop de connexions depuis cette adresse");
         }
         Ok(())
@@ -294,28 +342,81 @@ impl Shared {
         let writer = stream.try_clone()?;
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = sync_channel(MAX_QUEUE);
+        let queued = Arc::new(AtomicUsize::new(0));
         self.conns.lock().unwrap().insert(
             id,
             Conn {
                 addr,
                 inbound,
                 tx,
+                queued: Arc::clone(&queued),
                 stream,
             },
         );
+        let started = self.start_threads(id, addr, inbound, queued, rx, reader, writer);
+        if started.is_err() {
+            // Sans thread de lecture, personne d'autre ne libérerait la place.
+            self.forget(id);
+        }
+        started
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_threads(
+        self: &Arc<Self>,
+        id: PeerId,
+        addr: SocketAddr,
+        inbound: bool,
+        queued: Arc<AtomicUsize>,
+        rx: Receiver<Vec<u8>>,
+        reader: TcpStream,
+        writer: TcpStream,
+    ) -> io::Result<()> {
+        let meter = Arc::clone(&queued);
         std::thread::Builder::new()
             .name(format!("p2p-ecr-{id}"))
-            .spawn(move || write_loop(rx, writer))?;
+            .spawn(move || write_loop(rx, writer, meter))?;
         {
             let mut proto = self.proto.lock().unwrap();
             let acts = proto.on_connected(&self.node, id, addr, inbound, Instant::now());
+            proto.set_queue_meter(id, queued);
             self.execute(&proto, acts);
         }
-        let sh = Arc::clone(&self);
+        #[cfg(test)]
+        if self.fail_spawn.load(Ordering::SeqCst) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let sh = Arc::clone(self);
         std::thread::Builder::new()
             .name(format!("p2p-lec-{id}"))
             .spawn(move || sh.read_loop(id, reader))?;
         Ok(())
+    }
+
+    /// Ferme et oublie une connexion.
+    fn forget(&self, id: PeerId) {
+        let c = self.conns.lock().unwrap().remove(&id);
+        if let Some(c) = c {
+            let _ = c.stream.shutdown(Shutdown::Both);
+        }
+        self.proto.lock().unwrap().on_disconnected(id);
+    }
+
+    /// Une connexion sortante a échoué. Seul l'échec d'un pair compte : une coupure de notre
+    /// propre réseau ne doit pas vider le carnet d'adresses.
+    fn on_connect_error(&self, a: SocketAddr, e: &io::Error) {
+        eprintln!("sortant {a} : {e}");
+        let ours = matches!(
+            e.kind(),
+            io::ErrorKind::NetworkUnreachable
+                | io::ErrorKind::HostUnreachable
+                | io::ErrorKind::NetworkDown
+                | io::ErrorKind::AddrNotAvailable
+                | io::ErrorKind::PermissionDenied
+        );
+        if !ours && !self.conns.lock().unwrap().is_empty() {
+            self.proto.lock().unwrap().book.mark_failed(a);
+        }
     }
 
     fn read_loop(self: Arc<Self>, id: PeerId, stream: TcpStream) {
@@ -341,11 +442,7 @@ impl Shared {
                 Err(_) => break,
             }
         }
-        let c = self.conns.lock().unwrap().remove(&id);
-        if let Some(c) = c {
-            let _ = c.stream.shutdown(Shutdown::Both);
-        }
-        self.proto.lock().unwrap().on_disconnected(id);
+        self.forget(id);
     }
 
     fn maintenance_loop(self: Arc<Self>) {
@@ -359,6 +456,8 @@ impl Shared {
                 let mut proto = self.proto.lock().unwrap();
                 let acts = proto.on_local_block(&self.node);
                 self.execute(&proto, acts);
+                let acts = proto.serve_pending(&self.node);
+                self.execute(&proto, acts);
             }
             if last_tick.elapsed() >= TICK {
                 last_tick = Instant::now();
@@ -369,7 +468,14 @@ impl Shared {
                 }
                 self.connect_more(&mut tried);
             }
-            if last_save.elapsed() >= SAVE_EVERY {
+            let (dirty, new_good) = {
+                let book = &self.proto.lock().unwrap().book;
+                (book.is_dirty(), book.has_new_good())
+            };
+            // Un pair éprouvé de plus : enregistré vite, le programme peut être arrêté net.
+            if (dirty && last_save.elapsed() >= SAVE_EVERY)
+                || (new_good && last_save.elapsed() >= TICK)
+            {
                 last_save = Instant::now();
                 self.save();
             }
@@ -391,15 +497,15 @@ impl Shared {
         if room == 0 {
             return;
         }
-        let mut cands = self.peers.clone();
-        cands.extend(
-            self.proto
-                .lock()
-                .unwrap()
-                .book
-                .candidates(4 * self.max_outbound + 16),
-        );
         let now = SystemTime::now();
+        let mut cands = self.peers.clone();
+        {
+            let proto = self.proto.lock().unwrap();
+            let bans = self.bans.lock().unwrap();
+            cands.extend(proto.book.pick(4 * self.max_outbound + 16, |a| {
+                connected.contains(a) || tried.contains_key(a) || bans.is_banned(a.ip(), now)
+            }));
+        }
         for a in cands {
             if room == 0 {
                 break;
@@ -425,10 +531,7 @@ impl Shared {
                             }
                         }
                         Ok(_) => {}
-                        Err(e) => {
-                            eprintln!("sortant {a} : {e}");
-                            sh.proto.lock().unwrap().book.mark_failed(a);
-                        }
+                        Err(e) => sh.on_connect_error(a, &e),
                     }
                     sh.connecting.lock().unwrap().remove(&a);
                 });
@@ -439,10 +542,12 @@ impl Shared {
     }
 }
 
-fn write_loop(rx: Receiver<NetMsg>, stream: TcpStream) {
-    let mut w = BufWriter::new(&stream);
-    while let Ok(msg) = rx.recv() {
-        if write_net(&mut w, &msg).is_err() || w.flush().is_err() {
+fn write_loop(rx: Receiver<Vec<u8>>, stream: TcpStream, queued: Arc<AtomicUsize>) {
+    let mut w = &stream;
+    while let Ok(frame) = rx.recv() {
+        let ok = w.write_all(&frame).is_ok();
+        queued.fetch_sub(frame.len(), Ordering::SeqCst);
+        if !ok {
             break;
         }
     }
@@ -583,15 +688,14 @@ mod tests {
 
     #[test]
     fn stratum_keeps_serving_without_peers() {
+        // Le nœud a déjà une chaîne : pair injoignable, il reprend le minage après l'attente.
         let t = test_node("nopeer", 5);
         // Port 1 sur la boucle locale : connexion refusée.
-        let h = start(
-            cfg(&t, false, vec!["127.0.0.1:1".parse().unwrap()]),
-            Arc::clone(&t.node),
-        )
-        .unwrap();
+        let mut c = cfg(&t, false, vec!["127.0.0.1:1".parse().unwrap()]);
+        c.timeouts.peer_wait = Duration::from_millis(500);
+        let h = start(c, Arc::clone(&t.node)).unwrap();
         let mut src = LocalTemplateSource::new(Arc::clone(&t.node));
-        assert_eq!(src.get_block_template().unwrap().height, 6);
+        assert!(src.get_block_template().is_err());
         std::thread::sleep(Duration::from_millis(1500));
         assert_eq!(src.get_block_template().unwrap().height, 6);
         assert_eq!(h.peer_count(), 0);
@@ -656,6 +760,203 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert_eq!(hb.peer_count(), 0);
+        hb.stop();
+    }
+
+    /// Client brut qui a fini la poignée de main et ne lit plus rien ensuite.
+    fn raw_peer(to: SocketAddr, nonce: u64) -> TcpStream {
+        let mut s = TcpStream::connect(to).unwrap();
+        let v = NetMsg::Version(VersionMsg {
+            version: PROTOCOL_VERSION,
+            services: SERVICES,
+            timestamp: 1_800_000_000,
+            addr_from: None,
+            nonce,
+            user_agent: "/test/".into(),
+            start_height: 0,
+            relay: true,
+        });
+        write_net(&mut s, &v).unwrap();
+        write_net(&mut s, &NetMsg::Verack).unwrap();
+        s
+    }
+
+    fn wait_until(what: &str, d: Duration, mut ok: impl FnMut() -> bool) {
+        let end = Instant::now() + d;
+        while !ok() {
+            assert!(Instant::now() < end, "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Fait passer tous les pairs connectés pour des machines d'adresses `ip(i)`.
+    fn pretend(h: &NetHandle, ip: impl Fn(u16) -> std::net::IpAddr) {
+        let mut conns = h.shared.conns.lock().unwrap();
+        for (i, c) in conns.values_mut().enumerate() {
+            c.addr = SocketAddr::new(ip(i as u16), 50_000 + i as u16);
+        }
+    }
+
+    #[test]
+    fn peer_that_never_reads_cannot_fill_memory() {
+        let b = test_node("fullqueue", 0);
+        let hb = start(cfg(&b, true, vec![]), Arc::clone(&b.node)).unwrap();
+        let _s = raw_peer(hb.local_addr().unwrap(), 7);
+        wait_until("connexion", Duration::from_secs(5), || hb.peer_count() == 1);
+        let id = *hb.shared.conns.lock().unwrap().keys().next().unwrap();
+        // Messages de 1,8 Mo : bien avant 256 messages, la mémoire occupée est trop grande.
+        let big = NetMsg::NotFound(vec![
+            Inv {
+                kind: InvKind::Tx,
+                hash: [1; 32],
+            };
+            50_000
+        ]);
+        for _ in 0..20 {
+            hb.shared.queue(id, big.clone());
+        }
+        wait_until("pair coupé", Duration::from_secs(3), || {
+            hb.peer_count() == 0
+        });
+        hb.stop();
+    }
+
+    #[test]
+    fn ban_closes_every_connection_of_the_machine() {
+        let b = test_node("banall", 0);
+        let hb = start(cfg(&b, true, vec![]), Arc::clone(&b.node)).unwrap();
+        let _s: Vec<TcpStream> = (0..3)
+            .map(|i| raw_peer(hb.local_addr().unwrap(), 100 + i))
+            .collect();
+        wait_until("connexions", Duration::from_secs(5), || {
+            hb.peer_count() == 3
+        });
+        pretend(&hb, |_| "203.0.113.5".parse().unwrap());
+        let id = *hb.shared.conns.lock().unwrap().keys().next().unwrap();
+        hb.shared.ban(id, "test");
+        wait_until("toutes coupées", Duration::from_secs(3), || {
+            hb.peer_count() == 0
+        });
+        hb.stop();
+    }
+
+    #[test]
+    fn ipv6_connections_are_counted_per_64() {
+        let b = test_node("perip6", 0);
+        let hb = start(cfg(&b, true, vec![]), Arc::clone(&b.node)).unwrap();
+        let _s: Vec<TcpStream> = (0..MAX_PER_IP as u64)
+            .map(|i| raw_peer(hb.local_addr().unwrap(), 100 + i))
+            .collect();
+        wait_until("connexions", Duration::from_secs(5), || {
+            hb.peer_count() == MAX_PER_IP
+        });
+        pretend(&hb, |i| {
+            std::net::Ipv6Addr::new(0x2001, 0xdb8, 1, 1, 0, 0, 0, i + 1).into()
+        });
+        let same: SocketAddr = "[2001:db8:1:1::ffff]:9".parse().unwrap();
+        let other: SocketAddr = "[2001:db8:1:2::1]:9".parse().unwrap();
+        assert!(hb.shared.admit(&same).is_err());
+        assert!(hb.shared.admit(&other).is_ok());
+        hb.stop();
+    }
+
+    #[test]
+    fn failed_thread_frees_the_slot() {
+        let b = test_node("failspawn", 0);
+        let hb = start(cfg(&b, true, vec![]), Arc::clone(&b.node)).unwrap();
+        hb.shared.fail_spawn.store(true, Ordering::SeqCst);
+        let mut s = TcpStream::connect(hb.local_addr().unwrap()).unwrap();
+        assert!(closed_within(&mut s, Duration::from_secs(3)));
+        assert_eq!(hb.peer_count(), 0);
+        assert_eq!(hb.shared.proto.lock().unwrap().peer_count(), 0);
+        hb.stop();
+    }
+
+    #[test]
+    fn local_outage_does_not_empty_the_book() {
+        let t = test_node("outage", 0);
+        let h = start(cfg(&t, false, vec![]), Arc::clone(&t.node)).unwrap();
+        let a: SocketAddr = "198.51.100.7:39735".parse().unwrap();
+        // Carnet hors de portée de la boucle de connexion : adresse tout de suite en attente.
+        let len = || h.shared.proto.lock().unwrap().book.len();
+        h.shared.proto.lock().unwrap().book.add(a);
+        for _ in 0..20 {
+            h.shared
+                .on_connect_error(a, &io::ErrorKind::NetworkUnreachable.into());
+            // Aucun pair connecté : rien ne dit que la faute est au pair.
+            h.shared
+                .on_connect_error(a, &io::ErrorKind::TimedOut.into());
+        }
+        assert_eq!(len(), 1);
+        h.stop();
+    }
+
+    #[test]
+    fn servers_that_are_not_nodes_are_forgotten() {
+        // Accepte la connexion TCP puis la ferme : ce n'est pas un nœud.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let a = l.local_addr().unwrap();
+        let t = test_node("notanode", 0);
+        let h = start(cfg(&t, false, vec![]), Arc::clone(&t.node)).unwrap();
+        h.shared.proto.lock().unwrap().book.add(a);
+        std::thread::spawn(move || {
+            for s in l.incoming().take(1) {
+                drop(s);
+            }
+        });
+        wait_until("échec compté", Duration::from_secs(5), || {
+            let proto = h.shared.proto.lock().unwrap();
+            // Toujours dans le carnet, mais plus proposée pour l'instant.
+            proto.book.len() == 1 && proto.book.pick(10, |_| false).is_empty()
+        });
+        h.stop();
+    }
+
+    #[test]
+    fn good_peer_is_saved_without_a_clean_stop() {
+        let b = test_node("savepeer-b", 0);
+        let hb = start(cfg(&b, true, vec![]), Arc::clone(&b.node)).unwrap();
+        let to = hb.local_addr().unwrap();
+        let a = test_node("savepeer-a", 0);
+        let ha = start(cfg(&a, false, vec![to]), Arc::clone(&a.node)).unwrap();
+        let file = a.dir.join("peers.dat");
+        wait_until("peers.dat écrit", Duration::from_secs(5), || {
+            std::fs::read_to_string(&file).is_ok_and(|t| t.contains(&to.to_string()))
+        });
+        ha.stop();
+        hb.stop();
+    }
+
+    #[test]
+    fn no_template_before_a_first_peer_answers() {
+        // Pair configuré mais injoignable, nœud neuf : miner ici créerait une chaîne à part.
+        let t = test_node("waitpeer", 0);
+        let h = start(
+            cfg(&t, false, vec!["127.0.0.1:1".parse().unwrap()]),
+            Arc::clone(&t.node),
+        )
+        .unwrap();
+        let mut src = LocalTemplateSource::new(Arc::clone(&t.node));
+        assert!(src.get_block_template().is_err());
+        let info =
+            crate::mining::dispatch_rpc("getblockchaininfo", &serde_json::json!([]), &t.node)
+                .unwrap();
+        assert_eq!(info["initialblockdownload"], true);
+        h.stop();
+        // Le pair répond : le minage commence.
+        let b = test_node("waitpeer-b", 0);
+        let hb = start(cfg(&b, true, vec![]), Arc::clone(&b.node)).unwrap();
+        let a = test_node("waitpeer-a", 0);
+        let ha = start(
+            cfg(&a, false, vec![hb.local_addr().unwrap()]),
+            Arc::clone(&a.node),
+        )
+        .unwrap();
+        let mut src = LocalTemplateSource::new(Arc::clone(&a.node));
+        wait_until("template", Duration::from_secs(5), || {
+            src.get_block_template().is_ok()
+        });
+        ha.stop();
         hb.stop();
     }
 }
