@@ -38,15 +38,15 @@ pub struct ChainParams {
 
 static MAIN: ChainParams = ChainParams {
     network: Network::Main,
-    name: "nouvelle-monnaie",        // À CHOISIR
-    ticker: "MNA",                   // À CHOISIR
-    magic: [0xb3, 0x7a, 0xe1, 0x5d], // À CHOISIR
-    p2p_port: 39735,                 // À CHOISIR
-    rpc_port: 39736,                 // À CHOISIR
-    stratum_port: 39737,             // À CHOISIR
-    pubkey_prefix: 53,               // « N », à choisir
-    script_prefix: 57,               // « Q », à choisir
-    bech32_hrp: "mna",               // À CHOISIR
+    name: "BDLXS",
+    ticker: "BDL",
+    magic: [0xb3, 0x7a, 0xe1, 0x5d],
+    p2p_port: 39735,
+    rpc_port: 39736,
+    stratum_port: 39737,
+    pubkey_prefix: 53, // adresses « N… »
+    script_prefix: 73, // adresses « W… »
+    bech32_hrp: "bdl", // adresses « bdl1… » (absent de SLIP-0173)
     pow_limit_bits: 0x1d00ffff,
     start_bits: 0x1b04b0ed, // difficulté 13 970 : ~1 TH/s pour un bloc par minute
     genesis_time: 0,
@@ -59,15 +59,15 @@ static MAIN: ChainParams = ChainParams {
 
 static REGTEST: ChainParams = ChainParams {
     network: Network::Regtest,
-    name: "nouvelle-monnaie-regtest",
-    ticker: "rMNA",
+    name: "BDLXS-regtest",
+    ticker: "rBDL",
     magic: [0xd9, 0x3c, 0x71, 0xa2],
     p2p_port: 49735,
     rpc_port: 49736,
     stratum_port: 49737,
     pubkey_prefix: 111,
     script_prefix: 196,
-    bech32_hrp: "rmna",
+    bech32_hrp: "rbdl",
     pow_limit_bits: 0x207fffff,
     start_bits: 0x207fffff,
     genesis_time: 1_765_000_000,
@@ -187,9 +187,9 @@ mod tests {
         }
         // Préfixes Base58 du réseau principal : aucun préfixe (P2PKH ou P2SH) d'une monnaie connue.
         // BTC 0/5, LTC 48/50, LCC 28/50, DGB 30/63, DOGE 30/22, PPC 55/117, QTUM 58, DASH 76/16,
-        // réseaux de test 111/196.
+        // RVN 60, RDD 61, BLK 25, NMC 52, VTC 71, réseaux de test 111/196.
         let known = [
-            0u8, 5, 48, 50, 28, 30, 63, 22, 55, 117, 58, 76, 16, 111, 196,
+            0u8, 5, 48, 50, 28, 30, 63, 22, 55, 117, 58, 76, 16, 111, 196, 60, 61, 25, 52, 71,
         ];
         for prefix in [m.pubkey_prefix, m.script_prefix] {
             assert!(!known.contains(&prefix), "préfixe {prefix} déjà utilisé");
