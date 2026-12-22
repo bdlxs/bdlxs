@@ -32,13 +32,15 @@ pub enum Accepted {
     Duplicate,
 }
 
-/// `Invalid` et `ParentInvalid` sont des motifs de bannissement ; les deux autres non.
+/// `Invalid` et `ParentInvalid` sont des motifs de bannissement ; les autres non
+/// (`TimeTooNew` peut devenir valide plus tard, l'horloge d'un pair peut avancer).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderReject {
     UnknownParent,
     Invalid(&'static str),
     ParentInvalid,
     TooManySideHeaders,
+    TimeTooNew,
 }
 
 struct Entry {
@@ -57,6 +59,8 @@ pub struct HeaderTree {
     active: Vec<Hash256>,
     next_seq: u64,
     max_side: usize,
+    /// En-têtes marqués invalides (gardés pour refuser leurs descendants, hors limite).
+    invalid_count: usize,
 }
 
 impl HeaderTree {
@@ -82,6 +86,7 @@ impl HeaderTree {
             active: vec![hash],
             next_seq: 1,
             max_side: MAX_SIDE_HEADERS,
+            invalid_count: 0,
         }
     }
 
@@ -145,7 +150,37 @@ impl HeaderTree {
     }
 
     fn side_count(&self) -> usize {
-        self.entries.len() - (self.entries[&self.best].height as usize + 1)
+        self.entries.len() - (self.entries[&self.best].height as usize + 1) - self.invalid_count
+    }
+
+    /// Retire la feuille hors meilleure chaîne et hors chaîne active de plus faible travail, si
+    /// ce travail est inférieur à `than` ; `keep` (le parent du nouvel en-tête) n'est jamais retiré.
+    fn evict_weakest_leaf(&mut self, than: U256, keep: &Hash256) -> bool {
+        let mut weakest: Option<(Hash256, U256)> = None;
+        for (hash, e) in &self.entries {
+            let is_leaf = self.children.get(hash).is_none_or(|c| c.is_empty());
+            if !is_leaf || e.invalid || hash == keep || *hash == self.best {
+                continue;
+            }
+            if self.active.get(e.height as usize) == Some(hash) {
+                continue;
+            }
+            if weakest.is_none_or(|(_, w)| e.work < w) {
+                weakest = Some((*hash, e.work));
+            }
+        }
+        let Some((hash, work)) = weakest else {
+            return false;
+        };
+        if work >= than {
+            return false;
+        }
+        let e = self.entries.remove(&hash).unwrap();
+        if let Some(kids) = self.children.get_mut(&e.header.prev_block) {
+            kids.retain(|k| *k != hash);
+        }
+        self.children.remove(&hash);
+        true
     }
 
     /// Vérifie l'en-tête dans le contexte de sa propre branche puis l'ajoute.
@@ -166,11 +201,18 @@ impl HeaderTree {
             return Err(HeaderReject::ParentInvalid);
         }
         let height = parent.height + 1;
-        if h.prev_block != self.best && self.side_count() >= self.max_side {
+        let work = parent.work.add(block_work(h.bits));
+        let mut hist = BranchHistory::new(self, h.prev_block);
+        check_header_contextual(&h, height, &mut hist, now).map_err(|e| match e {
+            "time-too-new" => HeaderReject::TimeTooNew,
+            e => HeaderReject::Invalid(e),
+        })?;
+        if h.prev_block != self.best
+            && self.side_count() >= self.max_side
+            && !self.evict_weakest_leaf(work, &h.prev_block)
+        {
             return Err(HeaderReject::TooManySideHeaders);
         }
-        let mut hist = BranchHistory::new(self, h.prev_block);
-        check_header_contextual(&h, height, &mut hist, now).map_err(HeaderReject::Invalid)?;
         self.insert(h, block_work(h.bits));
         Ok(Accepted::New)
     }
@@ -244,7 +286,10 @@ impl HeaderTree {
         let mut stack = vec![*hash];
         while let Some(cur) = stack.pop() {
             if let Some(e) = self.entries.get_mut(&cur) {
-                e.invalid = true;
+                if !e.invalid {
+                    e.invalid = true;
+                    self.invalid_count += 1;
+                }
             }
             if let Some(kids) = self.children.get(&cur) {
                 stack.extend(kids.iter().copied());
@@ -589,16 +634,37 @@ mod tests {
     }
 
     #[test]
+    fn header_from_the_future_is_not_bannable() {
+        let mut tree = HeaderTree::new_genesis();
+        let mut h = child(&tree, &g(), 60, 1);
+        h.time = NOW + 3 * 3600;
+        while !h.check_pow() {
+            h.nonce += 1;
+        }
+        assert_eq!(tree.accept_header(h, NOW), Err(HeaderReject::TimeTooNew));
+        assert_eq!(tree.accept_header(h, NOW + 3 * 3600), Ok(Accepted::New));
+    }
+
+    #[test]
     fn side_headers_bounded() {
         let mut tree = HeaderTree::new_genesis();
         tree.set_max_side(3);
-        extend(&mut tree, g(), 4, 1);
-        extend(&mut tree, g(), 3, 2);
+        let a = extend(&mut tree, g(), 4, 1);
+        let b = extend(&mut tree, g(), 3, 2);
         let h = child(&tree, &g(), 60, 3);
         assert_eq!(
             tree.accept_header(h, NOW),
             Err(HeaderReject::TooManySideHeaders)
         );
+        // Une branche de plus de travail que la feuille la plus faible la remplace.
+        let h = child(&tree, &a[2], 60, 4);
+        assert_eq!(tree.accept_header(h, NOW), Ok(Accepted::New));
+        assert!(tree.get(&b[2]).is_none());
+        assert!(tree.get(&b[1]).is_some());
+        // Les en-têtes invalides ne comptent pas dans la limite.
+        tree.mark_invalid(&b[0]);
+        let h = child(&tree, &g(), 60, 5);
+        assert_eq!(tree.accept_header(h, NOW), Ok(Accepted::New));
         // Prolonger la meilleure chaîne reste toujours possible.
         let best = tree.best_tip();
         let h = child(&tree, &best, 60, 1);
