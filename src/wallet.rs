@@ -134,7 +134,13 @@ fn write_private(path: &Path, content: &[u8], create_new: bool) -> Result<(), St
         return Ok(());
     }
     let tmp = path.with_extension("json.tmp");
-    let mut f = open(&tmp, false).map_err(|e| format!("{} : {e}", tmp.display()))?;
+    // Un reste d'enregistrement interrompu garderait ses permissions : toujours repartir à neuf.
+    match std::fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{} : {e}", tmp.display())),
+    }
+    let mut f = open(&tmp, true).map_err(|e| format!("{} : {e}", tmp.display()))?;
     f.write_all(content)
         .and_then(|_| f.sync_all())
         .map_err(|e| format!("{} : {e}", tmp.display()))?;
@@ -713,6 +719,25 @@ mod tests {
         let next = again.new_address(&path).unwrap();
         assert_ne!(next, a0);
         assert_ne!(next, _a1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn leftover_tmp_file_cannot_widen_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("tmpperm");
+        let path = dir.join("wallet.json");
+        create_wallet(&path, "regtest").unwrap();
+        // Reste d'un ancien enregistrement interrompu, lisible par tous.
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, b"x").unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+        Wallet::load(&path, "regtest")
+            .unwrap()
+            .new_address(&path)
+            .unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
