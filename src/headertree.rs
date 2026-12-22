@@ -1,6 +1,7 @@
 //! Arbre des en-têtes connus (toutes branches) et choix de la meilleure chaîne par travail cumulé.
 
-use std::collections::{HashMap, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::io;
 
 use crate::consensus::check_header_contextual;
@@ -270,6 +271,40 @@ impl HeaderTree {
         }
     }
 
+    /// Ramène les en-têtes latéraux à `max_side`, les branches de plus faible travail d'abord,
+    /// sans toucher à la chaîne active ni à `keep` et ses ancêtres. Un seul parcours de l'arbre.
+    fn evict_side(&mut self, keep: &Hash256) {
+        if self.side_count() <= self.max_side {
+            return;
+        }
+        let is_leaf =
+            |t: &Self, hash: &Hash256| t.children.get(hash).is_none_or(|kids| kids.is_empty());
+        let evictable = |t: &Self, hash: &Hash256, e: &Entry| {
+            !e.invalid
+                && *hash != t.best
+                && hash != keep
+                && t.active.get(e.height as usize) != Some(hash)
+        };
+        let mut leaves: BinaryHeap<Reverse<(U256, Hash256)>> = self
+            .entries
+            .iter()
+            .filter(|(hash, e)| is_leaf(self, hash) && evictable(self, hash, e))
+            .map(|(hash, e)| Reverse((e.work, *hash)))
+            .collect();
+        while self.side_count() > self.max_side {
+            let Some(Reverse((_, hash))) = leaves.pop() else {
+                break;
+            };
+            let parent = self.entries[&hash].header.prev_block;
+            self.remove_entry(&hash);
+            if let Some(e) = self.entries.get(&parent) {
+                if is_leaf(self, &parent) && evictable(self, &parent, e) {
+                    leaves.push(Reverse((e.work, parent)));
+                }
+            }
+        }
+    }
+
     /// Vérifie l'en-tête dans le contexte de sa propre branche puis l'ajoute.
     pub fn accept_header(&mut self, h: BlockHeader, now: u32) -> Result<Accepted, HeaderReject> {
         let hash = h.hash();
@@ -323,9 +358,12 @@ impl HeaderTree {
     pub fn allow_probed(&mut self, probe: &HeaderProbe) -> bool {
         let better = probe.work > self.entries[&self.best].work;
         if better {
-            // En plus de ce qui est déjà pris, qui peut dépasser la limite.
+            // La place accordée avant est d'abord reprise : montrer sans cesse la même branche
+            // ne fait pas grossir l'arbre. Peut rester au-dessus de la limite ce qui ne se retire
+            // pas : la chaîne active et la branche que celle-ci prolonge.
+            self.evict_side(&probe.start);
             let need = self.side_count() + probe.count;
-            self.extra_side = self.extra_side.max(need.saturating_sub(self.max_side));
+            self.extra_side = need.saturating_sub(self.max_side);
         }
         better
     }
@@ -1074,5 +1112,44 @@ mod tests {
             assert_eq!(tree.accept_header(header, NOW), Ok(Accepted::New));
         }
         assert_eq!(tree.best_tip(), more[1]);
+    }
+
+    #[test]
+    fn same_probe_shown_again_does_not_grow_the_tree() {
+        // Une branche plus longue, calculée une fois mais jamais livrée ; à la place, le pair
+        // remplit l'espace accordé d'en-têtes sans valeur, puis montre à nouveau la branche.
+        let mut tree = HeaderTree::new_genesis();
+        tree.set_max_side(3);
+        let a = extend(&mut tree, g(), 6, 1);
+        let mut other = HeaderTree::new_genesis();
+        let b = extend(&mut other, g(), 7, 2);
+        let mut tag = 10;
+        for _ in 0..8 {
+            let mut probe = tree.probe(&g()).unwrap();
+            for h in &b {
+                probe.push(other.get(h).unwrap(), NOW).unwrap();
+            }
+            assert!(tree.allow_probed(&probe));
+            loop {
+                let h = child(&tree, &g(), 60, tag);
+                tag += 1;
+                if tree.accept_header(h, NOW).is_err() {
+                    break;
+                }
+            }
+            assert!(tree.side_count() <= 3 + 7, "{}", tree.side_count());
+        }
+        assert_eq!(tree.best_tip(), a[5]);
+        // Livrée après une nouvelle vérification (un en-tête refusé la déclenche), la branche
+        // trouve sa place.
+        let mut probe = tree.probe(&g()).unwrap();
+        for h in &b {
+            probe.push(other.get(h).unwrap(), NOW).unwrap();
+        }
+        assert!(tree.allow_probed(&probe));
+        for h in &b {
+            tree.accept_header(*other.get(h).unwrap(), NOW).unwrap();
+        }
+        assert_eq!(tree.best_tip(), b[6]);
     }
 }
