@@ -1,5 +1,5 @@
 //! Transactions : parsing et sérialisation (avec ou sans témoin segwit), txid / wtxid.
-//! Suit `CTransaction` de Bitcoin Core 0.16 (sur laquelle LCC est basé).
+//! Suit `CTransaction` de Bitcoin Core 0.16.
 
 use crate::header::{sha256d, Hash256};
 use crate::message::{put_varint, Reader};
@@ -238,7 +238,7 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// Coinbase du bloc genesis (199 octets), reconstruite depuis chainparams.cpp.
+    /// Coinbase du genesis Litecoin (199 octets) : vecteur de sérialisation.
     pub const GENESIS_TX_HEX: &str = "01000000010000000000000000000000000000000000000000000000000000000000000000ffffffff4804ffff001d0104404e592054696d65732030352f4f63742f32303131205374657665204a6f62732c204170706c65e280997320566973696f6e6172792c2044696573206174203536ffffffff0100f2052a010000004341040184710fa689ad5023690c80f3a49c8f13f8d45b8c857fbcbc8bc4a8e4d3eb4b10f4d4604fa08dce601aaf0f470216fe1b51850b4acf21b179c45070ac7b03a9ac00000000";
 
     #[test]
@@ -247,10 +247,11 @@ pub(crate) mod tests {
         let tx = Transaction::from_bytes(&raw).unwrap();
         assert!(tx.is_coinbase());
         assert_eq!(tx.outputs.len(), 1);
-        assert_eq!(tx.outputs[0].value, 50 * params::COIN * params::COIN_SCALE);
+        assert_eq!(tx.outputs[0].value, 50 * params::COIN);
         assert_eq!(tx.serialize(true), raw);
-        assert_eq!(tx.txid(), hex_to_internal(params::GENESIS_MERKLE_ROOT));
-        assert_eq!(internal_to_hex(&tx.wtxid()), params::GENESIS_MERKLE_ROOT);
+        const ROOT: &str = "97ddfbbae6be97fd6cdf3e7ca13232a3afff2353e29badfab7f73011edd4ced9";
+        assert_eq!(tx.txid(), hex_to_internal(ROOT));
+        assert_eq!(internal_to_hex(&tx.wtxid()), ROOT);
     }
 
     #[test]

@@ -6,7 +6,6 @@ pub mod block;
 pub mod chain;
 pub mod fetch;
 pub mod header;
-pub mod hive;
 pub mod ibd;
 pub mod mempool;
 pub mod message;

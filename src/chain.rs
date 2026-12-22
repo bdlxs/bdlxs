@@ -2,8 +2,7 @@
 //! des derniers en-têtes. Sauvegardé dans un petit fichier (~330 Ko) et rechargé au
 //! démarrage, ce qui permet de reprendre la synchro sans tout retélécharger.
 
-use crate::header::{hex_to_internal, BlockHeader, Hash256};
-use crate::params;
+use crate::header::{BlockHeader, Hash256};
 use std::collections::VecDeque;
 use std::fs;
 use std::io;
@@ -11,7 +10,7 @@ use std::path::Path;
 
 /// Nombre d'en-têtes récents conservés (profondeur de réorg gérée).
 pub const WINDOW: usize = 4096;
-const MAGIC: &[u8; 8] = b"LCCLITE1";
+const MAGIC: &[u8; 8] = b"MNACHN01";
 
 fn bad(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg.to_string())
@@ -34,12 +33,6 @@ impl Chain {
             headers: VecDeque::new(),
             hashes: VecDeque::new(),
         }
-    }
-
-    /// Départ depuis le dernier checkpoint codé en dur (synchro rapide).
-    pub fn from_checkpoint() -> Self {
-        let (h, hex) = params::CHECKPOINTS.last().expect("aucun checkpoint");
-        Chain::new(*h, hex_to_internal(hex))
     }
 
     /// Départ depuis le genesis (synchro complète).
@@ -217,11 +210,5 @@ mod tests {
         assert_eq!(d.height(), 100);
         assert_eq!(d.tip_hash(), c.tip_hash());
         let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn checkpoint_start_height() {
-        let c = Chain::from_checkpoint();
-        assert_eq!(c.height(), 2_500_000);
     }
 }

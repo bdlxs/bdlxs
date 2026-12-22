@@ -432,7 +432,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let t = std::thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
-            let (cmd, _) = read_message(&mut s, params::MAGIC).unwrap();
+            let (cmd, _) = read_message(&mut s, params::chain().magic).unwrap();
             assert_eq!(cmd, "version");
             // version minimale : 4+8+8+26+26+8 + var_str vide + height + relay
             let mut v = Vec::new();
@@ -444,17 +444,17 @@ mod tests {
             v.push(0);
             v.extend_from_slice(&0i32.to_le_bytes());
             v.push(0);
-            write_message(&mut s, params::MAGIC, "version", &v).unwrap();
-            write_message(&mut s, params::MAGIC, "verack", &[]).unwrap();
+            write_message(&mut s, params::chain().magic, "version", &v).unwrap();
+            write_message(&mut s, params::chain().magic, "verack", &[]).unwrap();
             loop {
-                let (cmd, payload) = read_message(&mut s, params::MAGIC).unwrap();
+                let (cmd, payload) = read_message(&mut s, params::chain().magic).unwrap();
                 if cmd == "inv" {
                     assert_eq!(&payload[5..37], &hash[..]);
                     let mut gd = Vec::new();
                     put_varint(&mut gd, 1);
                     gd.extend_from_slice(&0x4000_0002u32.to_le_bytes()); // MSG_WITNESS_BLOCK
                     gd.extend_from_slice(&hash);
-                    write_message(&mut s, params::MAGIC, "getdata", &gd).unwrap();
+                    write_message(&mut s, params::chain().magic, "getdata", &gd).unwrap();
                 } else if cmd == "block" {
                     return payload;
                 }

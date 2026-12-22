@@ -160,12 +160,11 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::params::MAGIC;
 
     #[test]
     fn verack_checksum_is_the_well_known_one() {
         let mut out = Vec::new();
-        write_message(&mut out, MAGIC, "verack", &[]).unwrap();
+        write_message(&mut out, crate::params::chain().magic, "verack", &[]).unwrap();
         assert_eq!(out.len(), 24);
         assert_eq!(&out[20..24], &[0x5d, 0xf6, 0xe0, 0xe2]);
     }
@@ -173,8 +172,8 @@ mod tests {
     #[test]
     fn message_roundtrip() {
         let mut out = Vec::new();
-        write_message(&mut out, MAGIC, "ping", &[1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
-        let (cmd, payload) = read_message(&mut &out[..], MAGIC).unwrap();
+        write_message(&mut out, crate::params::chain().magic, "ping", &[1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+        let (cmd, payload) = read_message(&mut &out[..], crate::params::chain().magic).unwrap();
         assert_eq!(cmd, "ping");
         assert_eq!(payload, vec![1, 2, 3, 4, 5, 6, 7, 8]);
     }

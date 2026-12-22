@@ -87,10 +87,10 @@ impl Block {
             + self.serialize(true).len()
     }
 
-    /// Vérifie BIP34 : à partir de `BIP34_HEIGHT`, la coinbase doit commencer par
-    /// l'empilement minimal de la hauteur.
+    /// Vérifie BIP34 (actif dès le bloc 1) : la coinbase commence par l'empilement minimal
+    /// de la hauteur. Le genesis (hauteur 0) n'est jamais connecté et en est exempt.
     pub fn check_bip34(&self, height: u32) -> Result<(), &'static str> {
-        if height < crate::params::BIP34_HEIGHT {
+        if height == 0 {
             return Ok(());
         }
         let expected = encode_bip34_height(height);
@@ -155,18 +155,32 @@ mod tests {
     use super::*;
     use crate::tx::tests::{unhex, GENESIS_TX_HEX};
 
+    /// Bloc genesis Litecoin (en-tête et coinbase) : vecteur de sérialisation.
     fn genesis_block_bytes() -> Vec<u8> {
-        let mut b = BlockHeader::genesis().serialize().to_vec();
+        let mut b = ltc_genesis_header().serialize().to_vec();
         b.push(1);
         b.extend_from_slice(&unhex(GENESIS_TX_HEX));
         b
+    }
+
+    fn ltc_genesis_header() -> BlockHeader {
+        BlockHeader {
+            version: 1,
+            prev_block: [0u8; 32],
+            merkle_root: crate::header::hex_to_internal(
+                "97ddfbbae6be97fd6cdf3e7ca13232a3afff2353e29badfab7f73011edd4ced9",
+            ),
+            time: 1_317_972_665,
+            bits: 0x1e0f_fff0,
+            nonce: 2_084_524_493,
+        }
     }
 
     #[test]
     fn genesis_block_parses_and_checks() {
         let raw = genesis_block_bytes();
         let block = Block::parse(&raw).unwrap();
-        assert_eq!(block.header, BlockHeader::genesis());
+        assert_eq!(block.header, ltc_genesis_header());
         assert_eq!(block.txs.len(), 1);
         assert_eq!(block.check_basic(), Ok(()));
         assert_eq!(block.serialize(true), raw);

@@ -1,9 +1,8 @@
-//! Serveur Stratum v1 et comptabilité du pool (PPLNS, soldes, paiements).
-//! Fonctionne derrière l'interface `TemplateSource` (d'abord `DaemonTemplateSource`
-//! sur `litecoincashd`, puis `LocalTemplateSource` sur le nœud Rust).
+//! Serveur Stratum v1 solo, derrière l'interface `TemplateSource` (`LocalTemplateSource`
+//! sur le nœud).
 
 use crate::block::{encode_bip34_height, merkle_root, Block};
-use crate::header::{sha256d, BlockHeader, Hash256, PowKind};
+use crate::header::{sha256d, BlockHeader, Hash256};
 use crate::mining::{from_hex, to_hex, BlockTemplate, TemplateSource};
 use crate::params;
 use crate::pow::{pow_hash, U256};
@@ -19,7 +18,6 @@ use std::time::{Duration, Instant};
 pub struct PoolConfig {
     pub listen_addr: String,
     pub payout_script: Vec<u8>,
-    pub algo: PowKind,
     pub share_difficulty: f64,
     /// Frais du pool en points de base (ex: 100 = 1.00 %).
     pub pool_fee_bps: u16,
@@ -429,7 +427,7 @@ impl PoolState {
     }
 
     pub fn refresh_job(&mut self) -> Result<StratumJob, String> {
-        let tpl = self.source.get_block_template(self.cfg.algo)?;
+        let tpl = self.source.get_block_template()?;
         self.current_template = Some(tpl.clone());
         self.last_job_at = Instant::now();
         let compatibility_job = StratumJob::from_template_for_miner(
@@ -460,7 +458,7 @@ impl PoolState {
         &mut self,
         refresh_every: Duration,
     ) -> Result<Option<(StratumJob, bool)>, String> {
-        let tpl = self.source.get_block_template(self.cfg.algo)?;
+        let tpl = self.source.get_block_template()?;
         let new_tip = self
             .current_template
             .as_ref()
@@ -753,7 +751,7 @@ fn handle_stratum_client(stream: TcpStream, state: Arc<Mutex<PoolState>>) -> std
                 } else {
                     username
                         .rsplit_once('.')
-                        .ok_or_else(|| "format attendu ADRESSE_LCC.worker".to_string())
+                        .ok_or_else(|| "format attendu ADRESSE.worker".to_string())
                         .and_then(|(address, worker)| {
                             if address.is_empty() || worker.is_empty() {
                                 Err("worker vide ou adresse absente".to_string())
@@ -869,7 +867,7 @@ mod tests {
     }
 
     impl TemplateSource for MockSource {
-        fn get_block_template(&mut self, _pow_kind: PowKind) -> Result<BlockTemplate, String> {
+        fn get_block_template(&mut self) -> Result<BlockTemplate, String> {
             Ok(self.tpl.clone())
         }
 
@@ -922,13 +920,11 @@ mod tests {
             coinbasevalue: 625_000_000,
             default_witness_commitment: None,
             transactions: vec![],
-            pow_kind: PowKind::Sha256d,
         };
 
         let cfg = PoolConfig {
             listen_addr: "127.0.0.1:0".into(),
             payout_script: vec![],
-            algo: PowKind::Sha256d,
             share_difficulty: 1.0,
             pool_fee_bps: 0,
             pplns_window: 100,
@@ -1000,20 +996,19 @@ mod tests {
     }
 
     #[test]
-    fn version_rolling_mask_is_limited_to_free_bits() {
+    fn bitaxe_mask_is_fully_granted() {
         let ask = |m: &str| negotiate_version_mask(&json!({ "version-rolling.mask": m }));
-        assert_eq!(ask("1fffe000"), 0x0000_e000); // ESP-Miner, la plupart des mineurs
-        assert_eq!(ask("ffffffff"), 0x0000_e000);
+        assert_eq!(ask("1fffe000"), 0x1fff_e000); // ESP-Miner / Bitaxe
+        assert_eq!(ask("ffffffff"), 0x1fff_e000);
+        assert_eq!(ask("00000000"), 0);
         assert_eq!(ask("0000c000"), 0x0000_c000);
-        assert_eq!(ask("1fff0000"), 0); // rien de libre : rolling refusé
-        assert_eq!(ask("zz"), 0x0000_e000);
-        assert_eq!(negotiate_version_mask(&json!({})), 0x0000_e000);
+        assert_eq!(negotiate_version_mask(&json!({})), 0x1fff_e000);
     }
 
     #[test]
     fn rolled_version_shares_follow_bip310() {
         let tpl = BlockTemplate {
-            version: 0x0000_0000,
+            version: 0x2000_0000,
             previousblockhash: [0x22; 32],
             height: 4_600_000,
             curtime: 1_700_000_000,
@@ -1023,12 +1018,10 @@ mod tests {
             coinbasevalue: 625_000_000,
             default_witness_commitment: None,
             transactions: vec![],
-            pow_kind: PowKind::Sha256d,
         };
         let cfg = PoolConfig {
             listen_addr: "127.0.0.1:0".into(),
             payout_script: vec![],
-            algo: PowKind::Sha256d,
             share_difficulty: 0.0,
             pool_fee_bps: 0,
             pplns_window: 100,
@@ -1044,7 +1037,7 @@ mod tests {
         let sj = pool.sessions[&sid].jobs.values().next().unwrap().clone();
         let job = sj.job;
 
-        // Trouve une part pour la version roulée 0x0000a000, comme le ferait l'ASIC.
+        // Trouve une part pour la version roulée 0x2001a000 (bits 13 et 16), comme le ferait l'ASIC.
         let en2 = [0u8, 0, 0, 7];
         let mut cb = job.coinb1.clone();
         cb.extend_from_slice(&en1);
@@ -1055,7 +1048,7 @@ mod tests {
         let nonce = (0u32..)
             .find(|&nonce| {
                 let header = BlockHeader {
-                    version: 0x0000_a000,
+                    version: 0x2001_a000,
                     prev_block: job.template.previousblockhash,
                     merkle_root: merkle,
                     time: job.template.curtime,
@@ -1073,13 +1066,12 @@ mod tests {
         };
 
         // Sans mining.configure, aucun bit ne peut être roulé.
-        assert_eq!(submit(&mut pool, Some("0000a000")), Err("bad-version-bits".into()));
+        assert_eq!(submit(&mut pool, Some("0001a000")), Err("bad-version-bits".into()));
         pool.set_version_mask(sid, negotiate_version_mask(&json!({ "version-rolling.mask": "1fffe000" })));
-        // Bit 16 (type de bloc) ou 28 (octet de poids fort) : bloc invalide, part refusée.
-        assert_eq!(submit(&mut pool, Some("00010000")), Err("bad-version-bits".into()));
-        assert_eq!(submit(&mut pool, Some("1000a000")), Err("bad-version-bits".into()));
-        // La version reconstruite (0 | 0xa000) donne le hash trouvé : part acceptée.
-        assert!(submit(&mut pool, Some("0000a000")).is_ok());
+        // Bit 29 (fait partie des 3 bits de tête « 001 ») : hors masque, part refusée.
+        assert_eq!(submit(&mut pool, Some("2001a000")), Err("bad-version-bits".into()));
+        // La version reconstruite (0x20000000 | 0x0001a000) donne le hash trouvé : part acceptée.
+        assert!(submit(&mut pool, Some("0001a000")).is_ok());
     }
 
     #[test]
@@ -1095,7 +1087,6 @@ mod tests {
             coinbasevalue: 625_000_000,
             default_witness_commitment: None,
             transactions: vec![],
-            pow_kind: PowKind::Sha256d,
         };
         let payout = vec![0x51];
         let job = StratumJob::from_template_for_miner(

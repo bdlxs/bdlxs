@@ -21,7 +21,7 @@ fn bad(msg: &str) -> io::Error {
 // En-têtes
 // ---------------------------------------------------------------------------------------------
 
-const HDR_MAGIC: &[u8; 8] = b"LCCHDR01";
+const HDR_MAGIC: &[u8; 8] = b"MNAHDR01";
 
 pub struct HeaderStore {
     file: File,
@@ -235,7 +235,7 @@ impl ChunkedStore {
         }
         let offset = self.cur_len;
         let mut buf = Vec::with_capacity(record as usize);
-        buf.extend_from_slice(&params::MAGIC);
+        buf.extend_from_slice(&params::chain().magic);
         buf.extend_from_slice(&(raw.len() as u32).to_le_bytes());
         buf.extend_from_slice(raw);
         self.cur.write_all(&buf)?;
@@ -280,7 +280,7 @@ impl ChunkedStore {
         f.seek(SeekFrom::Start(offset))?;
         let mut head = [0u8; RECORD_HEADER as usize];
         f.read_exact(&mut head)?;
-        if head[0..4] != params::MAGIC || u32::from_le_bytes(head[4..8].try_into().unwrap()) != len
+        if head[0..4] != params::chain().magic || u32::from_le_bytes(head[4..8].try_into().unwrap()) != len
         {
             return Err(bad("enregistrement de bloc corrompu"));
         }

@@ -18,7 +18,7 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
-const MAGIC: &[u8; 8] = b"LCCUTXO1";
+const MAGIC: &[u8; 8] = b"MNAUTX01";
 const OP_RETURN: u8 = 0x6a;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -248,7 +248,7 @@ impl UtxoSet {
             map: HashMap::new(),
             height: 0,
             tip: BlockHeader::genesis().hash(),
-            verify_from: params::ASSUME_VALID_HEIGHT,
+            verify_from: 0,
         }
     }
 
@@ -382,7 +382,7 @@ impl UtxoSet {
             map,
             height,
             tip,
-            verify_from: params::ASSUME_VALID_HEIGHT,
+            verify_from: 0,
         })
     }
 }
@@ -655,7 +655,7 @@ mod tests {
                     txid: NULL,
                     vout: 0xffff_ffff,
                 },
-                script_sig: height.to_le_bytes().to_vec(), // rend chaque coinbase unique
+                script_sig: [crate::block::encode_bip34_height(height), vec![0x00]].concat(), // BIP34 + bourrage (>= 2 octets)
                 sequence: 0xffff_ffff,
             }],
             outputs: vec![TxOut {
@@ -846,13 +846,14 @@ mod tests {
             "bad-cb-amount"
         );
 
-        // BIP30 : rejouer exactement la même coinbase à la hauteur suivante est refusé.
+        // Rejouer exactement la même coinbase à la hauteur suivante est refusé : BIP34 (actif
+        // dès le bloc 1) l'arrête avant même BIP30.
         mine_empty(&mut set, 1);
         let again = coinbase(1, params::block_subsidy(1));
         let b = block_on(&set, vec![again]);
         assert_eq!(
             set.connect_block(&b, 2).unwrap_err().reason,
-            "bad-txns-BIP30"
+            "bad-cb-height"
         );
     }
 
@@ -935,13 +936,13 @@ mod tests {
         // BIP34 : hauteur encodée en tête de coinbase
         let b_bad = block_on(&UtxoSet::new(), vec![coinbase(1, 0)]);
         assert_eq!(
-            b_bad.check_bip34(params::BIP34_HEIGHT),
+            b_bad.check_bip34(1000),
             Err("bad-cb-height")
         );
-        let mut cb_ok = coinbase(params::BIP34_HEIGHT, 0);
-        cb_ok.inputs[0].script_sig = crate::block::encode_bip34_height(params::BIP34_HEIGHT);
+        let mut cb_ok = coinbase(1000, 0);
+        cb_ok.inputs[0].script_sig = crate::block::encode_bip34_height(1000);
         let b_ok = block_on(&UtxoSet::new(), vec![cb_ok]);
-        assert_eq!(b_ok.check_bip34(params::BIP34_HEIGHT), Ok(()));
+        assert_eq!(b_ok.check_bip34(1000), Ok(()));
 
         // Transaction non finale (lock_time >= hauteur, sequence < MAX)
         let mut set = UtxoSet::new();

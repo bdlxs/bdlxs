@@ -26,7 +26,7 @@ pub const MINIMALIF: u32 = 1 << 13;
 pub const NULLFAIL: u32 = 1 << 14;
 pub const WITNESS_PUBKEYTYPE: u32 = 1 << 15;
 pub const ALL_FLAGS: u32 = (1 << 16) - 1;
-/// Règles de consensus actives sur LCC après le checkpoint (BIP16, 66, 65, 112, segwit, NULLDUMMY).
+/// Règles de consensus actives dès le genesis (BIP16, 66, 65, 112, segwit, NULLDUMMY).
 pub const CONSENSUS_FLAGS: u32 = P2SH | DERSIG | CLTV | CSV | WITNESS | NULLDUMMY;
 
 pub type ScriptResult<T> = Result<T, &'static str>;

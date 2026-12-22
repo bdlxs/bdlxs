@@ -1,15 +1,13 @@
-//! Interface `TemplateSource`, serveur RPC (`getblocktemplate` / `submitblock`),
-//! et source locale branchée sur le nœud Rust ou distante sur `litecoincashd`.
+//! Interface `TemplateSource`, serveur RPC (`getblocktemplate` / `submitblock`)
+//! et source locale branchée sur le nœud.
 
 use crate::block::{merkle_root, Block};
 use crate::header::{
-    compact_to_target, hex_to_internal, internal_to_hex, sha256d, BlockHeader, Hash256, PowKind,
+    compact_to_target, internal_to_hex, sha256d, BlockHeader, Hash256,
 };
-use crate::hive::{check_block_consensus, exact_block_reward};
 use crate::mempool::Mempool;
 use crate::params;
-use crate::pow::{bip9_active, expected_bits, HeaderHistory};
-use crate::rpc_client::RpcClient;
+use crate::pow::{check_pow, expected_bits, HeaderHistory};
 use crate::store::{BlockStore, HeaderStore, UndoStore};
 use crate::sync::HeaderSink;
 use crate::tx::Transaction;
@@ -43,109 +41,12 @@ pub struct BlockTemplate {
     pub coinbasevalue: i64,
     pub default_witness_commitment: Option<Vec<u8>>,
     pub transactions: Vec<TemplateTx>,
-    pub pow_kind: PowKind,
 }
 
-/// Source abstraite de templates de bloc et de soumission :
-/// permet de brancher le pool sur `litecoincashd` d'abord, puis sur le nœud Rust.
+/// Source abstraite de templates de bloc et de soumission (le nœud, ou un faux en test).
 pub trait TemplateSource: Send {
-    fn get_block_template(&mut self, pow_kind: PowKind) -> Result<BlockTemplate, String>;
+    fn get_block_template(&mut self) -> Result<BlockTemplate, String>;
     fn submit_block(&mut self, block: &Block) -> Result<(), String>;
-}
-
-// ---------------------------------------------------------------------------------------------
-// Source distante : RPC `litecoincashd`
-// ---------------------------------------------------------------------------------------------
-
-pub struct DaemonTemplateSource {
-    rpc: RpcClient,
-}
-
-impl DaemonTemplateSource {
-    pub fn new(rpc: RpcClient) -> Self {
-        DaemonTemplateSource { rpc }
-    }
-}
-
-impl TemplateSource for DaemonTemplateSource {
-    fn get_block_template(&mut self, pow_kind: PowKind) -> Result<BlockTemplate, String> {
-        let mut req = json!({"rules": ["segwit"]});
-        if pow_kind == PowKind::MinotaurX {
-            req["powtype"] = json!("minotaurx");
-        }
-        let v = self.rpc.call("getblocktemplate", json!([req]))?;
-        parse_gbt_json(&v, pow_kind)
-    }
-
-    fn submit_block(&mut self, block: &Block) -> Result<(), String> {
-        let hex_blk = to_hex(&block.serialize(true));
-        let res = self.rpc.submit_block(&hex_blk)?;
-        if res.is_null() {
-            Ok(())
-        } else {
-            Err(format!("submitblock rejeté : {res}"))
-        }
-    }
-}
-
-pub fn parse_gbt_json(v: &Value, pow_kind: PowKind) -> Result<BlockTemplate, String> {
-    let version = v["version"].as_i64().ok_or("gbt: version")? as i32;
-    let prev_hex = v["previousblockhash"]
-        .as_str()
-        .ok_or("gbt: previousblockhash")?;
-    let previousblockhash = hex_to_internal(prev_hex);
-    let height = v["height"].as_u64().ok_or("gbt: height")? as u32;
-    let curtime = v["curtime"].as_u64().ok_or("gbt: curtime")? as u32;
-    let mintime = v["mintime"].as_u64().unwrap_or(curtime as u64) as u32;
-    let bits_hex = v["bits"].as_str().ok_or("gbt: bits")?;
-    let bits = u32::from_str_radix(bits_hex, 16).map_err(|e| format!("gbt bits: {e}"))?;
-    let target = compact_to_target(bits).ok_or("gbt: compact target invalide")?;
-    let coinbasevalue = v["coinbasevalue"].as_i64().ok_or("gbt: coinbasevalue")?;
-    let default_witness_commitment = v["default_witness_commitment"].as_str().and_then(from_hex);
-
-    let mut transactions = Vec::new();
-    if let Some(arr) = v["transactions"].as_array() {
-        for item in arr {
-            let data_hex = item["data"].as_str().ok_or("gbt tx: data")?;
-            let data = from_hex(data_hex).ok_or("gbt tx: hex invalide")?;
-            let tx = Transaction::from_bytes(&data).map_err(|e| format!("gbt tx parse: {e}"))?;
-            let txid = tx.txid();
-            let wtxid = tx.wtxid();
-            let fee = item["fee"].as_i64().unwrap_or(0);
-            let sigops = item["sigops"].as_i64().unwrap_or(0);
-            let depends = item["depends"]
-                .as_array()
-                .map(|d| {
-                    d.iter()
-                        .filter_map(|x| x.as_u64().map(|u| u as usize))
-                        .collect()
-                })
-                .unwrap_or_default();
-            transactions.push(TemplateTx {
-                tx,
-                txid,
-                wtxid,
-                data,
-                fee,
-                sigops,
-                depends,
-            });
-        }
-    }
-
-    Ok(BlockTemplate {
-        version,
-        previousblockhash,
-        height,
-        curtime,
-        mintime,
-        bits,
-        target,
-        coinbasevalue,
-        default_witness_commitment,
-        transactions,
-        pow_kind,
-    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -199,7 +100,7 @@ pub fn witness_commitment_script(txs: &[Transaction]) -> Vec<u8> {
 }
 
 impl TemplateSource for LocalTemplateSource {
-    fn get_block_template(&mut self, pow_kind: PowKind) -> Result<BlockTemplate, String> {
+    fn get_block_template(&mut self) -> Result<BlockTemplate, String> {
         let mut n = self.node.lock().unwrap();
         let prev_h = HeaderSink::height(&n.headers);
         let prev_hash = n.headers.tip_hash();
@@ -225,18 +126,7 @@ impl TemplateSource for LocalTemplateSource {
             .unwrap_or(mtp + 1);
         let curtime = now.max(mtp + 1);
 
-        let minotaurx = bip9_active(&mut n.headers, prev_h, params::DEPLOYMENT_MINOTAURX);
-        let mut version: i32 = 0x2000_0000;
-        if minotaurx {
-            // ComputeBlockVersion met nVersion à 0 après MinotaurX, puis le type de bloc
-            // en bits 16-23. Un octet de poids fort non nul serait rejeté
-            // ("old-versionbits") : 0x10000000 rendait chaque bloc trouvé invalide.
-            version = match pow_kind {
-                PowKind::MinotaurX => 0x0001_0000,
-                PowKind::Sha256d => 0x0000_0000,
-                _ => return Err("pow_kind non minable".into()),
-            };
-        }
+        let version = params::VERSION_TOP_BITS as i32;
         let dummy = BlockHeader {
             version,
             prev_block: prev_hash,
@@ -272,7 +162,7 @@ impl TemplateSource for LocalTemplateSource {
 
         let has_witness = txs_only.iter().any(|t| !t.witnesses.is_empty());
         let default_witness_commitment = has_witness.then(|| witness_commitment_script(&txs_only));
-        let coinbasevalue = exact_block_reward(height, false, minotaurx, total_fees);
+        let coinbasevalue = params::block_subsidy(height) + total_fees;
 
         Ok(BlockTemplate {
             version,
@@ -285,7 +175,6 @@ impl TemplateSource for LocalTemplateSource {
             coinbasevalue,
             default_witness_commitment,
             transactions: template_txs,
-            pow_kind,
         })
     }
 
@@ -306,16 +195,13 @@ impl TemplateSource for LocalTemplateSource {
             mempool,
             ..
         } = &mut *n;
-        // Vérifie PoW/bits/Hive si au-dessus du checkpoint.
-        let mut dummy_map = std::collections::HashMap::new();
-        check_block_consensus(
-            block,
-            height,
-            params::ASSUME_VALID_HEIGHT,
-            headers,
-            &mut dummy_map,
-        )
-        .map_err(|e| format!("consensus: {e}"))?;
+        // Contrôle provisoire (remplacé par consensus::check_block_consensus).
+        if block.header.bits != expected_bits(headers, height - 1, &block.header) {
+            return Err("consensus: bad-diffbits".into());
+        }
+        if !check_pow(&block.header) {
+            return Err("consensus: high-hash".into());
+        }
         let undo = utxo
             .connect_block_with_mtp(block, height, &mut |h| {
                 HeaderHistory::median_time_past(headers, h)
@@ -471,13 +357,8 @@ fn dispatch_rpc(
             Ok(json!({ "loaded": true, "size": n.mempool.len() }))
         }
         "getblocktemplate" => {
-            let pow_kind = if params_val[0]["powtype"].as_str() == Some("minotaurx") {
-                PowKind::MinotaurX
-            } else {
-                PowKind::Sha256d
-            };
             let mut src = LocalTemplateSource::new(Arc::clone(node));
-            let tpl = src.get_block_template(pow_kind)?;
+            let tpl = src.get_block_template()?;
             Ok(template_to_json(&tpl))
         }
         "submitblock" => {
@@ -503,33 +384,4 @@ pub fn from_hex(s: &str) -> Option<Vec<u8>> {
     (0..s.len() / 2)
         .map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok())
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn gbt_json_roundtrip_parses_correctly() {
-        let tpl = BlockTemplate {
-            version: 0x0001_0000,
-            previousblockhash: [0x11; 32],
-            height: 2_600_000,
-            curtime: 1_700_000_000,
-            mintime: 1_699_999_000,
-            bits: 0x1e0f_fff0,
-            target: compact_to_target(0x1e0f_fff0).unwrap(),
-            coinbasevalue: 625_000_000,
-            default_witness_commitment: None,
-            transactions: vec![],
-            pow_kind: PowKind::MinotaurX,
-        };
-        let j = template_to_json(&tpl);
-        let parsed = parse_gbt_json(&j, PowKind::MinotaurX).unwrap();
-        assert_eq!(parsed.version, tpl.version);
-        assert_eq!(parsed.height, tpl.height);
-        assert_eq!(parsed.bits, tpl.bits);
-        assert_eq!(parsed.coinbasevalue, tpl.coinbasevalue);
-        assert_eq!(parsed.previousblockhash, tpl.previousblockhash);
-    }
 }

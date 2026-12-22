@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const PROTOCOL_VERSION: i32 = 70015;
-const USER_AGENT: &str = "/lcc-light:0.1.0/";
+const USER_AGENT: &str = "/monnaie:0.1.0/";
 pub const NODE_NETWORK: u64 = 1;
 
 /// Erreurs classifiées pour la gestion du backoff.
@@ -234,7 +234,7 @@ impl Peer {
         stream.set_write_timeout(Some(Duration::from_secs(30)))?;
         stream.set_nodelay(true)?;
 
-        write_message(&mut stream, params::MAGIC, "version", &build_version())?;
+        write_message(&mut stream, params::chain().magic, "version", &build_version())?;
 
         let mut got_version = false;
         let mut got_verack = false;
@@ -244,7 +244,7 @@ impl Peer {
         let mut start_height: i32 = 0;
 
         while !(got_version && got_verack) {
-            let (cmd, payload) = read_message(&mut stream, params::MAGIC)?;
+            let (cmd, payload) = read_message(&mut stream, params::chain().magic)?;
             match cmd.as_str() {
                 "version" => {
                     let mut r = Reader::new(&payload);
@@ -257,7 +257,7 @@ impl Peer {
                     let ua_len = r.varint()? as usize;
                     user_agent = String::from_utf8_lossy(r.take(ua_len)?).into_owned();
                     start_height = r.i32()?;
-                    write_message(&mut stream, params::MAGIC, "verack", &[])?;
+                    write_message(&mut stream, params::chain().magic, "verack", &[])?;
                     got_version = true;
                 }
                 "verack" => got_verack = true,
@@ -281,11 +281,11 @@ impl Peer {
     }
 
     pub fn send(&mut self, command: &str, payload: &[u8]) -> io::Result<()> {
-        write_message(&mut self.stream, params::MAGIC, command, payload)
+        write_message(&mut self.stream, params::chain().magic, command, payload)
     }
 
     pub fn recv(&mut self) -> io::Result<(String, Vec<u8>)> {
-        read_message(&mut self.stream, params::MAGIC)
+        read_message(&mut self.stream, params::chain().magic)
     }
 }
 

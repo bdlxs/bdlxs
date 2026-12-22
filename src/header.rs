@@ -1,5 +1,5 @@
 //! En-tête de bloc (80 octets) : sérialisation, hash sha256d et contrôle de PoW.
-//! Fidèle à `CBlockHeader` (src/primitives/block.{h,cpp}).
+//! Fidèle à `CBlockHeader` de Bitcoin.
 
 use crate::params;
 use sha2::{Digest, Sha256};
@@ -16,22 +16,6 @@ pub struct BlockHeader {
     pub nonce: u32,
 }
 
-/// Algorithme de PoW d'un en-tête, d'après `IsHiveMined` et `GetPoWHash`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PowKind {
-    /// Bloc Hive (nNonce == 192) : aucun PoW dans l'en-tête, la preuve est dans les
-    /// transactions (CheckHiveProof). Non vérifiable avec les seuls en-têtes.
-    Hive,
-    /// Avant `powForkTime` : chaîne Litecoin, scrypt(1024,1,1) : `pow::scrypt_1024_1_1_256`.
-    Scrypt,
-    /// sha256d : vérifié par `check_pow_sha256d`.
-    Sha256d,
-    /// MinotaurX (bits 16-23 de la version == 1) : `pow::minotaur_hash`.
-    MinotaurX,
-    /// Type de PoW inconnu : le C++ le traite comme un hash impossible (bloc invalide).
-    Invalid,
-}
-
 pub fn sha256d(data: &[u8]) -> Hash256 {
     let first = Sha256::digest(data);
     let second = Sha256::digest(first);
@@ -41,12 +25,12 @@ pub fn sha256d(data: &[u8]) -> Hash256 {
 impl BlockHeader {
     pub fn genesis() -> Self {
         BlockHeader {
-            version: params::GENESIS_VERSION,
+            version: params::VERSION_TOP_BITS as i32,
             prev_block: [0u8; 32],
-            merkle_root: hex_to_internal(params::GENESIS_MERKLE_ROOT),
-            time: params::GENESIS_TIME,
-            bits: params::GENESIS_BITS,
-            nonce: params::GENESIS_NONCE,
+            merkle_root: hex_to_internal(params::chain().genesis_merkle_root),
+            time: params::chain().genesis_time,
+            bits: params::chain().genesis_bits,
+            nonce: params::chain().genesis_nonce,
         }
     }
 
@@ -85,46 +69,15 @@ impl BlockHeader {
         internal_to_hex(&self.hash())
     }
 
-    pub fn pow_kind(&self) -> PowKind {
-        if self.nonce == params::HIVE_NONCE_MARKER {
-            return PowKind::Hive;
-        }
-        if self.time <= params::POW_FORK_TIME {
-            return PowKind::Scrypt;
-        }
-        if self.version >= params::VERSION_SHA256_ONLY {
-            return PowKind::Sha256d;
-        }
-        match (self.version >> 16) & 0xff {
-            0 => PowKind::Sha256d,
-            1 => PowKind::MinotaurX,
-            _ => PowKind::Invalid,
-        }
-    }
-
-    /// Règles de version après activation de MinotaurX (`ContextualCheckBlockHeader`) :
-    /// les 8 bits de poids fort doivent être nuls et le type de bloc (bits 16-23)
-    /// doit valoir 0 (sha256d) ou 1 (MinotaurX). `GetPoWHash` traite une version
-    /// >= 0x20000000 comme du sha256d, mais un tel bloc est rejeté ici.
-    pub fn check_version_minotaurx(&self) -> Result<(), &'static str> {
-        let v = self.version as u32;
-        if v & 0xff00_0000 != 0 {
-            return Err("old-versionbits");
-        }
-        if (v >> 16) & 0xff >= 2 {
-            return Err("bad-blocktype");
-        }
-        Ok(())
-    }
-
-    /// Contrôle PoW sha256d : hash <= cible(bits) et cible <= limite.
-    /// Ne s'applique qu'aux blocs dont `pow_kind()` vaut `Sha256d`.
-    pub fn check_pow_sha256d(&self) -> bool {
+    /// Contrôle PoW sha256d : hash <= cible(bits) et cible <= limite du réseau.
+    pub fn check_pow(&self) -> bool {
         let target = match compact_to_target(self.bits) {
             Some(t) => t,
             None => return false,
         };
-        let limit = hex_to_be(params::POW_LIMIT_SHA256D);
+        let Some(limit) = compact_to_target(params::chain().pow_limit_bits) else {
+            return false;
+        };
         if target > limit {
             return false;
         }
@@ -187,12 +140,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn genesis_hash_matches_chainparams() {
-        let g = BlockHeader::genesis();
-        assert_eq!(g.hash_hex(), params::GENESIS_HASH);
-    }
-
-    #[test]
     fn header_roundtrip() {
         let g = BlockHeader::genesis();
         assert_eq!(BlockHeader::deserialize(&g.serialize()), g);
@@ -207,46 +154,9 @@ mod tests {
     }
 
     #[test]
-    fn pow_kind_rules() {
+    fn pow_limit_is_enforced() {
         let mut h = BlockHeader::genesis();
-        h.time = params::POW_FORK_TIME + 1;
-        h.nonce = 12345;
-        h.version = 0x2000_0000;
-        assert_eq!(h.pow_kind(), PowKind::Sha256d);
-        h.version = 0x0001_0000;
-        assert_eq!(h.pow_kind(), PowKind::MinotaurX);
-        h.version = 0x0000_0004;
-        assert_eq!(h.pow_kind(), PowKind::Sha256d);
-        h.version = 0x0007_0000;
-        assert_eq!(h.pow_kind(), PowKind::Invalid);
-        h.nonce = params::HIVE_NONCE_MARKER;
-        assert_eq!(h.pow_kind(), PowKind::Hive);
-    }
-
-    #[test]
-    fn version_rules_after_minotaurx() {
-        let mut h = BlockHeader::genesis();
-        for ok in [0x0000_0000, 0x0000_e000, 0x0001_0000, 0x0001_e004] {
-            h.version = ok;
-            assert_eq!(h.check_version_minotaurx(), Ok(()), "{ok:#x}");
-        }
-        for (bad, err) in [
-            (0x2000_0000, "old-versionbits"),
-            (0x2001_e000, "old-versionbits"),
-            (0x1000_0000, "old-versionbits"),
-            (0x0100_0000, "old-versionbits"),
-            (0x0002_0000, "bad-blocktype"),
-            (0x00ff_0000, "bad-blocktype"),
-        ] {
-            h.version = bad;
-            assert_eq!(h.check_version_minotaurx(), Err(err), "{bad:#x}");
-        }
-        // Le masque de rolling ne sort jamais des bits libres.
-        assert_eq!(params::VERSION_ROLLING_MASK & params::VERSION_FIXED_BITS_MINOTAURX, 0);
-    }
-
-    #[test]
-    fn genesis_is_scrypt_era() {
-        assert_eq!(BlockHeader::genesis().pow_kind(), PowKind::Scrypt);
+        h.bits = 0x2100_ffff; // cible au-dessus de la limite regtest
+        assert!(!h.check_pow());
     }
 }

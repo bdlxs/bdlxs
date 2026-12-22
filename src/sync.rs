@@ -1,14 +1,13 @@
 //! Synchronisation des en-têtes (headers-first) avec un pair, au-dessus de `Chain`.
 //!
-//! Contrôles faits : chaînage, checkpoints, et PoW sha256d / scrypt / MinotaurX.
+//! Contrôles faits : chaînage et PoW sha256d.
 //! Les blocs Hive (nNonce == 192, preuve dans les transactions) ne sont couverts que par
 //! le chaînage et les checkpoints. La difficulté attendue (`bits`) n'est pas recalculée ici
 //! (voir `pow::expected_bits`, utilisé à la validation des blocs complets).
 
 use crate::chain::Chain;
-use crate::header::{internal_to_hex, BlockHeader, Hash256, PowKind};
+use crate::header::{BlockHeader, Hash256};
 use crate::message::{put_varint, Reader};
-use crate::params;
 use crate::peer::{Peer, PROTOCOL_VERSION};
 
 const MAX_HEADERS: usize = 2000;
@@ -103,36 +102,11 @@ pub fn sync_headers<S: HeaderSink>(
             first = false;
 
             let next = chain.height() + 1;
-            match h.pow_kind() {
-                PowKind::Sha256d => {
-                    if !h.check_pow_sha256d() {
-                        return Err(format!("PoW sha256d invalide à la hauteur {next}"));
-                    }
-                }
-                PowKind::Invalid => {
-                    return Err(format!(
-                        "type de PoW inconnu à la hauteur {next} (version 0x{:08x})",
-                        h.version
-                    ));
-                }
-                PowKind::Scrypt | PowKind::MinotaurX => {
-                    if !crate::pow::check_pow(&h) {
-                        return Err(format!(
-                            "PoW {:?} invalide à la hauteur {next}",
-                            h.pow_kind()
-                        ));
-                    }
-                }
-                // Hive : la preuve est dans les transactions, pas vérifiable avec l'en-tête seul.
-                PowKind::Hive => {}
+            if !h.check_pow() {
+                return Err(format!("PoW invalide à la hauteur {next}"));
             }
 
             let hash = h.hash();
-            if let Some((_, expected)) = params::CHECKPOINTS.iter().find(|(cp, _)| *cp == next) {
-                if internal_to_hex(&hash) != *expected {
-                    return Err(format!("checkpoint {next} non respecté"));
-                }
-            }
             chain.push(h, hash)?;
         }
 

@@ -64,7 +64,7 @@ pub fn p2wpkh_script(pubkey_hash: &[u8; 20]) -> Vec<u8> {
 
 /// Adresse bech32 v0 P2WPKH sur le réseau courant.
 pub fn p2wpkh_address(pubkey_hash: &[u8; 20]) -> String {
-    encode_p2wpkh(params::BECH32_HRP, pubkey_hash)
+    encode_p2wpkh(params::chain().bech32_hrp, pubkey_hash)
 }
 
 fn encode_p2wpkh(hrp: &str, pubkey_hash: &[u8; 20]) -> String {
@@ -132,15 +132,15 @@ pub fn p2pkh_script(hash160: &[u8; 20]) -> Vec<u8> {
 pub fn script_from_address(addr: &str) -> Result<Vec<u8>, String> {
     if addr
         .to_ascii_lowercase()
-        .starts_with(&format!("{}1", params::BECH32_HRP))
+        .starts_with(&format!("{}1", params::chain().bech32_hrp))
     {
-        return bech32_v0_script(addr, params::BECH32_HRP);
+        return bech32_v0_script(addr, params::chain().bech32_hrp);
     }
     let (ver, h160) = decode_base58check(addr)
         .ok_or_else(|| "adresse invalide (Base58Check attendu, pas bech32)".to_string())?;
-    if ver == params::PUBKEY_ADDRESS_PREFIX {
+    if ver == params::chain().pubkey_prefix {
         Ok(p2pkh_script(&h160))
-    } else if ver == params::SCRIPT_ADDRESS_PREFIX {
+    } else if ver == params::chain().script_prefix {
         let mut script = vec![0xa9, 20];
         script.extend_from_slice(&h160);
         script.push(0x87);
@@ -247,7 +247,7 @@ mod tests {
     fn p2wpkh_roundtrip() {
         let h = [7u8; 20];
         let addr = p2wpkh_address(&h);
-        assert!(addr.starts_with(&format!("{}1", params::BECH32_HRP)));
+        assert!(addr.starts_with(&format!("{}1", params::chain().bech32_hrp)));
         assert_eq!(script_from_address(&addr), Ok(p2wpkh_script(&h)));
         assert_eq!(p2wpkh_script(&h)[..2], [0x00, 0x14]);
     }
@@ -264,7 +264,7 @@ mod tests {
         let addr = p2wpkh_address(&[9u8; 20]);
         let last = addr.len() - 1;
         assert!(script_from_address(&swap_char(&addr, last)).is_err());
-        let b58 = encode_base58check(params::PUBKEY_ADDRESS_PREFIX, &[9u8; 20]);
+        let b58 = encode_base58check(params::chain().pubkey_prefix, &[9u8; 20]);
         let mut bad: Vec<char> = b58.chars().collect();
         bad[5] = if bad[5] == '2' { '3' } else { '2' };
         assert!(script_from_address(&bad.into_iter().collect::<String>()).is_err());
@@ -273,10 +273,10 @@ mod tests {
     #[test]
     fn base58_p2pkh_and_p2sh() {
         let h = [3u8; 20];
-        let p2pkh = encode_base58check(params::PUBKEY_ADDRESS_PREFIX, &h);
-        assert_eq!(decode_base58check(&p2pkh), Some((params::PUBKEY_ADDRESS_PREFIX, h)));
+        let p2pkh = encode_base58check(params::chain().pubkey_prefix, &h);
+        assert_eq!(decode_base58check(&p2pkh), Some((params::chain().pubkey_prefix, h)));
         assert_eq!(script_from_address(&p2pkh), Ok(p2pkh_script(&h)));
-        let p2sh = encode_base58check(params::SCRIPT_ADDRESS_PREFIX, &h);
+        let p2sh = encode_base58check(params::chain().script_prefix, &h);
         let mut want = vec![0xa9, 20];
         want.extend_from_slice(&h);
         want.push(0x87);

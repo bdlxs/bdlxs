@@ -1,5 +1,5 @@
 //! monnaie : nœud, Stratum solo et portefeuille.
-use monnaie::{header::PowKind, node, pool::PoolConfig};
+use monnaie::{node, pool::PoolConfig};
 use std::net::{SocketAddr, ToSocketAddrs};
 
 struct NodeArgs {
@@ -51,7 +51,6 @@ fn run_node(a: NodeArgs) {
         PoolConfig {
             listen_addr: listen,
             payout_script,
-            algo: PowKind::Sha256d,
             share_difficulty: a.diff,
             pool_fee_bps: 0,
             pplns_window: 1000,

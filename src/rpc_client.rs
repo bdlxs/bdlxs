@@ -1,5 +1,5 @@
 //! Client JSON-RPC minimaliste sur HTTP/1.1 (`TcpStream` + `serde_json`) pour
-//! interroger `litecoincashd` (comparaison de consensus et source de templates).
+//! interroger le RPC du nœud (portefeuille).
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};

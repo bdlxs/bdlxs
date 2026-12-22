@@ -4,7 +4,6 @@
 use crate::block::Block;
 use crate::header::{BlockHeader, Hash256};
 use crate::message::Reader;
-use crate::params;
 use crate::store::{BlockStore, UndoStore};
 use crate::tx::OutPoint;
 use crate::utxo::{
@@ -144,7 +143,7 @@ impl UtxoDb {
                     .map_err(|e| io::Error::other(e.to_string()))?;
                 meta.insert(
                     KEY_VERIFY_FROM,
-                    params::ASSUME_VALID_HEIGHT.to_le_bytes().as_slice(),
+                    0u32.to_le_bytes().as_slice(),
                 )
                 .map_err(|e| io::Error::other(e.to_string()))?;
             }
@@ -180,7 +179,7 @@ impl UtxoDb {
             .map_err(|e| io::Error::other(e.to_string()))?
         {
             Some(v) => u32::from_le_bytes(v.value().try_into().unwrap_or([0; 4])),
-            None => params::ASSUME_VALID_HEIGHT,
+            None => 0,
         };
         drop(meta);
         drop(rtx);
@@ -408,7 +407,7 @@ mod tests {
                     txid: [0u8; 32],
                     vout: 0xffff_ffff,
                 },
-                script_sig: height.to_le_bytes().to_vec(),
+                script_sig: [crate::block::encode_bip34_height(height), vec![0x00]].concat(),
                 sequence: 0xffff_ffff,
             }],
             outputs: vec![TxOut {
@@ -422,8 +421,8 @@ mod tests {
             version: 1,
             prev_block: prev,
             merkle_root: [0u8; 32],
-            time: params::GENESIS_TIME + height,
-            bits: params::GENESIS_BITS,
+            time: crate::params::chain().genesis_time + height,
+            bits: crate::params::chain().genesis_bits,
             nonce: height,
         };
         let mut b = Block {
