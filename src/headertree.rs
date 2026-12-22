@@ -60,6 +60,8 @@ pub struct HeaderTree {
     best: Hash256,
     /// Chaîne active (celle de l'UTXO), indexée par hauteur ; `active[0]` est le genesis.
     active: Vec<Hash256>,
+    /// Meilleure chaîne connue (en-têtes), indexée par hauteur.
+    best_chain: Vec<Hash256>,
     next_seq: u64,
     max_side: usize,
     /// Racines invalides, de la plus ancienne à la plus récente (descendants retirés).
@@ -91,6 +93,7 @@ impl HeaderTree {
             children: HashMap::new(),
             best: hash,
             active: vec![hash],
+            best_chain: vec![hash],
             next_seq: 1,
             max_side: MAX_SIDE_HEADERS,
             invalid_order: VecDeque::new(),
@@ -145,7 +148,13 @@ impl HeaderTree {
             .or_default()
             .push(hash);
         if work > self.entries[&self.best].work {
+            let extends = header.prev_block == self.best;
             self.best = hash;
+            if extends {
+                self.best_chain.push(hash);
+            } else {
+                follow(&self.entries, &mut self.best_chain, hash);
+            }
         }
         hash
     }
@@ -294,9 +303,12 @@ impl HeaderTree {
         if height > e.height {
             return None;
         }
-        // Raccourci : sur la chaîne active, l'index donne la réponse directement.
+        // Raccourci : sur la chaîne active ou la meilleure, l'index donne la réponse.
         if self.active.get(e.height as usize) == Some(&cur) {
             return self.active.get(height as usize).copied();
+        }
+        if self.best_chain.get(e.height as usize) == Some(&cur) {
+            return self.best_chain.get(height as usize).copied();
         }
         while e.height > height {
             cur = e.header.prev_block;
@@ -364,27 +376,29 @@ impl HeaderTree {
             }
         }
         self.best = best;
+        follow(&self.entries, &mut self.best_chain, best);
     }
 
     /// Déclare `tip` (connu) pointe de la chaîne active.
     pub fn set_active_tip(&mut self, tip: &Hash256) {
-        let Some(height) = self.height_of(tip) else {
-            return;
-        };
-        let mut path = Vec::new();
-        let mut cur = *tip;
-        loop {
-            let h = self.entries[&cur].height as usize;
-            if self.active.get(h) == Some(&cur) {
-                self.active.truncate(h + 1);
-                break;
-            }
-            path.push(cur);
-            cur = self.entries[&cur].header.prev_block;
+        if self.entries.contains_key(tip) {
+            follow(&self.entries, &mut self.active, *tip);
+            self.weakest = None;
         }
-        self.active.extend(path.into_iter().rev());
-        self.weakest = None;
-        debug_assert_eq!(self.active.len(), height as usize + 1);
+    }
+
+    /// Hash de la meilleure chaîne à la hauteur `height`.
+    pub fn best_hash_at(&self, height: u32) -> Option<Hash256> {
+        self.best_chain.get(height as usize).copied()
+    }
+
+    /// Hauteur du dernier bloc commun à la chaîne active et à la meilleure chaîne.
+    pub fn fork_point(&self) -> u32 {
+        let mut h = self.active.len().min(self.best_chain.len()) - 1;
+        while self.active[h] != self.best_chain[h] {
+            h -= 1;
+        }
+        h as u32
     }
 
     pub fn active_tip(&self) -> Hash256 {
@@ -445,6 +459,22 @@ impl HeaderTree {
         }
         out
     }
+}
+
+/// Fait de `chain` (index par hauteur) la chaîne qui mène à `tip` (connu).
+fn follow(entries: &HashMap<Hash256, Entry>, chain: &mut Vec<Hash256>, tip: Hash256) {
+    let mut path = Vec::new();
+    let mut cur = tip;
+    loop {
+        let h = entries[&cur].height as usize;
+        if chain.get(h) == Some(&cur) {
+            chain.truncate(h + 1);
+            break;
+        }
+        path.push(cur);
+        cur = entries[&cur].header.prev_block;
+    }
+    chain.extend(path.into_iter().rev());
 }
 
 /// Vue d'une branche de l'arbre comme historique d'en-têtes, pour vérifier un en-tête dans le
@@ -792,6 +822,23 @@ mod tests {
             );
         }
         assert_eq!(tree.leaf_scans(), 1);
+    }
+
+    #[test]
+    fn best_chain_index_follows_best() {
+        let mut tree = HeaderTree::new_genesis();
+        let a = extend(&mut tree, g(), 3, 1);
+        let b = extend(&mut tree, a[0], 4, 2);
+        assert_eq!(tree.best_hash_at(2), Some(b[0]));
+        assert_eq!(tree.best_hash_at(5), Some(b[3]));
+        assert_eq!(tree.best_hash_at(6), None);
+        assert_eq!(tree.fork_point(), 0);
+        tree.set_active_tip(&a[2]);
+        assert_eq!(tree.fork_point(), 1);
+        tree.mark_invalid(&b[1]);
+        assert_eq!(tree.best_hash_at(3), Some(a[2]));
+        assert_eq!(tree.best_hash_at(4), None);
+        assert_eq!(tree.fork_point(), 3);
     }
 
     #[test]

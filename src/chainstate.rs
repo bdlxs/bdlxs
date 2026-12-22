@@ -144,15 +144,22 @@ pub fn add_block(node: &mut LocalNode, block: Block) -> Result<BlockOutcome, Blo
 }
 
 /// Blocs de la meilleure branche qui manquent pour l'activer, dans l'ordre (au plus `max`).
+/// Parcourt la meilleure chaîne depuis le point de fork, sans la reconstruire entière.
 pub fn missing_blocks(node: &LocalNode, max: usize) -> Vec<Hash256> {
-    let (best, active) = (node.tree.best_tip(), node.tree.active_tip());
-    let Some((_, path)) = node.tree.branch_from(&active, &best) else {
-        return vec![];
-    };
-    path.into_iter()
-        .filter(|h| !node.side_blocks.contains(h))
-        .take(max)
-        .collect()
+    let mut out = Vec::new();
+    let mut h = node.tree.fork_point() + 1;
+    // Au plus `MAX_SIDE_BLOCKS` blocs déjà reçus peuvent précéder les manquants.
+    let limit = h + (max + MAX_SIDE_BLOCKS) as u32;
+    while out.len() < max && h < limit {
+        let Some(hash) = node.tree.best_hash_at(h) else {
+            break;
+        };
+        if !node.side_blocks.contains(&hash) {
+            out.push(hash);
+        }
+        h += 1;
+    }
+    out
 }
 
 /// Connecte la meilleure branche aussi loin que ses blocs sont disponibles. Sans progrès
@@ -165,25 +172,24 @@ pub fn activate_best_chain(node: &mut LocalNode) -> Result<TipChange, BlockRejec
         disconnected: vec![],
         connected: vec![],
     };
-    let best = node.tree.best_tip();
-    if best == old_tip {
+    if node.tree.best_tip() == old_tip {
         return Ok(unchanged);
     }
-    let (fork_h, path) = node
-        .tree
-        .branch_from(&old_tip, &best)
-        .ok_or_else(|| BlockReject::Storage("branche introuvable dans l'arbre".into()))?;
-    let avail = path
-        .iter()
-        .take_while(|h| node.side_blocks.contains(h))
-        .count();
+    let fork_h = node.tree.fork_point();
+    let mut path = Vec::new();
+    while let Some(hash) = node.tree.best_hash_at(fork_h + 1 + path.len() as u32) {
+        if !node.side_blocks.contains(&hash) {
+            break;
+        }
+        path.push(hash);
+    }
     let active_h = node.utxo.height();
-    let worth_it = avail > 0
-        && (fork_h == active_h || node.tree.work(&path[avail - 1]) > node.tree.work(&old_tip));
+    let worth_it = !path.is_empty()
+        && (fork_h == active_h || node.tree.work(path.last().unwrap()) > node.tree.work(&old_tip));
     if !worth_it {
         return Err(BlockReject::Missing(missing_blocks(node, MAX_MISSING)));
     }
-    let (disconnected, connected) = switch_to(node, fork_h, &path[..avail])?;
+    let (disconnected, connected) = switch_to(node, fork_h, &path)?;
     Ok(TipChange {
         old_tip,
         new_tip: node.tree.active_tip(),
