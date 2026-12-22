@@ -48,11 +48,34 @@ struct Conn {
     stream: TcpStream,
 }
 
+type Conns = Arc<Mutex<HashMap<PeerId, Conn>>>;
+
+/// Vue des pairs connectés, gardée par le nœud pour le RPC (ne tient pas le nœud).
+#[derive(Clone)]
+pub struct PeerView(Conns);
+
+impl PeerView {
+    /// (adresse, entrant) de chaque pair connecté, par ordre de connexion.
+    pub fn peers(&self) -> Vec<(SocketAddr, bool)> {
+        let conns = self.0.lock().unwrap();
+        let mut ids: Vec<&PeerId> = conns.keys().collect();
+        ids.sort_unstable();
+        ids.into_iter()
+            .map(|id| (conns[id].addr, conns[id].inbound))
+            .collect()
+    }
+
+    pub fn count(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+}
+
 struct Shared {
     node: Arc<Mutex<LocalNode>>,
     /// Ordre des verrous : `proto` (qui prend celui du nœud), puis `conns`, puis `bans`.
+    /// Jamais `conns` puis le nœud : le RPC copie la vue sous le verrou du nœud, puis le lâche.
     proto: Mutex<Protocol>,
-    conns: Mutex<HashMap<PeerId, Conn>>,
+    conns: Conns,
     bans: Mutex<BanList>,
     connecting: Mutex<HashSet<SocketAddr>>,
     next_id: AtomicU64,
@@ -85,10 +108,12 @@ pub fn start(cfg: NetConfig, node: Arc<Mutex<LocalNode>>) -> io::Result<NetHandl
     let book = AddrBook::load(&cfg.data_dir.join("peers.dat"));
     let mut proto = Protocol::new(book, local);
     proto.timeouts = cfg.timeouts;
+    let conns: Conns = Arc::new(Mutex::new(HashMap::new()));
+    node.lock().unwrap().peer_view = Some(PeerView(Arc::clone(&conns)));
     let shared = Arc::new(Shared {
         node,
         proto: Mutex::new(proto),
-        conns: Mutex::new(HashMap::new()),
+        conns,
         bans: Mutex::new(BanList::load(&cfg.data_dir.join("banned.dat"))),
         connecting: Mutex::new(HashSet::new()),
         next_id: AtomicU64::new(1),
@@ -119,17 +144,12 @@ impl NetHandle {
     }
 
     pub fn peer_count(&self) -> usize {
-        self.shared.conns.lock().unwrap().len()
+        PeerView(Arc::clone(&self.shared.conns)).count()
     }
 
     /// (adresse, entrant) de chaque pair connecté, par ordre de connexion.
     pub fn peers(&self) -> Vec<(SocketAddr, bool)> {
-        let conns = self.shared.conns.lock().unwrap();
-        let mut ids: Vec<&PeerId> = conns.keys().collect();
-        ids.sort_unstable();
-        ids.into_iter()
-            .map(|id| (conns[id].addr, conns[id].inbound))
-            .collect()
+        PeerView(Arc::clone(&self.shared.conns)).peers()
     }
 
     /// Arrête l'écoute et la tenue, coupe tous les pairs, enregistre carnet et bannissements.

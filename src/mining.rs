@@ -9,7 +9,7 @@ use crate::params;
 use crate::pow::HeaderHistory;
 use crate::store::HeaderSink;
 use crate::store::{BlockStore, HeaderStore, UndoStore};
-use crate::tx::{OutPoint, Transaction};
+use crate::tx::{OutPoint, Transaction, TxIn, TxOut};
 use crate::utxo::{Coin, ConnectError};
 use crate::utxo_db::UtxoDb;
 use serde_json::{json, Value};
@@ -65,6 +65,10 @@ pub struct LocalNode {
     pub side_blocks: crate::chainstate::BlockCache,
     /// Blocs acceptés localement (minés ici) qu'il reste à diffuser aux pairs.
     pub pending_relay: Vec<Block>,
+    /// Transactions entrées par le RPC (portefeuille local) qu'il reste à annoncer.
+    pub pending_tx_relay: Vec<Hash256>,
+    /// Pairs connectés, pour le RPC ; `None` sans réseau.
+    pub peer_view: Option<crate::net::PeerView>,
     /// Ni pair configuré ni écoute : mode solo de l'étape 1 (aucun thread réseau).
     pub solo: bool,
 }
@@ -322,6 +326,87 @@ pub(crate) fn handle_rpc_conn(
     stream.write_all(http.as_bytes())
 }
 
+/// Blocs minés au plus par appel `generate`.
+pub const MAX_GENERATE: u64 = 1_000;
+
+/// `generate` mine sur le CPU : réservé au regtest.
+pub(crate) fn generate_allowed(network: params::Network) -> Result<(), String> {
+    match network {
+        params::Network::Regtest => Ok(()),
+        params::Network::Main => Err("generate : réservé au regtest".into()),
+    }
+}
+
+/// Mine `count` blocs vers `script` ; renvoie leurs hashes. Le verrou du nœud n'est pas tenu
+/// pendant la recherche du nonce.
+fn generate(
+    node: &Arc<Mutex<LocalNode>>,
+    count: u64,
+    script: &[u8],
+) -> Result<Vec<String>, String> {
+    let mut src = LocalTemplateSource::new(Arc::clone(node));
+    let mut hashes = Vec::new();
+    for _ in 0..count {
+        let mut block = block_from_template(&src.get_block_template()?, script);
+        while !block.header.check_pow() {
+            block.header.nonce = block.header.nonce.wrapping_add(1);
+            if block.header.nonce == 0 {
+                block.header.time += 1;
+            }
+        }
+        src.submit_block(&block)?;
+        hashes.push(internal_to_hex(&block.header.hash()));
+    }
+    Ok(hashes)
+}
+
+/// Bloc complet (nonce à trouver) payant `script`.
+fn block_from_template(tpl: &BlockTemplate, script: &[u8]) -> Block {
+    let mut outputs = vec![TxOut {
+        value: tpl.coinbasevalue,
+        script_pubkey: script.to_vec(),
+    }];
+    let mut witnesses = vec![];
+    if let Some(wc) = &tpl.default_witness_commitment {
+        outputs.push(TxOut {
+            value: 0,
+            script_pubkey: wc.clone(),
+        });
+        witnesses = vec![vec![vec![0u8; 32]]];
+    }
+    let mut script_sig = crate::block::encode_bip34_height(tpl.height);
+    script_sig.extend_from_slice(b"\x08generate");
+    let coinbase = Transaction {
+        version: 1,
+        inputs: vec![TxIn {
+            prevout: OutPoint {
+                txid: [0; 32],
+                vout: 0xffff_ffff,
+            },
+            script_sig,
+            sequence: 0xffff_ffff,
+        }],
+        outputs,
+        witnesses,
+        lock_time: 0,
+    };
+    let mut txs = vec![coinbase];
+    txs.extend(tpl.transactions.iter().map(|t| t.tx.clone()));
+    let mut block = Block {
+        header: crate::header::BlockHeader {
+            version: tpl.version,
+            prev_block: tpl.previousblockhash,
+            merkle_root: [0; 32],
+            time: tpl.curtime,
+            bits: tpl.bits,
+            nonce: 0,
+        },
+        txs,
+    };
+    block.header.merkle_root = block.compute_merkle_root().0;
+    block
+}
+
 pub(crate) fn dispatch_rpc(
     method: &str,
     params_val: &Value,
@@ -358,6 +443,34 @@ pub(crate) fn dispatch_rpc(
                 "initialblockdownload": n.tree.best_tip() != n.tree.active_tip()
                     || n.utxo.height() != HeaderSink::height(&n.headers),
             }))
+        }
+        "getbestblockhash" => {
+            let n = node.lock().unwrap();
+            Ok(json!(internal_to_hex(&n.utxo.tip())))
+        }
+        "getconnectioncount" => {
+            let view = node.lock().unwrap().peer_view.clone();
+            Ok(json!(view.map_or(0, |v| v.count())))
+        }
+        "getpeerinfo" => {
+            let view = node.lock().unwrap().peer_view.clone();
+            let peers = view.map(|v| v.peers()).unwrap_or_default();
+            Ok(Value::Array(
+                peers
+                    .into_iter()
+                    .map(|(addr, inbound)| json!({ "addr": addr.to_string(), "inbound": inbound }))
+                    .collect(),
+            ))
+        }
+        "generate" => {
+            generate_allowed(params::chain().network)?;
+            let count = params_val[0].as_u64().ok_or("nombre de blocs attendu")?;
+            if count > MAX_GENERATE {
+                return Err(format!("generate : au plus {MAX_GENERATE} blocs par appel"));
+            }
+            let addr = params_val[1].as_str().ok_or("adresse attendue")?;
+            let script = crate::address::script_from_address(addr)?;
+            Ok(json!(generate(node, count, &script)?))
         }
         "getmempoolinfo" => {
             let n = node.lock().unwrap();
@@ -419,6 +532,9 @@ pub(crate) fn dispatch_rpc(
             let txid = mempool
                 .accept_tx(tx, &mut UtxoReadView(utxo), height, mtp)
                 .map_err(|e| format!("transaction refusée : {e}"))?;
+            if !n.solo {
+                n.pending_tx_relay.push(txid);
+            }
             Ok(json!(internal_to_hex(&txid)))
         }
         "submitblock" => {

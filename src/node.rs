@@ -77,6 +77,8 @@ pub fn open_node(dir: &Path) -> Result<LocalNode, String> {
         tree,
         side_blocks: crate::chainstate::BlockCache::new(),
         pending_relay: Vec::new(),
+        pending_tx_relay: Vec::new(),
+        peer_view: None,
         solo: true,
     })
 }
@@ -311,6 +313,58 @@ mod tests {
         let info = dispatch_rpc("getblockchaininfo", &json!([]), &node).unwrap();
         assert_eq!(info["initialblockdownload"], true);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tracking_rpcs_without_network() {
+        let dir = temp_dir("trackrpc");
+        let (node, mut src) = source(&dir);
+        let b = mine_block(&mut src, 0);
+        src.submit_block(&b).unwrap();
+        assert_eq!(
+            dispatch_rpc("getbestblockhash", &json!([]), &node).unwrap(),
+            json!(crate::header::internal_to_hex(&b.header.hash()))
+        );
+        assert_eq!(
+            dispatch_rpc("getconnectioncount", &json!([]), &node).unwrap(),
+            json!(0)
+        );
+        assert_eq!(
+            dispatch_rpc("getpeerinfo", &json!([]), &node).unwrap(),
+            json!([])
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generate_mines_to_address() {
+        let dir = temp_dir("generate");
+        let (node, _src) = source(&dir);
+        let addr = crate::address::p2wpkh_address(&[3; 20]);
+        let hashes = dispatch_rpc("generate", &json!([3, addr]), &node).unwrap();
+        assert_eq!(hashes.as_array().unwrap().len(), 3);
+        let mut n = node.lock().unwrap();
+        assert_eq!(n.utxo.height(), 3);
+        assert_eq!(
+            hashes[2],
+            json!(crate::header::internal_to_hex(&n.utxo.tip()))
+        );
+        let coins = n
+            .utxo
+            .scan_script(&crate::address::p2wpkh_script(&[3; 20]))
+            .unwrap();
+        assert_eq!(coins.len(), 3);
+        drop(n);
+        assert!(dispatch_rpc("generate", &json!([1, "pas-une-adresse"]), &node).is_err());
+        assert!(dispatch_rpc("generate", &json!([1001, addr]), &node).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generate_refused_on_main_network() {
+        let err = crate::mining::generate_allowed(params::Network::Main).unwrap_err();
+        assert!(err.contains("regtest"), "{err}");
+        assert!(crate::mining::generate_allowed(params::Network::Regtest).is_ok());
     }
 
     #[test]

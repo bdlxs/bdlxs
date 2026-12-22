@@ -685,16 +685,32 @@ impl Protocol {
         acts
     }
 
-    /// Annonce les blocs minés ici (Stratum) en attente dans `pending_relay`.
+    /// Annonce les blocs minés ici (Stratum, `generate`) en attente dans `pending_relay`,
+    /// puis les transactions entrées par le RPC (`pending_tx_relay`).
     pub fn on_local_block(&mut self, node: &Mutex<LocalNode>) -> Vec<Action> {
         let mut n = node.lock().unwrap();
         let pending = std::mem::take(&mut n.pending_relay);
-        if pending.is_empty() {
-            return vec![];
+        let txids = std::mem::take(&mut n.pending_tx_relay);
+        let mut acts = Vec::new();
+        if !pending.is_empty() {
+            let hashes: Vec<Hash256> = pending.iter().map(|b| b.header.hash()).collect();
+            acts.push(Action::TipChanged);
+            acts.extend(self.announce(&n, &hashes, None));
         }
-        let hashes: Vec<Hash256> = pending.iter().map(|b| b.header.hash()).collect();
-        let mut acts = vec![Action::TipChanged];
-        acts.extend(self.announce(&n, &hashes, None));
+        for chunk in txids.chunks(crate::p2p::MAX_INV) {
+            acts.push(Action::Broadcast {
+                msg: NetMsg::Inv(
+                    chunk
+                        .iter()
+                        .map(|h| Inv {
+                            kind: InvKind::Tx,
+                            hash: *h,
+                        })
+                        .collect(),
+                ),
+                except: None,
+            });
+        }
         acts
     }
 }
@@ -961,6 +977,29 @@ mod tests {
             witnesses: vec![],
             lock_time: 0,
         }
+    }
+
+    #[test]
+    fn local_tx_is_announced() {
+        // Transaction entrée par le RPC (portefeuille local) : annoncée à tous les pairs.
+        let mut a = side("localtx", 0);
+        let t = Instant::now();
+        handshake(&mut a, 1, "203.0.113.5:5000", t);
+        let txid = [7u8; 32];
+        a.node.lock().unwrap().pending_tx_relay.push(txid);
+        let acts = a.proto.on_local_block(&a.node);
+        assert_eq!(
+            acts,
+            vec![Action::Broadcast {
+                msg: NetMsg::Inv(vec![Inv {
+                    kind: InvKind::Tx,
+                    hash: txid
+                }]),
+                except: None
+            }]
+        );
+        assert!(a.node.lock().unwrap().pending_tx_relay.is_empty());
+        assert!(a.proto.on_local_block(&a.node).is_empty());
     }
 
     #[test]

@@ -54,6 +54,7 @@ Reproductible : `monnaie --mine-genesis --main --time 1797938362 --message "<mes
 cargo build --release
 cargo test --release
 python3 tests/e2e_regtest.py   # regtest de bout en bout : affiche « TOUT OK »
+python3 tests/e2e_p2p.py       # trois nœuds, transaction, réorganisation : « TOUT OK »
 ```
 
 ## Portefeuille
@@ -78,11 +79,48 @@ même machine.
 ./target/release/monnaie --node --stratum IP_DU_PC:39737
 ```
 
-Le nœud mine seul tant qu'aucun pair n'est donné (`--peer IP:PORT`). Le RPC n'écoute que sur
-127.0.0.1. Options : `--datadir`, `--min-diff N` (256 par défaut, plancher du BM1370),
+Le nœud mine seul tant que ni pair (`--peer IP:PORT`) ni écoute (`--listen IP:PORT`) n'est
+donné. Le RPC n'écoute que sur 127.0.0.1. Options : `--datadir`, `--min-diff N` (256 par défaut, plancher du BM1370),
 `--regtest` pour un réseau de test local.
 
 **Ne redirigez jamais le port Stratum sur la box** : le serveur est fait pour le réseau local.
+
+## Rejoindre le réseau
+
+```sh
+./target/release/monnaie --node --peer IP_D_UN_NOEUD:39735
+```
+
+Le nœud télécharge et vérifie tous les en-têtes et tous les blocs, puis suit la chaîne de plus
+grand travail cumulé. `--peer` peut être répété ; les adresses apprises des autres nœuds sont
+gardées dans `<datadir>/peers.dat`, les adresses IP bannies (24 h) dans `banned.dat`. Ajoutez
+`--stratum IP_DU_PC:39737` pour miner : le travail n'est distribué que lorsque le nœud est sur
+la meilleure chaîne connue. Attendez la fin de la synchronisation avant de brancher un mineur.
+
+**Gardez l'horloge à l'heure (NTP)** : un bloc daté de plus de 10 minutes dans le futur est
+refusé, et le nœud n'ajuste jamais son heure d'après le réseau.
+
+## Ouvrir son nœud
+
+```sh
+./target/release/monnaie --node --listen 0.0.0.0:39735 --peer IP_D_UN_NOEUD:39735
+```
+
+Pour être joignable depuis Internet, redirigez sur la box **le seul port TCP 39735** vers le PC
+et autorisez-le dans le pare-feu. **Jamais 39736 (RPC) ni 39737 (Stratum).** Un nœud ouvert
+montre son adresse IP publique aux autres nœuds. Limites : 32 pairs entrants
+(`--max-inbound N`), 4 par adresse IP, 8 sortants.
+
+## Suivre le nœud (RPC)
+
+```sh
+curl -s http://127.0.0.1:39736 -d '{"id":1,"method":"getpeerinfo","params":[]}'
+```
+
+- `getblockchaininfo`, `getblockcount`, `getbestblockhash` : état de la chaîne
+- `getconnectioncount`, `getpeerinfo` : pairs connectés (`addr`, `inbound`)
+- `getmempoolinfo` : transactions en attente
+- `generate [N, ADRESSE]` : mine N blocs sur le CPU, en `--regtest` seulement
 
 ## Régler le Bitaxe (AxeOS)
 
