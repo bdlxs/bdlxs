@@ -39,14 +39,14 @@ pub struct ChainParams {
 static MAIN: ChainParams = ChainParams {
     network: Network::Main,
     name: "BDLXS",
-    ticker: "BDL",
+    ticker: "BXL",
     magic: [0xb3, 0x7a, 0xe1, 0x5d],
     p2p_port: 39735,
     rpc_port: 39736,
     stratum_port: 39737,
     pubkey_prefix: 53, // adresses « N… »
     script_prefix: 73, // adresses « W… »
-    bech32_hrp: "bdl", // adresses « bdl1… » (absent de SLIP-0173)
+    bech32_hrp: "bxl", // adresses « bxl1… » (absent de SLIP-0173)
     pow_limit_bits: 0x1d00ffff,
     start_bits: 0x1b04b0ed, // difficulté 13 970 : ~1 TH/s pour un bloc par minute
     genesis_time: 0,
@@ -60,14 +60,14 @@ static MAIN: ChainParams = ChainParams {
 static REGTEST: ChainParams = ChainParams {
     network: Network::Regtest,
     name: "BDLXS-regtest",
-    ticker: "rBDL",
+    ticker: "rBXL",
     magic: [0xd9, 0x3c, 0x71, 0xa2],
     p2p_port: 49735,
     rpc_port: 49736,
     stratum_port: 49737,
     pubkey_prefix: 111,
     script_prefix: 196,
-    bech32_hrp: "rbdl",
+    bech32_hrp: "rbxl",
     pow_limit_bits: 0x207fffff,
     start_bits: 0x207fffff,
     genesis_time: 1_765_000_000,
