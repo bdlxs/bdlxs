@@ -78,6 +78,7 @@ pub fn open_node(dir: &Path) -> Result<LocalNode, String> {
         side_blocks: crate::chainstate::BlockCache::new(),
         pending_relay: Vec::new(),
         pending_tx_relay: Vec::new(),
+        sync_watch: None,
         peer_view: None,
         solo: true,
     })
@@ -312,6 +313,32 @@ mod tests {
         assert!(err.contains("synchronisation"), "{err}");
         let info = dispatch_rpc("getblockchaininfo", &json!([]), &node).unwrap();
         assert_eq!(info["initialblockdownload"], true);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn template_served_again_when_sync_stalls() {
+        // Le bloc annoncé n'arrive jamais : après SYNC_STALL sans progrès, on mine à nouveau.
+        let dir = temp_dir("ibdstall");
+        let (node, mut src) = source(&dir);
+        {
+            let mut n = node.lock().unwrap();
+            let tip = n.tree.active_tip();
+            let b = crate::chainstate::testutil::block_on(&n, &tip, vec![], 9);
+            n.tree
+                .accept_header(b.header, crate::consensus::now())
+                .unwrap();
+        }
+        assert!(src.get_block_template().is_err());
+        {
+            let mut n = node.lock().unwrap();
+            let w = n.sync_watch.as_mut().unwrap();
+            w.2 -= crate::mining::SYNC_STALL + Duration::from_secs(1);
+        }
+        assert_eq!(src.get_block_template().unwrap().height, 1);
+        let b = mine_block(&mut src, 0);
+        src.submit_block(&b).unwrap();
+        assert_eq!(src.get_block_template().unwrap().height, 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

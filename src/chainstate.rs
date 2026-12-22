@@ -125,7 +125,15 @@ pub fn add_block(node: &mut LocalNode, block: Block) -> Result<BlockOutcome, Blo
         Err(HeaderReject::TimeTooNew) => return Err(BlockReject::Ignored("time-too-new")),
     }
     node.side_blocks.insert(block);
-    let change = activate_best_chain(node)?;
+    let change = match activate_best_chain(node) {
+        // La meilleure branche attend des blocs (peut-être jamais fournis) : la branche de ce
+        // bloc, si elle est complète, vaut mieux que la chaîne active.
+        Err(BlockReject::Missing(m)) => match activate_branch(node, &hash)? {
+            Some(change) => change,
+            None => return Err(BlockReject::Missing(m)),
+        },
+        r => r?,
+    };
     if change.new_tip != change.old_tip {
         Ok(BlockOutcome::Connected(change))
     } else {
@@ -186,6 +194,38 @@ pub fn activate_best_chain(node: &mut LocalNode) -> Result<TipChange, BlockRejec
         disconnected,
         connected,
     })
+}
+
+/// Active la branche qui mène à `tip` si elle a plus de travail que la chaîne active et que
+/// tous ses blocs sont là ; `None` sinon.
+fn activate_branch(node: &mut LocalNode, tip: &Hash256) -> Result<Option<TipChange>, BlockReject> {
+    let old_tip = node.tree.active_tip();
+    if node.tree.work(tip) <= node.tree.work(&old_tip) {
+        return Ok(None);
+    }
+    let mut path = Vec::new();
+    let mut cur = *tip;
+    let fork_h = loop {
+        let Some(h) = node.tree.height_of(&cur) else {
+            return Ok(None);
+        };
+        if node.tree.active_hash_at(h) == Some(cur) {
+            break h;
+        }
+        let Some(b) = node.side_blocks.get(&cur) else {
+            return Ok(None);
+        };
+        path.push(cur);
+        cur = b.header.prev_block;
+    };
+    path.reverse();
+    let (disconnected, connected) = switch_to(node, fork_h, &path)?;
+    Ok(Some(TipChange {
+        old_tip,
+        new_tip: node.tree.active_tip(),
+        disconnected,
+        connected,
+    }))
 }
 
 /// Lit le bloc actif de hauteur `h`.
@@ -274,7 +314,10 @@ fn switch_to(
     for hash in &connected {
         node.side_blocks.remove(hash);
     }
-    // Les transactions des blocs retirés reviennent au mempool (les plus anciennes d'abord).
+    // Réorganisation : les transactions des blocs retirés reviennent au mempool (les plus
+    // anciennes d'abord), puis tout son contenu est revérifié sur la nouvelle chaîne (entrées
+    // disparues, dépendances changées) : une seule transaction périmée invaliderait les blocs
+    // minés ici.
     let LocalNode {
         headers,
         utxo,
@@ -282,10 +325,12 @@ fn switch_to(
         ..
     } = node;
     let height = utxo.height();
-    let mtp = HeaderHistory::median_time_past(headers, height);
-    for b in old_blocks.iter().rev() {
-        for tx in b.txs.iter().skip(1) {
-            let _ = mempool.accept_tx(tx.clone(), &mut UtxoReadView(utxo), height, mtp);
+    if !old_blocks.is_empty() {
+        let mtp = HeaderHistory::median_time_past(headers, height);
+        let kept = mempool.take_ordered();
+        let returned = old_blocks.iter().rev().flat_map(|b| b.txs.iter().skip(1));
+        for tx in returned.cloned().chain(kept) {
+            let _ = mempool.accept_tx(tx, &mut UtxoReadView(utxo), height, mtp);
         }
     }
     for b in &old_blocks {
@@ -438,6 +483,82 @@ mod tests {
         let raw = n.blocks.get(height).unwrap().unwrap();
         assert_eq!(Block::parse(&raw).unwrap().header.hash(), *tip);
         assert!(n.undos.have(height));
+    }
+
+    #[test]
+    fn withheld_block_does_not_stop_the_local_chain() {
+        // Deux en-têtes annoncés dont les blocs n'arrivent jamais : les blocs minés ici se
+        // connectent quand même, et la chaîne locale redevient la meilleure à égalité.
+        let dir = temp_dir("withheld");
+        let mut n = open_node(&dir).unwrap();
+        let base = *grow(&mut n, g(), 3, 1).last().unwrap();
+        let mut hidden = base;
+        for _ in 0..2 {
+            let b = block_on(&n, &hidden, vec![], 9);
+            hidden = b.header.hash();
+            n.tree
+                .accept_header(b.header, crate::consensus::now())
+                .unwrap();
+        }
+        let mut tip = base;
+        for i in 0..2 {
+            let b = block_on(&n, &tip, vec![], 1);
+            tip = b.header.hash();
+            assert!(matches!(
+                add_block(&mut n, b),
+                Ok(BlockOutcome::Connected(_))
+            ));
+            assert_consistent(&mut n, &tip, 4 + i);
+        }
+        assert_eq!(n.tree.best_tip(), tip, "à égalité, la chaîne connectée");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reorg_drops_mempool_txs_that_lost_their_inputs() {
+        let spend = |txid: Hash256, value: i64, script: Vec<u8>| Transaction {
+            version: 2,
+            inputs: vec![TxIn {
+                prevout: OutPoint { txid, vout: 0 },
+                script_sig: vec![],
+                sequence: 0xffff_ffff,
+            }],
+            outputs: vec![TxOut {
+                value,
+                script_pubkey: script,
+            }],
+            witnesses: vec![],
+            lock_time: 0,
+        };
+        let dir = temp_dir("stalemempool");
+        let mut n = open_node(&dir).unwrap();
+        let base = *grow(&mut n, g(), 101, 1).last().unwrap();
+        let cb = Block::parse(&n.blocks.get(1).unwrap().unwrap())
+            .unwrap()
+            .txs[0]
+            .txid();
+        // Parent confirmé dans un bloc (sortie non standard : ne revient pas au mempool).
+        let parent = spend(cb, 49 * params::COIN, vec![0x51]);
+        let child = spend(
+            parent.txid(),
+            48 * params::COIN,
+            crate::address::p2wpkh_script(&[5; 20]),
+        );
+        let b = block_on(&n, &base, vec![parent], 1);
+        add_block(&mut n, b).unwrap();
+        {
+            let LocalNode { mempool, utxo, .. } = &mut n;
+            mempool
+                .accept_tx(child, &mut UtxoReadView(utxo), 102, 0)
+                .unwrap();
+        }
+        let first = block_on(&n, &base, vec![], 2);
+        let from = first.header.hash();
+        add_block(&mut n, first).unwrap();
+        let tip = *grow(&mut n, from, 1, 2).last().unwrap();
+        assert_consistent(&mut n, &tip, 103);
+        assert_eq!(n.mempool.len(), 0, "l'enfant n'a plus d'entrée");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

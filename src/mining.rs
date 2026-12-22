@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone)]
 pub struct TemplateTx {
@@ -67,6 +67,8 @@ pub struct LocalNode {
     pub pending_relay: Vec<Block>,
     /// Transactions entrées par le RPC (portefeuille local) qu'il reste à annoncer.
     pub pending_tx_relay: Vec<Hash256>,
+    /// Synchronisation observée par le template : (meilleure pointe, pointe active, depuis).
+    pub sync_watch: Option<(Hash256, Hash256, Instant)>,
     /// Pairs connectés, pour le RPC ; `None` sans réseau.
     pub peer_view: Option<crate::net::PeerView>,
     /// Ni pair configuré ni écoute : mode solo de l'étape 1 (aucun thread réseau).
@@ -93,6 +95,10 @@ impl crate::utxo::CoinMap for UtxoReadView<'_> {
 pub const MAX_RPC_BODY: usize = 4 * 1024 * 1024;
 /// Nombre maximal de scripts par appel `listunspent`.
 pub const MAX_LISTUNSPENT_SCRIPTS: usize = 100;
+
+/// Sans progrès de la synchronisation pendant ce délai, les templates reprennent sur la
+/// pointe active : un bloc annoncé mais jamais fourni ne doit pas arrêter le minage.
+pub const SYNC_STALL: Duration = Duration::from_secs(120);
 
 pub struct LocalTemplateSource {
     pub node: Arc<Mutex<LocalNode>>,
@@ -131,8 +137,18 @@ impl TemplateSource for LocalTemplateSource {
         let prev_hash = n.headers.tip_hash();
         // Garde d'IBD : on ne mine que sur la meilleure chaîne connue. Sans pair joignable,
         // la chaîne locale est la meilleure connue et les templates restent servis.
-        if n.tree.best_tip() != n.tree.active_tip() {
-            return Err("nœud pas à jour : synchronisation en cours".into());
+        let (best, active) = (n.tree.best_tip(), n.tree.active_tip());
+        if best == active {
+            n.sync_watch = None;
+        } else {
+            let since = match n.sync_watch {
+                Some((b, a, since)) if (b, a) == (best, active) => since,
+                _ => Instant::now(),
+            };
+            n.sync_watch = Some((best, active, since));
+            if since.elapsed() < SYNC_STALL {
+                return Err("nœud pas à jour : synchronisation en cours".into());
+            }
         }
         if n.utxo.height() != prev_h || n.utxo.tip() != prev_hash {
             return Err(format!(

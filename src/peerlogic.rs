@@ -23,8 +23,9 @@ pub type PeerId = u64;
 pub const BLOCKS_IN_FLIGHT_PER_PEER: usize = 16;
 pub const BLOCK_STALL: Duration = Duration::from_secs(60);
 /// Transactions demandées au plus pour un même `inv`.
-pub const MAX_TX_REQUEST: usize = 1_000;
-/// Blocs servis au plus pour un même `getdata` (le reste est ignoré).
+pub const MAX_TX_REQUEST: usize = 128;
+/// Blocs servis au plus pour un même `getdata`, et autant de transactions que
+/// `MAX_TX_REQUEST` (le reste et les doublons sont ignorés).
 pub const MAX_BLOCKS_SERVED: usize = 128;
 /// Adresses acceptées au plus d'un même pair pendant sa connexion.
 pub const MAX_ADDR_PER_PEER: usize = 1_000;
@@ -274,7 +275,11 @@ impl Protocol {
             }
             NetMsg::NotFound(invs) => {
                 for i in invs {
-                    p.in_flight.remove(&i.hash);
+                    if p.in_flight.remove(&i.hash).is_some() {
+                        // Il n'a pas ce qu'il annonçait : plus rien à lui demander avant sa
+                        // prochaine annonce (sinon la même demande repartirait en boucle).
+                        p.best_known = None;
+                    }
                 }
                 let n = node.lock().unwrap();
                 self.request_blocks(&n, now)
@@ -541,7 +546,12 @@ impl Protocol {
         let mut acts = Vec::new();
         let mut not_found = Vec::new();
         let mut served = 0;
+        let mut served_tx = 0;
+        let mut seen = HashSet::new();
         for inv in invs {
+            if !seen.insert(inv.hash) {
+                continue;
+            }
             match inv.kind {
                 InvKind::Block => {
                     if served >= MAX_BLOCKS_SERVED {
@@ -568,8 +578,12 @@ impl Protocol {
                         None => not_found.push(inv),
                     }
                 }
+                InvKind::Tx if served_tx >= MAX_TX_REQUEST => {}
                 InvKind::Tx => match n.mempool.get(&inv.hash) {
-                    Some(e) => acts.push(Action::Send(id, NetMsg::Tx(e.tx.clone()))),
+                    Some(e) => {
+                        served_tx += 1;
+                        acts.push(Action::Send(id, NetMsg::Tx(e.tx.clone())));
+                    }
                     None => not_found.push(inv),
                 },
             }
@@ -977,6 +991,48 @@ mod tests {
             witnesses: vec![],
             lock_time: 0,
         }
+    }
+
+    #[test]
+    fn repeated_getdata_is_served_once() {
+        let mut a = side("getdatadup", 102);
+        let t = Instant::now();
+        handshake(&mut a, 1, "203.0.113.5:5000", t);
+        let (tx, tip) = {
+            let mut n = a.node.lock().unwrap();
+            let b1 = Block::parse(&n.blocks.get(1).unwrap().unwrap()).unwrap();
+            (spend(&b1.txs[0], 49 * params::COIN), n.utxo.tip())
+        };
+        a.proto.on_message(&a.node, 1, NetMsg::Tx(tx.clone()), t);
+        let ask = |kind, hash| NetMsg::GetData(vec![Inv { kind, hash }; 50_000]);
+        for m in [ask(InvKind::Tx, tx.txid()), ask(InvKind::Block, tip)] {
+            assert_eq!(a.proto.on_message(&a.node, 1, m, t).len(), 1);
+        }
+    }
+
+    #[test]
+    fn notfound_is_not_asked_again_to_the_same_peer() {
+        let b = side("nf-src", 1);
+        let mut a = side("nf", 0);
+        let t = Instant::now();
+        handshake(&mut a, 1, "203.0.113.5:5000", t);
+        let h = {
+            let n = b.node.lock().unwrap();
+            *n.tree.get(&n.tree.active_tip()).unwrap()
+        };
+        let acts = a.proto.on_message(&a.node, 1, NetMsg::Headers(vec![h]), t);
+        let inv = Inv {
+            kind: InvKind::Block,
+            hash: h.hash(),
+        };
+        assert!(acts.contains(&Action::Send(1, NetMsg::GetData(vec![inv.clone()]))));
+        let acts = a
+            .proto
+            .on_message(&a.node, 1, NetMsg::NotFound(vec![inv.clone()]), t);
+        assert!(acts.is_empty(), "{acts:?}");
+        // Le pair l'annonce de nouveau : redemandé.
+        let acts = a.proto.on_message(&a.node, 1, NetMsg::Headers(vec![h]), t);
+        assert!(acts.contains(&Action::Send(1, NetMsg::GetData(vec![inv]))));
     }
 
     #[test]

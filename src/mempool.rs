@@ -342,6 +342,14 @@ impl Mempool {
         Ok(txid)
     }
 
+    /// Vide le mempool et rend ses transactions, les parents avant leurs enfants.
+    pub fn take_ordered(&mut self) -> Vec<Transaction> {
+        let ordered = self.select_for_block(usize::MAX, i64::MAX);
+        self.entries.clear();
+        self.spent.clear();
+        ordered.into_iter().map(|e| e.tx).collect()
+    }
+
     /// Retire du mempool les transactions confirmées dans `block` et leurs conflits.
     pub fn remove_for_block(&mut self, block: &Block) {
         let mut to_remove: Vec<Hash256> = Vec::new();

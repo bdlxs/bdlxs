@@ -368,10 +368,12 @@ impl HeaderTree {
             self.remove_entry(&old);
         }
         self.weakest = None;
-        let mut best = self.active[0];
+        let active = self.active_tip();
+        let mut best = active;
         for (h, e) in &self.entries {
             let b = &self.entries[&best];
-            if !e.invalid && (e.work > b.work || (e.work == b.work && e.seq < b.seq)) {
+            let first = best != active && e.work == b.work && e.seq < b.seq;
+            if !e.invalid && (e.work > b.work || first) {
                 best = *h;
             }
         }
@@ -384,6 +386,11 @@ impl HeaderTree {
         if self.entries.contains_key(tip) {
             follow(&self.entries, &mut self.active, *tip);
             self.weakest = None;
+            // À travail égal, la chaîne connectée l'emporte sur des en-têtes sans blocs.
+            if *tip != self.best && self.entries[tip].work == self.entries[&self.best].work {
+                self.best = *tip;
+                follow(&self.entries, &mut self.best_chain, *tip);
+            }
         }
     }
 
