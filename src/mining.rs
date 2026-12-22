@@ -227,6 +227,8 @@ impl TemplateSource for LocalTemplateSource {
         undos.sync().map_err(|e| e.to_string())?;
         utxo.flush().map_err(|e| e.to_string())?;
         mempool.remove_for_block(block);
+        crate::node::set_headers_height(height);
+        crate::node::set_utxo_height(height);
         n.pending_relay.push(block.clone());
         Ok(())
     }
