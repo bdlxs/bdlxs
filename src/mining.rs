@@ -67,8 +67,8 @@ pub struct LocalNode {
     pub pending_relay: Vec<Block>,
     /// Transactions entrées par le RPC (portefeuille local) qu'il reste à annoncer.
     pub pending_tx_relay: Vec<Hash256>,
-    /// Synchronisation observée par le template : (meilleure pointe, pointe active, depuis).
-    pub sync_watch: Option<(Hash256, Hash256, Instant)>,
+    /// Synchronisation observée par le template : (pointe active, dernier progrès).
+    pub sync_watch: Option<(Hash256, Instant)>,
     /// Pairs connectés, pour le RPC ; `None` sans réseau.
     pub peer_view: Option<crate::net::PeerView>,
     /// Ni pair configuré ni écoute : mode solo de l'étape 1 (aucun thread réseau).
@@ -141,11 +141,14 @@ impl TemplateSource for LocalTemplateSource {
         if best == active {
             n.sync_watch = None;
         } else {
+            // Seul progrès compté : un bloc de la meilleure branche connecté. Ni un en-tête de
+            // plus ni un bloc miné ici sur notre propre branche ne relancent l'attente.
+            let on_best = n.tree.fork_point() == n.utxo.height();
             let since = match n.sync_watch {
-                Some((b, a, since)) if (b, a) == (best, active) => since,
+                Some((a, since)) if a == active || !on_best => since,
                 _ => Instant::now(),
             };
-            n.sync_watch = Some((best, active, since));
+            n.sync_watch = Some((active, since));
             if since.elapsed() < SYNC_STALL {
                 return Err("nœud pas à jour : synchronisation en cours".into());
             }

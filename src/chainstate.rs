@@ -18,6 +18,8 @@ use crate::store::HeaderSink;
 /// Blocs gardés en mémoire hors de la chaîne active (en attente de leur parent, ou d'une
 /// branche concurrente) ; les plus anciens sont oubliés au-delà.
 pub const MAX_SIDE_BLOCKS: usize = 128;
+/// Temps passé au plus à revérifier le mempool après une réorganisation.
+const MAX_MEMPOOL_RECHECK: std::time::Duration = std::time::Duration::from_secs(1);
 /// Hashes de blocs manquants signalés au plus par `missing_blocks`.
 pub const MAX_MISSING: usize = 128;
 
@@ -126,9 +128,9 @@ pub fn add_block(node: &mut LocalNode, block: Block) -> Result<BlockOutcome, Blo
     }
     node.side_blocks.insert(block);
     let change = match activate_best_chain(node) {
-        // La meilleure branche attend des blocs (peut-être jamais fournis) : la branche de ce
-        // bloc, si elle est complète, vaut mieux que la chaîne active.
-        Err(BlockReject::Missing(m)) => match activate_branch(node, &hash)? {
+        // La meilleure branche attend des blocs (peut-être jamais fournis) : une branche
+        // complète de plus de travail que la chaîne active vaut mieux que rien.
+        Err(BlockReject::Missing(m)) => match activate_available_branch(node)? {
             Some(change) => change,
             None => return Err(BlockReject::Missing(m)),
         },
@@ -196,29 +198,23 @@ pub fn activate_best_chain(node: &mut LocalNode) -> Result<TipChange, BlockRejec
     })
 }
 
-/// Active la branche qui mène à `tip` si elle a plus de travail que la chaîne active et que
-/// tous ses blocs sont là ; `None` sinon.
-fn activate_branch(node: &mut LocalNode, tip: &Hash256) -> Result<Option<TipChange>, BlockReject> {
+/// Active, parmi les branches dont tous les blocs sont là, celle de plus grand travail si elle
+/// dépasse la chaîne active ; `None` sinon.
+fn activate_available_branch(node: &mut LocalNode) -> Result<Option<TipChange>, BlockReject> {
     let old_tip = node.tree.active_tip();
-    if node.tree.work(tip) <= node.tree.work(&old_tip) {
-        return Ok(None);
-    }
-    let mut path = Vec::new();
-    let mut cur = *tip;
-    let fork_h = loop {
-        let Some(h) = node.tree.height_of(&cur) else {
-            return Ok(None);
-        };
-        if node.tree.active_hash_at(h) == Some(cur) {
-            break h;
+    let mut work = node.tree.work(&old_tip);
+    let mut found = None;
+    for tip in node.side_blocks.map.keys() {
+        if node.tree.work(tip) > work {
+            if let Some(branch) = available_branch(node, tip) {
+                work = node.tree.work(tip);
+                found = Some(branch);
+            }
         }
-        let Some(b) = node.side_blocks.get(&cur) else {
-            return Ok(None);
-        };
-        path.push(cur);
-        cur = b.header.prev_block;
+    }
+    let Some((fork_h, path)) = found else {
+        return Ok(None);
     };
-    path.reverse();
     let (disconnected, connected) = switch_to(node, fork_h, &path)?;
     Ok(Some(TipChange {
         old_tip,
@@ -226,6 +222,43 @@ fn activate_branch(node: &mut LocalNode, tip: &Hash256) -> Result<Option<TipChan
         disconnected,
         connected,
     }))
+}
+
+/// Hauteur de fork et blocs à connecter pour atteindre `tip`, s'ils sont tous là.
+fn available_branch(node: &LocalNode, tip: &Hash256) -> Option<(u32, Vec<Hash256>)> {
+    let mut path = Vec::new();
+    let mut cur = *tip;
+    loop {
+        let h = node.tree.height_of(&cur)?;
+        if node.tree.active_hash_at(h) == Some(cur) {
+            path.reverse();
+            return Some((h, path));
+        }
+        let b = node.side_blocks.get(&cur)?;
+        path.push(cur);
+        cur = b.header.prev_block;
+    }
+}
+
+/// Blocs manquants (au plus `max`) de la branche `tip`, si elle a plus de travail que la chaîne
+/// active sans faire partie de la meilleure chaîne (celle-ci : `missing_blocks`).
+pub fn missing_on_branch(node: &LocalNode, tip: &Hash256, max: usize) -> Vec<Hash256> {
+    let active = node.tree.active_tip();
+    let on_best = node
+        .tree
+        .height_of(tip)
+        .is_none_or(|h| node.tree.best_hash_at(h) == Some(*tip));
+    if on_best || node.tree.work(tip) <= node.tree.work(&active) {
+        return vec![];
+    }
+    let Some((_, path)) = node.tree.branch_from(&active, tip) else {
+        return vec![];
+    };
+    path.into_iter()
+        .take(max + MAX_SIDE_BLOCKS)
+        .filter(|h| !node.side_blocks.contains(h))
+        .take(max)
+        .collect()
 }
 
 /// Lit le bloc actif de hauteur `h`.
@@ -329,7 +362,11 @@ fn switch_to(
         let mtp = HeaderHistory::median_time_past(headers, height);
         let kept = mempool.take_ordered();
         let returned = old_blocks.iter().rev().flat_map(|b| b.txs.iter().skip(1));
+        let start = std::time::Instant::now();
         for tx in returned.cloned().chain(kept) {
+            if start.elapsed() > MAX_MEMPOOL_RECHECK {
+                break; // le reste est oublié : le verrou du nœud ne doit pas rester tenu
+            }
             let _ = mempool.accept_tx(tx, &mut UtxoReadView(utxo), height, mtp);
         }
     }
@@ -511,6 +548,33 @@ mod tests {
             assert_consistent(&mut n, &tip, 4 + i);
         }
         assert_eq!(n.tree.best_tip(), tip, "à égalité, la chaîne connectée");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn complete_branch_activated_out_of_order_despite_withheld_best() {
+        let dir = temp_dir("outoforder");
+        let mut n = open_node(&dir).unwrap();
+        let base = *grow(&mut n, g(), 3, 1).last().unwrap();
+        let mut extend = |tag: u8, count: usize| {
+            let mut tip = base;
+            let mut out = Vec::new();
+            for _ in 0..count {
+                let b = block_on(&n, &tip, vec![], tag);
+                tip = b.header.hash();
+                n.tree
+                    .accept_header(b.header, crate::consensus::now())
+                    .unwrap();
+                out.push(b);
+            }
+            out
+        };
+        extend(9, 3); // jamais fournis
+        let good = extend(1, 2);
+        let tip = good[1].header.hash();
+        assert!(add_block(&mut n, good[1].clone()).is_err());
+        add_block(&mut n, good[0].clone()).unwrap();
+        assert_consistent(&mut n, &tip, 5);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

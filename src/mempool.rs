@@ -344,10 +344,33 @@ impl Mempool {
 
     /// Vide le mempool et rend ses transactions, les parents avant leurs enfants.
     pub fn take_ordered(&mut self) -> Vec<Transaction> {
-        let ordered = self.select_for_block(usize::MAX, i64::MAX);
-        self.entries.clear();
         self.spent.clear();
-        ordered.into_iter().map(|e| e.tx).collect()
+        let mut entries = std::mem::take(&mut self.entries);
+        let mut waiting: HashMap<Hash256, usize> = HashMap::new();
+        let mut children: HashMap<Hash256, Vec<Hash256>> = HashMap::new();
+        let mut ready = Vec::new();
+        for e in entries.values() {
+            if e.depends.is_empty() {
+                ready.push(e.txid);
+            } else {
+                waiting.insert(e.txid, e.depends.len());
+                for d in &e.depends {
+                    children.entry(*d).or_default().push(e.txid);
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(entries.len());
+        while let Some(txid) = ready.pop() {
+            for c in children.remove(&txid).unwrap_or_default() {
+                let left = waiting.get_mut(&c).unwrap();
+                *left -= 1;
+                if *left == 0 {
+                    ready.push(c);
+                }
+            }
+            out.extend(entries.remove(&txid).map(|e| e.tx));
+        }
+        out
     }
 
     /// Retire du mempool les transactions confirmées dans `block` et leurs conflits.
@@ -492,6 +515,46 @@ mod tests {
 
         let _ = prev_val;
         (tx, spk_prev)
+    }
+
+    #[test]
+    fn take_ordered_is_linear_and_puts_parents_first() {
+        // Longue chaîne de dépendances, les enfants aux frais les plus élevés (pire cas).
+        let n = 20_000u32;
+        let id = |i: u32| {
+            let mut h = [0u8; 32];
+            h[..4].copy_from_slice(&i.to_le_bytes());
+            h
+        };
+        let mut m = Mempool::new();
+        for i in 0..n {
+            let tx = Transaction {
+                version: 2,
+                inputs: vec![],
+                outputs: vec![],
+                witnesses: vec![],
+                lock_time: i,
+            };
+            m.entries.insert(
+                id(i),
+                MempoolEntry {
+                    txid: id(i),
+                    tx,
+                    fee: i as i64,
+                    weight: 4,
+                    vsize: 1,
+                    sigops_cost: 0,
+                    time_added: 0,
+                    depends: if i == 0 { vec![] } else { vec![id(i - 1)] },
+                },
+            );
+        }
+        let t0 = std::time::Instant::now();
+        let order: Vec<u32> = m.take_ordered().iter().map(|t| t.lock_time).collect();
+        assert_eq!(order, (0..n).collect::<Vec<_>>());
+        assert!(m.is_empty());
+        let took = t0.elapsed();
+        assert!(took < std::time::Duration::from_millis(500), "{took:?}");
     }
 
     #[test]

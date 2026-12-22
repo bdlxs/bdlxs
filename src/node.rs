@@ -323,21 +323,34 @@ mod tests {
         let (node, mut src) = source(&dir);
         {
             let mut n = node.lock().unwrap();
-            let tip = n.tree.active_tip();
-            let b = crate::chainstate::testutil::block_on(&n, &tip, vec![], 9);
-            n.tree
-                .accept_header(b.header, crate::consensus::now())
-                .unwrap();
+            let mut tip = n.tree.active_tip();
+            for _ in 0..3 {
+                let b = crate::chainstate::testutil::block_on(&n, &tip, vec![], 9);
+                tip = b.header.hash();
+                n.tree
+                    .accept_header(b.header, crate::consensus::now())
+                    .unwrap();
+            }
         }
         assert!(src.get_block_template().is_err());
         {
             let mut n = node.lock().unwrap();
             let w = n.sync_watch.as_mut().unwrap();
-            w.2 -= crate::mining::SYNC_STALL + Duration::from_secs(1);
+            w.1 -= crate::mining::SYNC_STALL + Duration::from_secs(1);
         }
         assert_eq!(src.get_block_template().unwrap().height, 1);
         let b = mine_block(&mut src, 0);
         src.submit_block(&b).unwrap();
+        // Ni un bloc miné ici ni un en-tête retenu de plus ne relancent l'attente.
+        assert_eq!(src.get_block_template().unwrap().height, 2);
+        {
+            let mut n = node.lock().unwrap();
+            let tip = n.tree.best_tip();
+            let b = crate::chainstate::testutil::block_on(&n, &tip, vec![], 9);
+            n.tree
+                .accept_header(b.header, crate::consensus::now())
+                .unwrap();
+        }
         assert_eq!(src.get_block_template().unwrap().height, 2);
         let _ = std::fs::remove_dir_all(&dir);
     }

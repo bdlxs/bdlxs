@@ -110,15 +110,14 @@ fn random_nonce() -> u64 {
     h.finish()
 }
 
-/// Pointe active = meilleure connue, et récente (sauf en regtest, aux dates figées) :
-/// synchronisé (annonces et transactions).
+/// Pointe active récente (sauf en regtest, aux dates figées) : synchronisé (annonces et
+/// transactions). Des en-têtes meilleurs dont les blocs manquent n'y changent rien : sinon un
+/// pair qui les retient empêcherait d'annoncer les blocs minés ici.
 fn synced(n: &LocalNode) -> bool {
-    let tip = n.tree.active_tip();
-    let recent = crate::params::chain().network == crate::params::Network::Regtest
+    crate::params::chain().network == crate::params::Network::Regtest
         || n.tree
-            .get(&tip)
-            .is_some_and(|h| h.time.saturating_add(RECENT_TIP) >= crate::consensus::now());
-    n.tree.best_tip() == tip && recent
+            .get(&n.tree.active_tip())
+            .is_some_and(|h| h.time.saturating_add(RECENT_TIP) >= crate::consensus::now())
 }
 
 impl Protocol {
@@ -411,10 +410,10 @@ impl Protocol {
     /// Demande les blocs manquants de la meilleure branche aux pairs qui les ont, au plus
     /// `BLOCKS_IN_FLIGHT_PER_PEER` en vol par pair.
     fn request_blocks(&mut self, n: &LocalNode, now: Instant) -> Vec<Action> {
-        let missing = chainstate::missing_blocks(n, MAX_MISSING);
-        if missing.is_empty() {
+        if n.tree.best_tip() == n.tree.active_tip() {
             return vec![];
         }
+        let missing = chainstate::missing_blocks(n, MAX_MISSING);
         let already: HashSet<Hash256> = self
             .peers
             .values()
@@ -449,6 +448,26 @@ impl Protocol {
                     .in_flight
                     .insert(hash, now);
                 asks.entry(pid).or_default().push(Inv {
+                    kind: InvKind::Block,
+                    hash,
+                });
+            }
+        }
+        // Pairs sans rien à fournir de la meilleure branche : leur propre branche, si elle
+        // dépasse notre chaîne active (la meilleure peut n'être que des en-têtes retenus).
+        for pid in &ids {
+            let p = &self.peers[pid];
+            if !p.handshake_done || p.closing || !p.in_flight.is_empty() {
+                continue;
+            }
+            let Some(tip) = p.best_known else { continue };
+            for hash in chainstate::missing_on_branch(n, &tip, BLOCKS_IN_FLIGHT_PER_PEER) {
+                if self.peers.values().any(|p| p.in_flight.contains_key(&hash)) {
+                    continue;
+                }
+                let p = self.peers.get_mut(pid).unwrap();
+                p.in_flight.insert(hash, now);
+                asks.entry(*pid).or_default().push(Inv {
                     kind: InvKind::Block,
                     hash,
                 });
@@ -991,6 +1010,50 @@ mod tests {
             witnesses: vec![],
             lock_time: 0,
         }
+    }
+
+    #[test]
+    fn withheld_headers_stop_neither_downloads_nor_announces() {
+        let mut a = side("withheld", 3);
+        let t = Instant::now();
+        handshake(&mut a, 1, "203.0.113.5:5000", t);
+        handshake(&mut a, 2, "203.0.113.6:5000", t);
+        a.proto.on_message(&a.node, 2, NetMsg::SendHeaders, t);
+        let (hidden, honest, ours) = {
+            let mut n = a.node.lock().unwrap();
+            let base = n.tree.active_tip();
+            let first = block_on(&n, &base, vec![], 9).header;
+            n.tree
+                .accept_header(first, crate::consensus::now())
+                .unwrap();
+            let second = block_on(&n, &first.hash(), vec![], 9).header;
+            let honest = block_on(&n, &base, vec![], 2);
+            (vec![first, second], honest, block_on(&n, &base, vec![], 1))
+        };
+        a.proto.on_message(&a.node, 1, NetMsg::Headers(hidden), t);
+        // Le pair 2 propose une autre branche, meilleure que la nôtre : demandée aussi.
+        let acts = a
+            .proto
+            .on_message(&a.node, 2, NetMsg::Headers(vec![honest.header]), t);
+        assert!(
+            acts.contains(&Action::Send(
+                2,
+                NetMsg::GetData(vec![Inv {
+                    kind: InvKind::Block,
+                    hash: honest.header.hash()
+                }])
+            )),
+            "{acts:?}"
+        );
+        // Un bloc miné ici est annoncé tout de suite.
+        LocalTemplateSource::new(Arc::clone(&a.node))
+            .submit_block(&ours)
+            .unwrap();
+        let acts = a.proto.on_local_block(&a.node);
+        assert!(
+            acts.contains(&Action::Send(2, NetMsg::Headers(vec![ours.header]))),
+            "{acts:?}"
+        );
     }
 
     #[test]
