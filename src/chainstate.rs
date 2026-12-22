@@ -10,10 +10,10 @@ use std::collections::{HashMap, VecDeque};
 use crate::block::Block;
 use crate::consensus::check_block_consensus;
 use crate::header::Hash256;
-use crate::headertree::{HeaderReject, HeaderTree};
+use crate::headertree::HeaderReject;
 use crate::mining::{LocalNode, UtxoReadView};
 use crate::pow::HeaderHistory;
-use crate::sync::HeaderSink;
+use crate::store::HeaderSink;
 
 /// Blocs gardés en mémoire hors de la chaîne active (en attente de leur parent, ou d'une
 /// branche concurrente) ; les plus anciens sont oubliés au-delà.
@@ -96,18 +96,8 @@ impl BlockCache {
     }
 }
 
-/// Reconstruit l'arbre si `headers.dat` a changé sans lui (ancien client de synchronisation).
-fn resync_tree_if_stale(node: &mut LocalNode) -> Result<(), BlockReject> {
-    if node.tree.active_tip() != node.headers.tip_hash() {
-        node.tree = HeaderTree::from_store(&mut node.headers)
-            .map_err(|e| BlockReject::Storage(format!("headers.dat : {e}")))?;
-    }
-    Ok(())
-}
-
 /// Ajoute un bloc reçu (pair ou Stratum) et active la meilleure chaîne.
 pub fn add_block(node: &mut LocalNode, block: Block) -> Result<BlockOutcome, BlockReject> {
-    resync_tree_if_stale(node)?;
     block
         .check_basic()
         .map_err(|e| BlockReject::Invalid(format!("check_basic: {e}")))?;
@@ -435,7 +425,7 @@ mod tests {
     use crate::mining::{LocalTemplateSource, TemplateSource};
     use crate::node::open_node;
     use crate::params;
-    use crate::sync::HeaderSink;
+    use crate::store::HeaderSink;
     use crate::tx::{OutPoint, Transaction, TxIn, TxOut};
     use std::sync::{Arc, Mutex};
 

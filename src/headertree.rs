@@ -6,8 +6,8 @@ use std::io;
 use crate::consensus::check_header_contextual;
 use crate::header::{BlockHeader, Hash256};
 use crate::pow::{HeaderHistory, U256};
+use crate::store::HeaderSink;
 use crate::store::HeaderStore;
-use crate::sync::HeaderSink;
 
 /// En-têtes gardés au plus hors de la meilleure chaîne.
 pub const MAX_SIDE_HEADERS: usize = 20_000;
@@ -843,8 +843,8 @@ mod tests {
 
     #[test]
     fn from_store_loads_active_chain() {
+        use crate::store::HeaderSink;
         use crate::store::HeaderStore;
-        use crate::sync::HeaderSink;
         let dir = std::env::temp_dir().join(format!("monnaie-tree-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

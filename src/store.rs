@@ -7,7 +7,6 @@
 
 use crate::header::{BlockHeader, Hash256};
 use crate::params;
-use crate::sync::HeaderSink;
 use crate::utxo::BlockUndo;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
@@ -22,6 +21,16 @@ fn bad(msg: &str) -> io::Error {
 // ---------------------------------------------------------------------------------------------
 
 const HDR_MAGIC: &[u8; 8] = b"MNAHDR01";
+
+/// Conteneur d'en-têtes de la chaîne active (indexé par hauteur).
+pub trait HeaderSink {
+    fn height(&self) -> u32;
+    fn tip_hash(&self) -> Hash256;
+    fn locator(&self) -> Vec<Hash256>;
+    /// Revient au bloc `hash` s'il est connu ; `false` si le point de fork est introuvable.
+    fn rewind_to(&mut self, hash: &Hash256) -> bool;
+    fn push(&mut self, h: BlockHeader, hash: Hash256) -> Result<(), String>;
+}
 
 pub struct HeaderStore {
     file: File,

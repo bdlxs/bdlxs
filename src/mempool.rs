@@ -3,7 +3,6 @@
 use crate::block::Block;
 use crate::header::Hash256;
 use crate::params;
-use crate::peer::Peer;
 use crate::script::{
     self, tx_sigop_cost, CONSENSUS_FLAGS, DISCOURAGE_NOPS, LOW_S, MINIMALDATA, MINIMALIF,
     NULLDUMMY, NULLFAIL, SIGPUSHONLY, STRICTENC, WITNESS_PUBKEYTYPE,
@@ -417,17 +416,6 @@ impl Mempool {
             }
         }
         selected
-    }
-}
-
-/// Annonce un `txid` aux pairs connectés via un message `inv` (type `MSG_TX = 1`).
-pub fn relay_tx_inv(peers: &mut [Peer], txid: &Hash256) {
-    let mut payload = Vec::with_capacity(37);
-    payload.push(1); // varint count = 1
-    payload.extend_from_slice(&1u32.to_le_bytes()); // MSG_TX
-    payload.extend_from_slice(txid);
-    for peer in peers {
-        let _ = peer.send("inv", &payload);
     }
 }
 

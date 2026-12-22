@@ -7,8 +7,8 @@ use crate::header::{compact_to_target, internal_to_hex, sha256d, Hash256};
 use crate::mempool::Mempool;
 use crate::params;
 use crate::pow::HeaderHistory;
+use crate::store::HeaderSink;
 use crate::store::{BlockStore, HeaderStore, UndoStore};
-use crate::sync::HeaderSink;
 use crate::tx::{OutPoint, Transaction};
 use crate::utxo::{Coin, ConnectError};
 use crate::utxo_db::UtxoDb;
@@ -65,9 +65,7 @@ pub struct LocalNode {
     pub side_blocks: crate::chainstate::BlockCache,
     /// Blocs acceptés localement (minés ici) qu'il reste à diffuser aux pairs.
     pub pending_relay: Vec<Block>,
-    /// Fin du dernier cycle de synchro réussi ; `None` tant que le nœud n'a jamais atteint la pointe.
-    pub synced_at: Option<std::time::Instant>,
-    /// Aucun pair configuré : le nœud mine seul et fournit des templates sans attendre de synchro.
+    /// Ni pair configuré ni écoute : mode solo de l'étape 1 (aucun thread réseau).
     pub solo: bool,
 }
 
@@ -91,10 +89,6 @@ impl crate::utxo::CoinMap for UtxoReadView<'_> {
 pub const MAX_RPC_BODY: usize = 4 * 1024 * 1024;
 /// Nombre maximal de scripts par appel `listunspent`.
 pub const MAX_LISTUNSPENT_SCRIPTS: usize = 100;
-
-/// Au-delà de cette durée sans cycle de synchro réussi, on refuse de fournir des templates
-/// (on risquerait de miner sur une pointe périmée).
-pub const MAX_SYNC_AGE_SECS: u64 = 120;
 
 pub struct LocalTemplateSource {
     pub node: Arc<Mutex<LocalNode>>,
@@ -131,14 +125,10 @@ impl TemplateSource for LocalTemplateSource {
         let mut n = self.node.lock().unwrap();
         let prev_h = HeaderSink::height(&n.headers);
         let prev_hash = n.headers.tip_hash();
-        match n.synced_at {
-            _ if n.solo => {}
-            Some(t) if t.elapsed().as_secs() <= MAX_SYNC_AGE_SECS => {}
-            _ => {
-                return Err(
-                    "nœud pas à jour : synchronisation en cours ou pairs injoignables".into(),
-                )
-            }
+        // Garde d'IBD : on ne mine que sur la meilleure chaîne connue. Sans pair joignable,
+        // la chaîne locale est la meilleure connue et les templates restent servis.
+        if n.tree.best_tip() != n.tree.active_tip() {
+            return Err("nœud pas à jour : synchronisation en cours".into());
         }
         if n.utxo.height() != prev_h || n.utxo.tip() != prev_hash {
             return Err(format!(
@@ -360,16 +350,13 @@ pub(crate) fn dispatch_rpc(
                     }));
                 }
             };
-            let fresh = n.solo
-                || n.synced_at
-                    .map(|t| t.elapsed().as_secs() <= MAX_SYNC_AGE_SECS)
-                    .unwrap_or(false);
             Ok(json!({
                 "chain": chain_name(),
                 "blocks": n.utxo.height(),
                 "headers": HeaderSink::height(&n.headers),
                 "bestblockhash": internal_to_hex(&n.utxo.tip()),
-                "initialblockdownload": !fresh || n.utxo.height() != HeaderSink::height(&n.headers),
+                "initialblockdownload": n.tree.best_tip() != n.tree.active_tip()
+                    || n.utxo.height() != HeaderSink::height(&n.headers),
             }))
         }
         "getmempoolinfo" => {

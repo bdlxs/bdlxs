@@ -3,7 +3,11 @@ use monnaie::{header::internal_to_hex, node, params, pool::PoolConfig};
 use std::net::{SocketAddr, ToSocketAddrs};
 
 struct NodeArgs {
+    /// Écoute du Stratum (`--stratum`).
     listen: Option<String>,
+    /// Écoute P2P (`--listen`).
+    p2p_listen: Option<String>,
+    max_inbound: usize,
     payout: Option<String>,
     diff: f64,
     min_diff: f64,
@@ -17,6 +21,8 @@ impl Default for NodeArgs {
     fn default() -> Self {
         NodeArgs {
             listen: None,
+            p2p_listen: None,
+            max_inbound: node::DEFAULT_MAX_INBOUND,
             payout: None,
             diff: 1024.0,
             min_diff: monnaie::pool::DEFAULT_MIN_DIFFICULTY,
@@ -39,6 +45,15 @@ fn run_node(a: NodeArgs) {
             })
         })
         .collect();
+    let p2p_listen: Option<SocketAddr> = a.p2p_listen.as_deref().map(|l| {
+        l.parse().unwrap_or_else(|e| {
+            eprintln!(
+                "--listen {l} : {e} (attendu IP:PORT, par exemple 0.0.0.0:{})",
+                params::chain().p2p_port
+            );
+            std::process::exit(1)
+        })
+    });
     let stratum = a.listen.clone().map(|listen| {
         let payout_script = a
             .payout
@@ -61,6 +76,8 @@ fn run_node(a: NodeArgs) {
     let cfg = node::NodeConfig {
         data_dir: a.datadir.into(),
         peers,
+        listen: p2p_listen,
+        max_inbound: a.max_inbound,
         rpc_listen: a
             .rpc_listen
             .unwrap_or_else(|| format!("127.0.0.1:{}", params::chain().rpc_port)),
@@ -75,7 +92,8 @@ fn run_node(a: NodeArgs) {
 fn usage() -> ! {
     eprintln!(
         "usage : monnaie --node [--regtest] [--datadir DOSSIER] [--rpc-listen IP:PORT] \
-         [--stratum IP:PORT --payout ADRESSE --diff N --min-diff N] [--peer IP:PORT]...\n\
+         [--stratum IP:PORT --payout ADRESSE --diff N --min-diff N]\n\
+         \x20              [--listen IP:PORT] [--max-inbound N] [--peer IP:PORT]...\n\
          \x20       monnaie --mine-genesis --main|--regtest --time UNIX --message TEXTE\n\
          \x20       monnaie wallet new|address|balance|send ADRESSE MONTANT [--regtest] [--datadir D] [--rpc IP:PORT]"
     );
@@ -170,6 +188,13 @@ fn main() {
             "--stratum" => a.listen = Some(val("--stratum")),
             "--payout" => a.payout = Some(val("--payout")),
             "--peer" => a.peers.push(val("--peer")),
+            "--listen" => a.p2p_listen = Some(val("--listen")),
+            "--max-inbound" => {
+                a.max_inbound = val("--max-inbound").parse().unwrap_or_else(|_| {
+                    eprintln!("--max-inbound attend un nombre");
+                    usage()
+                })
+            }
             "--min-diff" => {
                 a.min_diff = val("--min-diff").parse().unwrap_or_else(|_| {
                     eprintln!("--min-diff attend un nombre");

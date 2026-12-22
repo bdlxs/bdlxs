@@ -223,7 +223,7 @@ pub trait HeaderHistory {
 
 impl HeaderHistory for HeaderStore {
     fn height(&self) -> u32 {
-        use crate::sync::HeaderSink;
+        use crate::store::HeaderSink;
         HeaderSink::height(self)
     }
 
