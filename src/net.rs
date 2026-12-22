@@ -399,7 +399,7 @@ impl Shared {
         if let Some(c) = c {
             let _ = c.stream.shutdown(Shutdown::Both);
         }
-        self.proto.lock().unwrap().on_disconnected(id);
+        self.proto.lock().unwrap().on_disconnected(&self.node, id);
     }
 
     /// Une connexion sortante a échoué (voir `Protocol::on_connect_failed`).

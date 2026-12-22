@@ -78,9 +78,8 @@ pub struct HeaderTree {
     best_chain: Vec<Hash256>,
     next_seq: u64,
     max_side: usize,
-    /// Place accordée en plus à une branche dont le travail a été vérifié (`HeaderProbe`),
-    /// jusqu'à ce qu'elle devienne la meilleure.
-    extra_side: usize,
+    /// Longues branches vérifiées (`HeaderProbe`) en cours de livraison, une par pair.
+    grants: HashMap<u64, Grant>,
     /// Racines invalides, de la plus ancienne à la plus récente (descendants retirés).
     invalid_order: VecDeque<Hash256>,
     max_invalid: usize,
@@ -114,7 +113,7 @@ impl HeaderTree {
             best_chain: vec![hash],
             next_seq: 1,
             max_side: MAX_SIDE_HEADERS,
-            extra_side: 0,
+            grants: HashMap::new(),
             invalid_order: VecDeque::new(),
             max_invalid: MAX_INVALID_HEADERS,
             weakest: None,
@@ -177,7 +176,6 @@ impl HeaderTree {
                 self.best_chain.push(hash);
             } else {
                 follow(&self.entries, &mut self.best_chain, hash);
-                self.extra_side = 0;
             }
         }
         hash
@@ -225,6 +223,11 @@ impl HeaderTree {
         self.weakest = None;
     }
 
+    /// Pointe d'une branche accordée : ni elle ni ses ancêtres ne sont évincés.
+    fn is_pinned(&self, hash: &Hash256) -> bool {
+        self.grants.values().any(|g| g.next == *hash)
+    }
+
     fn weakest_leaf(&mut self) -> Option<(Hash256, U256)> {
         if let Some(cached) = self.weakest {
             return cached;
@@ -243,7 +246,7 @@ impl HeaderTree {
             if !is_leaf || e.invalid || *hash == self.best || Some(hash) == except {
                 continue;
             }
-            if self.active.get(e.height as usize) == Some(hash) {
+            if self.active.get(e.height as usize) == Some(hash) || self.is_pinned(hash) {
                 continue;
             }
             if weakest.is_none_or(|(_, w)| e.work < w) {
@@ -272,8 +275,8 @@ impl HeaderTree {
     }
 
     /// Ramène les en-têtes latéraux à `max_side`, les branches de plus faible travail d'abord,
-    /// sans toucher à la chaîne active ni à `keep` et ses ancêtres. Un seul parcours de l'arbre.
-    fn evict_side(&mut self, keep: &Hash256) {
+    /// sans toucher à la chaîne active ni aux branches accordées. Un seul parcours de l'arbre.
+    fn evict_side(&mut self) {
         if self.side_count() <= self.max_side {
             return;
         }
@@ -282,7 +285,7 @@ impl HeaderTree {
         let evictable = |t: &Self, hash: &Hash256, e: &Entry| {
             !e.invalid
                 && *hash != t.best
-                && hash != keep
+                && !t.is_pinned(hash)
                 && t.active.get(e.height as usize) != Some(hash)
         };
         let mut leaves: BinaryHeap<Reverse<(U256, Hash256)>> = self
@@ -307,6 +310,42 @@ impl HeaderTree {
 
     /// Vérifie l'en-tête dans le contexte de sa propre branche puis l'ajoute.
     pub fn accept_header(&mut self, h: BlockHeader, now: u32) -> Result<Accepted, HeaderReject> {
+        self.accept(h, now, false)
+    }
+
+    /// Comme `accept_header`, pour un en-tête envoyé par `peer` : la suite de la branche qui lui
+    /// a été accordée entre même si l'arbre est plein.
+    pub fn accept_header_from(
+        &mut self,
+        peer: u64,
+        h: BlockHeader,
+        now: u32,
+    ) -> Result<Accepted, HeaderReject> {
+        let hash = h.hash();
+        let expected = match self.grants.get(&peer) {
+            Some(g) if g.next == h.prev_block && g.delivered < g.count => Some(g.allows(&hash)),
+            _ => None,
+        };
+        if expected == Some(false) {
+            self.release(peer); // ce n'est pas la branche vérifiée
+        }
+        let granted = expected == Some(true);
+        let res = self.accept(h, now, granted);
+        if granted && res.is_ok() {
+            let g = self.grants.get_mut(&peer).unwrap();
+            g.next = hash;
+            g.delivered += 1;
+            self.weakest = None;
+        }
+        res
+    }
+
+    fn accept(
+        &mut self,
+        h: BlockHeader,
+        now: u32,
+        granted: bool,
+    ) -> Result<Accepted, HeaderReject> {
         let hash = h.hash();
         if let Some(e) = self.entries.get(&hash) {
             return if e.invalid {
@@ -329,8 +368,9 @@ impl HeaderTree {
             "time-too-new" => HeaderReject::TimeTooNew,
             e => HeaderReject::Invalid(e),
         })?;
-        if h.prev_block != self.best
-            && self.side_count() >= self.max_side + self.extra_side
+        if !granted
+            && h.prev_block != self.best
+            && self.side_count() >= self.max_side
             && !self.evict_weakest_leaf(work, &h.prev_block)
         {
             return Err(HeaderReject::TooManySideHeaders);
@@ -349,23 +389,40 @@ impl HeaderTree {
             work: e.work,
             tip: *from,
             count: 0,
+            checkpoints: Vec::new(),
         })
     }
 
-    /// La branche suivie a plus de travail que la meilleure chaîne connue : la place de la
-    /// garder est accordée. Son travail est réel (chaque preuve a été vérifiée) : un pair ne
-    /// peut pas remplir la mémoire avec des en-têtes faciles à produire.
-    pub fn allow_probed(&mut self, probe: &HeaderProbe) -> bool {
+    /// Si la branche suivie a plus de travail que la meilleure chaîne connue, `peer` peut la
+    /// livrer en entier, même si l'arbre est plein. Ce droit remplace son précédent, et ne vaut
+    /// que pour cette branche : un pair ne peut ni y mettre d'autres en-têtes, faciles à
+    /// produire, ni gêner la branche accordée à un autre.
+    pub fn grant(&mut self, peer: u64, probe: &HeaderProbe) -> bool {
         let better = probe.work > self.entries[&self.best].work;
-        if better {
-            // La place accordée avant est d'abord reprise : montrer sans cesse la même branche
-            // ne fait pas grossir l'arbre. Peut rester au-dessus de la limite ce qui ne se retire
-            // pas : la chaîne active et la branche que celle-ci prolonge.
-            self.evict_side(&probe.start);
-            let need = self.side_count() + probe.count;
-            self.extra_side = need.saturating_sub(self.max_side);
+        if better && self.entries.contains_key(&probe.start) {
+            let mut checkpoints = probe.checkpoints.clone();
+            checkpoints.push(probe.tip);
+            self.grants.insert(
+                peer,
+                Grant {
+                    next: probe.start,
+                    delivered: 0,
+                    count: probe.count,
+                    checkpoints,
+                },
+            );
+            self.weakest = None;
+            self.evict_side(); // reste d'une branche accordée avant et non finie
         }
         better
+    }
+
+    /// Fin du droit de `peer` (déconnecté, ou branche différente de celle vérifiée).
+    pub fn release(&mut self, peer: u64) {
+        if self.grants.remove(&peer).is_some() {
+            self.weakest = None;
+            self.evict_side();
+        }
     }
 
     pub fn best_tip(&self) -> Hash256 {
@@ -667,6 +724,32 @@ pub struct HeaderProbe {
     height: u32,
     work: U256,
     count: usize,
+    /// Hash d'un en-tête sur `CHECK_EVERY`, pour reconnaître la branche à la livraison.
+    checkpoints: Vec<Hash256>,
+}
+
+const CHECK_EVERY: usize = 64;
+
+/// Droit d'un pair de livrer une longue branche déjà vérifiée.
+struct Grant {
+    /// Dernier en-tête livré (au début : le point de départ de la branche).
+    next: Hash256,
+    delivered: usize,
+    count: usize,
+    /// Ceux du `HeaderProbe`, puis la pointe de la branche.
+    checkpoints: Vec<Hash256>,
+}
+
+impl Grant {
+    /// `hash` peut être le prochain en-tête de la branche vérifiée.
+    fn allows(&self, hash: &Hash256) -> bool {
+        let n = self.delivered + 1;
+        if n == self.count {
+            self.checkpoints.last() == Some(hash)
+        } else {
+            n % CHECK_EVERY != 0 || self.checkpoints.get(n / CHECK_EVERY - 1) == Some(hash)
+        }
+    }
 }
 
 impl HeaderProbe {
@@ -682,6 +765,9 @@ impl HeaderProbe {
         self.work = self.work.add(block_work(h.bits));
         self.tip = h.hash();
         self.count += 1;
+        if self.count % CHECK_EVERY == 0 {
+            self.checkpoints.push(self.tip);
+        }
         self.recent.push_front(*h);
         self.recent.truncate(CONTEXT as usize);
         Ok(())
@@ -1089,11 +1175,11 @@ mod tests {
         for h in extend(&mut other, g(), 11, 2) {
             probe.push(other.get(&h).unwrap(), NOW).unwrap();
         }
-        assert!(tree.allow_probed(&probe));
+        assert!(tree.grant(1, &probe));
         for h in 1..=11 {
             let hash = other.best_hash_at(h).unwrap();
             let header = *other.get(&hash).unwrap();
-            tree.accept_header(header, NOW).unwrap();
+            tree.accept_header_from(1, header, NOW).unwrap();
         }
         assert_eq!(tree.best_tip(), other.best_tip());
         // La première chaîne repart, de deux blocs.
@@ -1106,10 +1192,10 @@ mod tests {
         for h in &more {
             probe.push(longer.get(h).unwrap(), NOW).unwrap();
         }
-        assert!(tree.allow_probed(&probe));
+        assert!(tree.grant(1, &probe));
         for h in &more {
             let header = *longer.get(h).unwrap();
-            assert_eq!(tree.accept_header(header, NOW), Ok(Accepted::New));
+            assert_eq!(tree.accept_header_from(1, header, NOW), Ok(Accepted::New));
         }
         assert_eq!(tree.best_tip(), more[1]);
     }
@@ -1129,11 +1215,11 @@ mod tests {
             for h in &b {
                 probe.push(other.get(h).unwrap(), NOW).unwrap();
             }
-            assert!(tree.allow_probed(&probe));
+            assert!(tree.grant(1, &probe));
             loop {
                 let h = child(&tree, &g(), 60, tag);
                 tag += 1;
-                if tree.accept_header(h, NOW).is_err() {
+                if tree.accept_header_from(1, h, NOW).is_err() {
                     break;
                 }
             }
@@ -1146,10 +1232,71 @@ mod tests {
         for h in &b {
             probe.push(other.get(h).unwrap(), NOW).unwrap();
         }
-        assert!(tree.allow_probed(&probe));
+        assert!(tree.grant(1, &probe));
         for h in &b {
-            tree.accept_header(*other.get(h).unwrap(), NOW).unwrap();
+            tree.accept_header_from(1, *other.get(h).unwrap(), NOW)
+                .unwrap();
         }
         assert_eq!(tree.best_tip(), b[6]);
+    }
+
+    /// Branche de `n` en-têtes depuis le genesis, et sa vérification faite dans `tree`.
+    fn probed(tree: &HeaderTree, n: usize, tag: u8) -> (Vec<BlockHeader>, HeaderProbe) {
+        let mut other = HeaderTree::new_genesis();
+        let mut probe = tree.probe(&g()).unwrap();
+        let hs: Vec<BlockHeader> = extend(&mut other, g(), n, tag)
+            .iter()
+            .map(|h| *other.get(h).unwrap())
+            .collect();
+        for h in &hs {
+            probe.push(h, NOW).unwrap();
+        }
+        (hs, probe)
+    }
+
+    #[test]
+    fn peers_do_not_disturb_each_others_long_branch() {
+        let mut tree = HeaderTree::new_genesis();
+        tree.set_max_side(3);
+        extend(&mut tree, g(), 6, 1);
+        let (good, good_probe) = probed(&tree, 9, 2);
+        let (bad, bad_probe) = probed(&tree, 7, 3);
+        assert!(tree.grant(1, &good_probe));
+        // À chaque en-tête livré par le premier pair, le second montre sa propre branche.
+        for h in &good {
+            assert!(tree.accept_header_from(1, *h, NOW).is_ok());
+            if tree.grant(2, &bad_probe) {
+                let _ = tree.accept_header_from(2, bad[0], NOW);
+            }
+        }
+        assert_eq!(tree.best_tip(), good[8].hash());
+    }
+
+    #[test]
+    fn grant_only_covers_the_verified_branch() {
+        // Une fois le droit obtenu, le pair livre une autre branche, sans valeur.
+        let mut tree = HeaderTree::new_genesis();
+        tree.set_max_side(3);
+        let a = extend(&mut tree, g(), 200, 1);
+        for tag in 10..14 {
+            let (_, probe) = probed(&tree, 201, 2);
+            assert!(tree.grant(1, &probe));
+            let (junk, _) = probed(&tree, 100, tag);
+            let taken = junk
+                .iter()
+                .take_while(|h| tree.accept_header_from(1, **h, NOW).is_ok())
+                .count();
+            assert!(taken < CHECK_EVERY, "{taken}");
+            assert!(tree.side_count() <= 3, "{}", tree.side_count());
+        }
+        assert_eq!(tree.best_tip(), a[199]);
+        // Pair parti en pleine livraison : la place est rendue.
+        let (hs, probe) = probed(&tree, 201, 2);
+        assert!(tree.grant(1, &probe));
+        for h in &hs[..150] {
+            tree.accept_header_from(1, *h, NOW).unwrap();
+        }
+        tree.release(1);
+        assert!(tree.side_count() <= 3, "{}", tree.side_count());
     }
 }

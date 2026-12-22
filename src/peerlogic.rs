@@ -262,7 +262,8 @@ impl Protocol {
         vec![Action::Send(id, v)]
     }
 
-    pub fn on_disconnected(&mut self, id: PeerId) {
+    pub fn on_disconnected(&mut self, node: &Mutex<LocalNode>, id: PeerId) {
+        node.lock().unwrap().tree.release(id);
         if let Some(p) = self.peers.remove(&id) {
             if !p.inbound && !p.handshake_done {
                 // Il accepte la connexion mais ce n'est pas un nœud (ou il n'a pas de place).
@@ -452,7 +453,10 @@ impl Protocol {
                 Err(_) => return vec![],
             }
         }
-        let locator = if n.tree.allow_probed(&probe) {
+        let locator = if n.tree.get(&probe.start).is_none() {
+            // Point de départ évincé entre-temps : tout reprendre.
+            n.tree.locator(&n.tree.best_tip())
+        } else if n.tree.grant(id, &probe) {
             n.tree.locator(&probe.start)
         } else if full {
             let locator = vec![probe.tip, probe.start];
@@ -496,7 +500,7 @@ impl Protocol {
         let mut last = None;
         let mut too_long = None;
         for (i, h) in hs.iter().enumerate() {
-            match n.tree.accept_header(*h, now_s) {
+            match n.tree.accept_header_from(id, *h, now_s) {
                 Ok(_) => last = Some(h.hash()),
                 Err(HeaderReject::UnknownParent) => {
                     let p = self.peers.get_mut(&id).unwrap();
