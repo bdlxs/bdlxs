@@ -171,6 +171,8 @@ pub fn open_node(dir: &Path) -> Result<LocalNode, String> {
     }
     let undos = UndoStore::open(&dir.join("undo")).map_err(|e| format!("undo/ : {e}"))?;
     let utxo = UtxoDb::open(&dir.join("utxo.redb")).map_err(|e| format!("utxo.redb : {e}"))?;
+    let mut headers = headers;
+    reconcile_headers(&mut headers, &mut blocks, &utxo)?;
     Ok(LocalNode {
         headers,
         blocks,
@@ -181,6 +183,38 @@ pub fn open_node(dir: &Path) -> Result<LocalNode, String> {
         synced_at: None,
         solo: true,
     })
+}
+
+/// Remet les en-têtes au niveau de l'UTXO après un arrêt brutal : en-têtes perdus (pas encore
+/// écrits sur le disque) relus depuis les blocs, en-têtes en trop (bloc jamais connecté) retirés.
+/// Les en-têtes en avance sont donc re-téléchargés si des pairs sont configurés.
+fn reconcile_headers(
+    headers: &mut HeaderStore,
+    blocks: &mut BlockStore,
+    utxo: &UtxoDb,
+) -> Result<(), String> {
+    let target = utxo.height();
+    let have = HeaderSink::height(headers);
+    if have > target {
+        if !HeaderSink::rewind_to(headers, &utxo.tip()) {
+            return Err(format!("en-têtes incohérents avec l'UTXO (hauteur {target})"));
+        }
+        eprintln!("reprise : {} en-tête(s) non connecté(s) retiré(s)", have - target);
+    }
+    for h in HeaderSink::height(headers) + 1..=target {
+        let raw = blocks
+            .get(h)
+            .map_err(|e| format!("bloc {h} : {e}"))?
+            .ok_or_else(|| format!("bloc {h} absent : impossible de reconstruire les en-têtes"))?;
+        let b = Block::parse(&raw).map_err(|e| format!("bloc {h} illisible : {e}"))?;
+        HeaderSink::push(headers, b.header, b.header.hash())?;
+        eprintln!("reprise : en-tête {h} reconstruit depuis le bloc");
+    }
+    headers.flush().map_err(|e| format!("headers.dat : {e}"))?;
+    if headers.tip_hash() != utxo.tip() {
+        return Err("en-têtes incohérents avec l'UTXO (pointes différentes)".into());
+    }
+    Ok(())
 }
 
 /// Un cycle : en-têtes depuis un pair, puis blocs jusqu'à la pointe (réorgs comprises).
@@ -595,6 +629,46 @@ mod tests {
         let tpl = src.get_block_template().unwrap();
         assert_eq!(tpl.height, 6);
         assert_eq!(tpl.previousblockhash, tip);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restart_after_lost_headers_recovers() {
+        // Coupure de courant : le dernier en-tête n'a pas atteint le disque, l'UTXO si.
+        let dir = temp_dir("lostheaders");
+        {
+            let (_node, mut src) = source(&dir);
+            for i in 0..3 {
+                let b = mine_block(&mut src, i);
+                src.submit_block(&b).unwrap();
+            }
+        }
+        let path = dir.join("headers.dat");
+        let len = std::fs::metadata(&path).unwrap().len();
+        let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_len(len - 80).unwrap();
+        drop(f);
+        let (node, mut src) = source(&dir);
+        assert_eq!(HeaderSink::height(&node.lock().unwrap().headers), 3);
+        assert_eq!(src.get_block_template().unwrap().height, 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restart_after_unconnected_header_recovers() {
+        // Arrêt brutal entre l'écriture de l'en-tête et celle de l'UTXO.
+        let dir = temp_dir("extraheader");
+        {
+            let (node, mut src) = source(&dir);
+            let b = mine_block(&mut src, 0);
+            src.submit_block(&b).unwrap();
+            let extra = mine_block(&mut src, 1);
+            let mut n = node.lock().unwrap();
+            HeaderSink::push(&mut n.headers, extra.header, extra.header.hash()).unwrap();
+        }
+        let (node, mut src) = source(&dir);
+        assert_eq!(HeaderSink::height(&node.lock().unwrap().headers), 1);
+        assert_eq!(src.get_block_template().unwrap().height, 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
