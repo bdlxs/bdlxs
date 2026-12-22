@@ -26,7 +26,8 @@ pub struct VersionMsg {
     pub version: i32,
     pub services: u64,
     pub timestamp: i64,
-    /// Adresse d'écoute annoncée par l'émetteur (`None` : 0.0.0.0:0, il n'écoute pas).
+    /// Adresse d'écoute annoncée par l'émetteur (`None` : port 0, il n'écoute pas). L'IP peut
+    /// être 0.0.0.0 (écoute sur toutes les interfaces) : seul le port est fiable.
     pub addr_from: Option<SocketAddr>,
     pub nonce: u64,
     pub user_agent: String,
@@ -94,8 +95,8 @@ fn put_net_addr(buf: &mut Vec<u8>, services: u64, addr: Option<&SocketAddr>) {
     buf.extend_from_slice(&port.to_be_bytes());
 }
 
-/// Lit une adresse réseau (services, IP, port) ; 0.0.0.0:0 / [::]:0 → `None`.
-fn read_net_addr(r: &mut Reader) -> Result<Option<SocketAddr>, Malformed> {
+/// Lit une adresse réseau (services, IP, port) telle quelle.
+fn read_raw_addr(r: &mut Reader) -> Result<SocketAddr, Malformed> {
     r.u64()?;
     let ip: [u8; 16] = r.take(16)?.try_into().unwrap();
     let port = u16::from_be_bytes(r.take(2)?.try_into().unwrap());
@@ -104,10 +105,13 @@ fn read_net_addr(r: &mut Reader) -> Result<Option<SocketAddr>, Malformed> {
         Some(v4) => IpAddr::V4(v4),
         None => IpAddr::V6(ip6),
     };
-    if port == 0 || ip.is_unspecified() {
-        return Ok(None);
-    }
-    Ok(Some(SocketAddr::new(ip, port)))
+    Ok(SocketAddr::new(ip, port))
+}
+
+/// Lit une adresse à laquelle se connecter ; `None` si l'IP ou le port n'est pas précisé.
+fn read_net_addr(r: &mut Reader) -> Result<Option<SocketAddr>, Malformed> {
+    let a = read_raw_addr(r)?;
+    Ok((a.port() != 0 && !a.ip().is_unspecified()).then_some(a))
 }
 
 fn read_count(r: &mut Reader, max: usize, what: &'static str) -> Result<usize, Malformed> {
@@ -227,7 +231,7 @@ impl NetMsg {
                 let services = r.u64()?;
                 let timestamp = r.i64()?;
                 read_net_addr(&mut r)?; // addr_recv
-                let addr_from = read_net_addr(&mut r)?;
+                let addr_from = Some(read_raw_addr(&mut r)?).filter(|a| a.port() != 0);
                 let nonce = r.u64()?;
                 let ua_len = read_count(&mut r, MAX_USER_AGENT, "user agent trop long")?;
                 let user_agent = String::from_utf8_lossy(r.take(ua_len)?).into_owned();

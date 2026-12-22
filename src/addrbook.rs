@@ -34,7 +34,7 @@ fn canon(addr: &SocketAddr) -> SocketAddr {
     SocketAddr::new(addr.ip().to_canonical(), addr.port())
 }
 
-/// Réseau privé RFC 1918 de l'adresse (préfixe identifiant le bloc), s'il y en a un.
+/// Réseau privé de l'adresse (RFC 1918, partagé 100.64/10, ULA IPv6), s'il y en a un.
 fn private_block(ip: &IpAddr) -> Option<u8> {
     match ip.to_canonical() {
         IpAddr::V4(v4) => {
@@ -43,10 +43,11 @@ fn private_block(ip: &IpAddr) -> Option<u8> {
                 (10, _) => Some(10),
                 (172, 16..=31) => Some(172),
                 (192, 168) => Some(192),
+                (100, 64..=127) => Some(100),
                 _ => None,
             }
         }
-        IpAddr::V6(_) => None,
+        IpAddr::V6(v6) => (v6.segments()[0] & 0xfe00 == 0xfc00).then_some(0xfc),
     }
 }
 
@@ -68,7 +69,23 @@ fn usable(addr: &SocketAddr) -> bool {
     addr.port() != 0
         && !ip.is_unspecified()
         && !ip.is_multicast()
+        && !match ip {
+            IpAddr::V4(v4) => v4.is_link_local(),
+            IpAddr::V6(v6) => v6.segments()[0] & 0xffc0 == 0xfe80,
+        }
         && ip != IpAddr::from([255, 255, 255, 255])
+}
+
+/// `ip` a un sens pour `peer` : adresse locale seulement pour un pair local, adresse privée
+/// seulement pour un pair du même réseau privé.
+fn shareable(ip: &IpAddr, peer: &IpAddr) -> bool {
+    if is_loopback(ip) {
+        return is_loopback(peer);
+    }
+    match private_block(ip) {
+        Some(block) => private_block(peer) == Some(block),
+        None => true,
+    }
 }
 
 /// Entier pseudo-aléatoire (graine aléatoire du processus), pour mélanger sans dépendance.
@@ -185,6 +202,14 @@ impl AddrBook {
         self.entries.push(Entry { addr, good: false });
     }
 
+    /// Ajoute une adresse donnée par `peer` : il ne peut pas nous envoyer vers notre propre
+    /// machine ni vers un réseau privé dont il ne fait pas partie.
+    pub fn add_from(&mut self, addr: SocketAddr, peer: &SocketAddr) {
+        if shareable(&canon(&addr).ip(), &canon(peer).ip()) {
+            self.add(addr);
+        }
+    }
+
     /// L'adresse a répondu : elle passe en tête des candidates.
     pub fn mark_good(&mut self, addr: SocketAddr) {
         let addr = canon(&addr);
@@ -259,16 +284,7 @@ impl AddrBook {
             .entries
             .iter()
             .map(|e| e.addr)
-            .filter(|a| {
-                let ip = a.ip();
-                if is_loopback(&ip) {
-                    return is_loopback(&peer_ip);
-                }
-                match private_block(&ip) {
-                    Some(block) => private_block(&peer_ip) == Some(block),
-                    None => true,
-                }
-            })
+            .filter(|a| shareable(&a.ip(), &peer_ip))
             .collect();
         // Mélange de Fisher-Yates.
         let seed = random_u64(out.len() as u64);

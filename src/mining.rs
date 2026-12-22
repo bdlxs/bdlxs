@@ -67,12 +67,56 @@ pub struct LocalNode {
     pub pending_relay: Vec<Block>,
     /// Transactions entrées par le RPC (portefeuille local) qu'il reste à annoncer.
     pub pending_tx_relay: Vec<Hash256>,
+    /// Transactions du portefeuille local, réannoncées jusqu'à leur confirmation, avec
+    /// l'heure de leur envoi.
+    pub local_txs: std::collections::HashMap<Hash256, (Transaction, Instant)>,
+    /// Des pairs sont connus mais aucun n'a encore répondu : pas de template, sauf après
+    /// l'échéance s'il y en a une (`None` : attente sans limite).
+    pub peer_wait: Option<Option<Instant>>,
     /// Synchronisation observée par le template : (pointe active, dernier progrès).
     pub sync_watch: Option<(Hash256, Instant)>,
     /// Pairs connectés, pour le RPC ; `None` sans réseau.
     pub peer_view: Option<crate::net::PeerView>,
     /// Ni pair configuré ni écoute : mode solo de l'étape 1 (aucun thread réseau).
     pub solo: bool,
+}
+
+/// Transactions locales suivies au plus, et durée pendant laquelle elles sont réannoncées.
+const MAX_LOCAL_TXS: usize = 1_000;
+const LOCAL_TX_KEEP: Duration = Duration::from_secs(48 * 3600);
+
+impl LocalNode {
+    /// Attend encore la première réponse d'un pair (voir `peer_wait`).
+    pub fn waiting_for_peers(&self) -> bool {
+        self.peer_wait
+            .is_some_and(|until| until.is_none_or(|t| Instant::now() < t))
+    }
+
+    /// Transactions locales encore à confirmer, remises au mempool si elles en sont sorties.
+    pub fn local_txids(&mut self) -> Vec<Hash256> {
+        self.local_txs
+            .retain(|_, (_, sent)| sent.elapsed() < LOCAL_TX_KEEP);
+        let LocalNode {
+            headers,
+            utxo,
+            mempool,
+            local_txs,
+            ..
+        } = self;
+        let height = utxo.height();
+        let mtp = HeaderHistory::median_time_past(headers, height);
+        let mut out = Vec::new();
+        for (txid, (tx, _)) in local_txs.iter() {
+            if mempool.contains(txid)
+                || mempool
+                    .accept_tx(tx.clone(), &mut UtxoReadView(utxo), height, mtp)
+                    .is_ok()
+            {
+                out.push(*txid);
+            }
+        }
+        out
+    }
 }
 
 /// Vue en lecture seule de l'ensemble UTXO pour le mempool (qui ne fait que lire).
@@ -137,8 +181,11 @@ impl TemplateSource for LocalTemplateSource {
         crate::chainstate::retry(&mut n);
         let prev_h = HeaderSink::height(&n.headers);
         let prev_hash = n.headers.tip_hash();
-        // Garde d'IBD : on ne mine que sur la meilleure chaîne connue. Sans pair joignable,
-        // la chaîne locale est la meilleure connue et les templates restent servis.
+        if n.waiting_for_peers() {
+            return Err("en attente d'un premier pair avant de miner".into());
+        }
+        // Garde d'IBD : on ne mine que sur la meilleure chaîne connue. Une fois l'attente du
+        // premier pair passée, perdre ses pairs n'arrête pas le minage.
         let (best, active) = (n.tree.best_tip(), n.tree.active_tip());
         if best == active {
             n.sync_watch = None;
@@ -461,7 +508,8 @@ pub(crate) fn dispatch_rpc(
                 "blocks": n.utxo.height(),
                 "headers": HeaderSink::height(&n.headers),
                 "bestblockhash": internal_to_hex(&n.utxo.tip()),
-                "initialblockdownload": n.tree.best_tip() != n.tree.active_tip()
+                "initialblockdownload": n.waiting_for_peers()
+                    || n.tree.best_tip() != n.tree.active_tip()
                     || n.utxo.height() != HeaderSink::height(&n.headers),
             }))
         }
@@ -551,10 +599,13 @@ pub(crate) fn dispatch_rpc(
             let height = utxo.height();
             let mtp = HeaderHistory::median_time_past(headers, height);
             let txid = mempool
-                .accept_tx(tx, &mut UtxoReadView(utxo), height, mtp)
+                .accept_tx(tx.clone(), &mut UtxoReadView(utxo), height, mtp)
                 .map_err(|e| format!("transaction refusée : {e}"))?;
             if !n.solo {
                 n.pending_tx_relay.push(txid);
+                if n.local_txs.len() < MAX_LOCAL_TXS {
+                    n.local_txs.insert(txid, (tx, Instant::now()));
+                }
             }
             Ok(json!(internal_to_hex(&txid)))
         }

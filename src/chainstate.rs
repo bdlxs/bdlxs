@@ -599,6 +599,7 @@ fn connect_tip(node: &mut LocalNode, block: &Block, flush: bool) -> Result<(), B
         utxo,
         mempool,
         tree,
+        local_txs,
         ..
     } = node;
     // L'en-tête est déjà dans l'arbre : sa date a été comparée à l'horloge à ce moment-là. La
@@ -640,6 +641,11 @@ fn connect_tip(node: &mut LocalNode, block: &Block, flush: bool) -> Result<(), B
         return Err(BlockReject::Storage(e));
     }
     mempool.remove_for_block(block);
+    if !local_txs.is_empty() {
+        for tx in &block.txs {
+            local_txs.remove(&tx.txid());
+        }
+    }
     tree.set_active_tip(&hash);
     crate::node::set_headers_height(height);
     crate::node::set_utxo_height(height);

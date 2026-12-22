@@ -2,16 +2,17 @@
 //! déconnexions, bannissements). Le verrou du nœud n'est jamais tenu pendant un envoi : les
 //! actions sont exécutées par l'appelant (`net`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::addrbook::AddrBook;
 use crate::block::Block;
 use crate::chainstate::{self, BlockOutcome, BlockReject, MAX_MISSING};
 use crate::header::Hash256;
-use crate::headertree::HeaderReject;
+use crate::headertree::{HeaderProbe, HeaderReject};
 use crate::mining::{LocalNode, UtxoReadView};
 use crate::p2p::{
     Inv, InvKind, NetMsg, VersionMsg, MAX_ADDR, MAX_HEADERS, PROTOCOL_VERSION, SERVICES, USER_AGENT,
@@ -24,9 +25,13 @@ pub const BLOCKS_IN_FLIGHT_PER_PEER: usize = 16;
 pub const BLOCK_STALL: Duration = Duration::from_secs(60);
 /// Transactions demandées au plus pour un même `inv`.
 pub const MAX_TX_REQUEST: usize = 128;
-/// Blocs servis au plus pour un même `getdata`, et autant de transactions que
-/// `MAX_TX_REQUEST` (le reste et les doublons sont ignorés).
+/// Blocs demandés par un même pair en attente d'envoi au plus (le reste est ignoré).
 pub const MAX_BLOCKS_SERVED: usize = 128;
+/// Entrées d'un `getdata` prises en compte au plus : aucun nœud n'en demande davantage.
+pub const MAX_GETDATA: usize = MAX_BLOCKS_SERVED + MAX_TX_REQUEST;
+/// Octets en attente d'envoi à un pair au-delà desquels plus aucun bloc n'est lu pour lui : la
+/// suite part quand il a lu (`serve_pending`).
+pub const SERVE_AHEAD: usize = 4 * 1024 * 1024;
 /// Adresses acceptées au plus d'un même pair pendant sa connexion.
 pub const MAX_ADDR_PER_PEER: usize = 1_000;
 /// En-têtes annoncés au plus dans une annonce de nouveau bloc.
@@ -46,6 +51,13 @@ pub struct Timeouts {
     pub ping_every: Duration,
     pub silent: Duration,
     pub block_stall: Duration,
+    /// Intervalle entre deux annonces des transactions locales non confirmées.
+    pub reannounce: Duration,
+    /// Attente au plus d'une première réponse d'un pair donné par `--peer` avant de miner
+    /// (sans limite pour un nœud encore au genesis).
+    pub peer_wait: Duration,
+    /// Même attente quand seul le carnet d'adresses connaît des pairs.
+    pub book_wait: Duration,
 }
 
 impl Default for Timeouts {
@@ -55,6 +67,9 @@ impl Default for Timeouts {
             ping_every: Duration::from_secs(120),
             silent: Duration::from_secs(20 * 60),
             block_stall: BLOCK_STALL,
+            reannounce: Duration::from_secs(10 * 60),
+            peer_wait: Duration::from_secs(10 * 60),
+            book_wait: Duration::from_secs(60),
         }
     }
 }
@@ -88,6 +103,14 @@ pub struct PeerInfo {
     addr_served: bool,
     addr_received: usize,
     unconnecting: u32,
+    /// Dernier bloc demandé reçu de lui : un pair lent mais qui avance n'est pas coupé.
+    last_block: Instant,
+    /// Blocs qu'il a demandés, pas encore envoyés.
+    serving: VecDeque<Hash256>,
+    /// Octets en attente d'envoi vers lui (tenu par `net`).
+    queued: Arc<AtomicUsize>,
+    /// Branche trop longue pour l'arbre, en cours de vérification.
+    probe: Option<HeaderProbe>,
 }
 
 pub struct Protocol {
@@ -96,6 +119,7 @@ pub struct Protocol {
     listen: Option<SocketAddr>,
     nonce: u64,
     pub timeouts: Timeouts,
+    last_reannounce: Instant,
 }
 
 fn random_nonce() -> u64 {
@@ -120,6 +144,18 @@ fn synced(n: &LocalNode) -> bool {
             .is_some_and(|h| h.time.saturating_add(RECENT_TIP) >= crate::consensus::now())
 }
 
+fn tx_inv(txids: &[Hash256]) -> NetMsg {
+    NetMsg::Inv(
+        txids
+            .iter()
+            .map(|h| Inv {
+                kind: InvKind::Tx,
+                hash: *h,
+            })
+            .collect(),
+    )
+}
+
 impl Protocol {
     pub fn new(book: AddrBook, listen: Option<SocketAddr>) -> Protocol {
         Protocol {
@@ -128,6 +164,14 @@ impl Protocol {
             listen,
             nonce: random_nonce(),
             timeouts: Timeouts::default(),
+            last_reannounce: Instant::now(),
+        }
+    }
+
+    /// Compteur des octets en attente d'envoi vers `id`, à tenir à jour par l'appelant.
+    pub fn set_queue_meter(&mut self, id: PeerId, queued: Arc<AtomicUsize>) {
+        if let Some(p) = self.peers.get_mut(&id) {
+            p.queued = queued;
         }
     }
 
@@ -184,6 +228,10 @@ impl Protocol {
                 addr_served: false,
                 addr_received: 0,
                 unconnecting: 0,
+                last_block: now,
+                serving: VecDeque::new(),
+                queued: Arc::new(AtomicUsize::new(0)),
+                probe: None,
             },
         );
         if inbound {
@@ -194,7 +242,12 @@ impl Protocol {
     }
 
     pub fn on_disconnected(&mut self, id: PeerId) {
-        self.peers.remove(&id);
+        if let Some(p) = self.peers.remove(&id) {
+            if !p.inbound && !p.handshake_done {
+                // Il accepte la connexion mais ce n'est pas un nœud (ou il n'a pas de place).
+                self.book.mark_failed(p.addr);
+            }
+        }
     }
 
     fn disconnect(&mut self, id: PeerId) -> Vec<Action> {
@@ -263,12 +316,13 @@ impl Protocol {
                 )]
             }
             NetMsg::Addr(list) => {
+                let from = p.addr;
                 for a in list {
                     if p.addr_received >= MAX_ADDR_PER_PEER {
                         break;
                     }
                     p.addr_received += 1;
-                    self.book.add(a);
+                    self.book.add_from(a, &from);
                 }
                 vec![]
             }
@@ -336,9 +390,9 @@ impl Protocol {
             let a = p.addr;
             self.book.mark_good(a);
         }
-        let n = node.lock().unwrap();
+        let mut n = node.lock().unwrap();
         let locator = n.tree.locator(&n.tree.best_tip());
-        vec![
+        let mut acts = vec![
             Action::Send(id, NetMsg::SendHeaders),
             Action::Send(id, NetMsg::GetAddr),
             Action::Send(
@@ -348,7 +402,51 @@ impl Protocol {
                     stop: [0; 32],
                 },
             ),
-        ]
+        ];
+        let local = n.local_txids();
+        if !local.is_empty() {
+            acts.push(Action::Send(id, tx_inv(&local)));
+        }
+        acts
+    }
+
+    /// Suit des en-têtes que l'arbre n'a pas la place de garder. Dès que leur travail dépasse
+    /// notre meilleure chaîne, la place leur est accordée et ils sont redemandés.
+    fn follow_probe(
+        &mut self,
+        n: &mut LocalNode,
+        id: PeerId,
+        mut probe: HeaderProbe,
+        hs: &[crate::header::BlockHeader],
+        full: bool,
+    ) -> Vec<Action> {
+        let now_s = crate::consensus::now();
+        for h in hs {
+            if n.tree.is_invalid(&h.hash()) {
+                return self.ban(id, "parent-invalide");
+            }
+            match probe.push(h, now_s) {
+                Ok(()) => {}
+                Err(HeaderReject::Invalid(r)) => return self.ban(id, r),
+                Err(_) => return vec![],
+            }
+        }
+        let locator = if n.tree.allow_probed(&probe) {
+            n.tree.locator(&probe.start)
+        } else if full {
+            let locator = vec![probe.tip, probe.start];
+            self.peers.get_mut(&id).unwrap().probe = Some(probe);
+            locator
+        } else {
+            return vec![]; // branche finie, moins de travail que la nôtre
+        };
+        vec![Action::Send(
+            id,
+            NetMsg::GetHeaders {
+                locator,
+                stop: [0; 32],
+            },
+        )]
     }
 
     fn on_headers(
@@ -358,13 +456,22 @@ impl Protocol {
         hs: Vec<crate::header::BlockHeader>,
         now: Instant,
     ) -> Vec<Action> {
+        let mut n = node.lock().unwrap();
+        // Un pair a répondu : s'il connaît mieux, la garde du template prend le relais.
+        n.peer_wait = None;
         if hs.is_empty() {
             return vec![];
         }
-        let mut n = node.lock().unwrap();
+        let full = hs.len() == MAX_HEADERS;
+        let p = self.peers.get_mut(&id).unwrap();
+        if p.probe.as_ref().is_some_and(|x| x.tip == hs[0].prev_block) {
+            let probe = p.probe.take().unwrap();
+            return self.follow_probe(&mut n, id, probe, &hs, full);
+        }
         let now_s = crate::consensus::now();
         let mut last = None;
-        for h in &hs {
+        let mut too_long = None;
+        for (i, h) in hs.iter().enumerate() {
             match n.tree.accept_header(*h, now_s) {
                 Ok(_) => last = Some(h.hash()),
                 Err(HeaderReject::UnknownParent) => {
@@ -384,7 +491,11 @@ impl Protocol {
                 }
                 Err(HeaderReject::Invalid(r)) => return self.ban(id, r),
                 Err(HeaderReject::ParentInvalid) => return self.ban(id, "parent-invalide"),
-                Err(HeaderReject::TooManySideHeaders) | Err(HeaderReject::TimeTooNew) => break,
+                Err(HeaderReject::TooManySideHeaders) => {
+                    too_long = n.tree.probe(&h.prev_block).map(|x| (x, i));
+                    break;
+                }
+                Err(HeaderReject::TimeTooNew) => break,
             }
         }
         let mut acts = Vec::new();
@@ -398,7 +509,7 @@ impl Protocol {
             if better {
                 p.best_known = Some(last);
             }
-            if hs.len() == MAX_HEADERS {
+            if full && too_long.is_none() {
                 acts.push(Action::Send(
                     id,
                     NetMsg::GetHeaders {
@@ -407,6 +518,9 @@ impl Protocol {
                     },
                 ));
             }
+        }
+        if let Some((probe, i)) = too_long {
+            acts.extend(self.follow_probe(&mut n, id, probe, &hs[i..], full));
         }
         acts.extend(self.request_blocks(&n, now));
         acts
@@ -498,8 +612,10 @@ impl Protocol {
         now: Instant,
     ) -> Vec<Action> {
         let hash = b.header.hash();
-        for p in self.peers.values_mut() {
-            p.in_flight.remove(&hash);
+        for (pid, p) in self.peers.iter_mut() {
+            if p.in_flight.remove(&hash).is_some() && *pid == id {
+                p.last_block = now;
+            }
         }
         let mut n = node.lock().unwrap();
         let mut acts = Vec::new();
@@ -572,45 +688,27 @@ impl Protocol {
 
     fn on_getdata(&mut self, node: &Mutex<LocalNode>, id: PeerId, invs: Vec<Inv>) -> Vec<Action> {
         let mut n = node.lock().unwrap();
+        let p = self.peers.get_mut(&id).unwrap();
         let mut acts = Vec::new();
         let mut not_found = Vec::new();
-        let mut served = 0;
         let mut served_tx = 0;
+        let mut bytes = p.queued.load(Ordering::SeqCst);
         let mut seen = HashSet::new();
-        for inv in invs {
+        for inv in invs.into_iter().take(MAX_GETDATA) {
             if !seen.insert(inv.hash) {
                 continue;
             }
             match inv.kind {
                 InvKind::Block => {
-                    if served >= MAX_BLOCKS_SERVED {
-                        continue;
-                    }
-                    let active_h = n
-                        .tree
-                        .height_of(&inv.hash)
-                        .filter(|h| n.tree.active_hash_at(*h) == Some(inv.hash));
-                    let block = match active_h {
-                        Some(h) => n
-                            .blocks
-                            .get(h)
-                            .ok()
-                            .flatten()
-                            .and_then(|raw| Block::parse(&raw).ok()),
-                        None => n.side_blocks.get(&inv.hash),
-                    };
-                    match block {
-                        Some(b) => {
-                            served += 1;
-                            acts.push(Action::Send(id, NetMsg::Block(b)));
-                        }
-                        None => not_found.push(inv),
+                    if p.serving.len() < MAX_BLOCKS_SERVED && !p.serving.contains(&inv.hash) {
+                        p.serving.push_back(inv.hash);
                     }
                 }
-                InvKind::Tx if served_tx >= MAX_TX_REQUEST => {}
+                InvKind::Tx if served_tx >= MAX_TX_REQUEST || bytes >= SERVE_AHEAD => {}
                 InvKind::Tx => match n.mempool.get(&inv.hash) {
                     Some(e) => {
                         served_tx += 1;
+                        bytes += e.weight; // majore la taille
                         acts.push(Action::Send(id, NetMsg::Tx(e.tx.clone())));
                     }
                     None => not_found.push(inv),
@@ -620,7 +718,64 @@ impl Protocol {
         if !not_found.is_empty() {
             acts.push(Action::Send(id, NetMsg::NotFound(not_found)));
         }
+        acts.extend(self.serve_blocks(&mut n, id));
         acts
+    }
+
+    /// Envoie la suite des blocs demandés, tant que le pair lit ce qu'il a déjà reçu.
+    fn serve_blocks(&mut self, n: &mut LocalNode, id: PeerId) -> Vec<Action> {
+        let p = self.peers.get_mut(&id).unwrap();
+        if p.closing {
+            return vec![];
+        }
+        let mut bytes = p.queued.load(Ordering::SeqCst);
+        let mut acts = Vec::new();
+        while bytes < SERVE_AHEAD {
+            let Some(hash) = p.serving.pop_front() else {
+                break;
+            };
+            let active_h = n
+                .tree
+                .height_of(&hash)
+                .filter(|h| n.tree.active_hash_at(*h) == Some(hash));
+            let block = match active_h {
+                Some(h) => n
+                    .blocks
+                    .get(h)
+                    .ok()
+                    .flatten()
+                    .and_then(|raw| Block::parse(&raw).ok()),
+                None => n.side_blocks.get(&hash),
+            };
+            acts.push(Action::Send(
+                id,
+                match block {
+                    Some(b) => {
+                        bytes += b.weight(); // majore la taille
+                        NetMsg::Block(b)
+                    }
+                    None => NetMsg::NotFound(vec![Inv {
+                        kind: InvKind::Block,
+                        hash,
+                    }]),
+                },
+            ));
+        }
+        acts
+    }
+
+    /// Suite des blocs demandés par les pairs qui ont fini de lire les précédents.
+    pub fn serve_pending(&mut self, node: &Mutex<LocalNode>) -> Vec<Action> {
+        let mut ids: Vec<PeerId> = self
+            .peers
+            .iter()
+            .filter(|(_, p)| !p.serving.is_empty() && p.queued.load(Ordering::SeqCst) < SERVE_AHEAD)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        ids.into_iter()
+            .flat_map(|id| self.serve_blocks(&mut node.lock().unwrap(), id))
+            .collect()
     }
 
     fn on_inv(&mut self, node: &Mutex<LocalNode>, id: PeerId, invs: Vec<Inv>) -> Vec<Action> {
@@ -707,7 +862,7 @@ impl Protocol {
             let stalled = p
                 .in_flight
                 .values()
-                .any(|at| now.duration_since(*at) > t.block_stall);
+                .any(|at| now.duration_since(p.last_block.max(*at)) > t.block_stall);
             if (!p.handshake_done && now.duration_since(p.connected_at) > t.handshake)
                 || now.duration_since(p.last_recv) > t.silent
                 || stalled
@@ -727,6 +882,16 @@ impl Protocol {
         if chainstate::retry(&mut n).is_some() {
             acts.push(Action::TipChanged);
         }
+        if now.duration_since(self.last_reannounce) >= t.reannounce {
+            self.last_reannounce = now;
+            let local = n.local_txids();
+            if !local.is_empty() {
+                acts.push(Action::Broadcast {
+                    msg: tx_inv(&local),
+                    except: None,
+                });
+            }
+        }
         acts.extend(self.request_blocks(&n, now));
         acts
     }
@@ -745,15 +910,7 @@ impl Protocol {
         }
         for chunk in txids.chunks(crate::p2p::MAX_INV) {
             acts.push(Action::Broadcast {
-                msg: NetMsg::Inv(
-                    chunk
-                        .iter()
-                        .map(|h| Inv {
-                            kind: InvKind::Tx,
-                            hash: *h,
-                        })
-                        .collect(),
-                ),
+                msg: tx_inv(chunk),
                 except: None,
             });
         }
@@ -1315,12 +1472,9 @@ mod tests {
         let mut a = side("addr", 0);
         let t = Instant::now();
         handshake(&mut a, 1, "203.0.113.5:5000", t);
-        a.proto.on_message(
-            &a.node,
-            1,
-            NetMsg::Addr(vec![addr("203.0.113.7:1"), addr("192.168.1.20:1")]),
-            t,
-        );
+        a.proto.book.add(addr("192.168.1.20:1"));
+        a.proto
+            .on_message(&a.node, 1, NetMsg::Addr(vec![addr("203.0.113.7:1")]), t);
         assert_eq!(a.proto.book.len(), 2);
         let acts = a.proto.on_message(&a.node, 1, NetMsg::GetAddr, t);
         assert_eq!(
@@ -1356,6 +1510,217 @@ mod tests {
         let acts = a
             .proto
             .on_tick(&a.node, t + Duration::from_secs(122 + 20 * 60 + 1));
+        assert!(acts.contains(&Action::Disconnect(1)));
+    }
+
+    #[test]
+    fn listener_on_all_interfaces_is_learned() {
+        // `--listen 0.0.0.0:39735` : seul le port annoncé compte, l'IP est celle vue d'ici.
+        let mut a = side("listenall", 0);
+        let t = Instant::now();
+        a.proto
+            .on_connected(&a.node, 1, addr("203.0.113.5:50000"), true, t);
+        let NetMsg::Version(mut v) = version(9) else {
+            unreachable!()
+        };
+        v.addr_from = Some(addr("0.0.0.0:39735"));
+        a.proto.on_message(&a.node, 1, wire(&NetMsg::Version(v)), t);
+        assert_eq!(a.proto.book.candidates(10), vec![addr("203.0.113.5:39735")]);
+    }
+
+    #[test]
+    fn huge_getdata_gets_a_small_answer() {
+        let mut a = side("hugegetdata", 0);
+        let t = Instant::now();
+        handshake(&mut a, 1, "203.0.113.5:5000", t);
+        let invs = (0..50_000u32)
+            .map(|i| {
+                let mut hash = [7u8; 32];
+                hash[..4].copy_from_slice(&i.to_le_bytes());
+                Inv {
+                    kind: InvKind::Tx,
+                    hash,
+                }
+            })
+            .collect();
+        let acts = a.proto.on_message(&a.node, 1, NetMsg::GetData(invs), t);
+        let size: usize = sends(&acts, 1).iter().map(|m| m.encode().len()).sum();
+        assert!(size < 20_000, "{size} octets");
+    }
+
+    #[test]
+    fn blocks_are_served_as_the_peer_reads_them() {
+        let mut a = side("serveahead", 5);
+        let t = Instant::now();
+        handshake(&mut a, 1, "203.0.113.5:5000", t);
+        let queued = Arc::new(AtomicUsize::new(SERVE_AHEAD));
+        a.proto.set_queue_meter(1, Arc::clone(&queued));
+        let invs: Vec<Inv> = (1..=5)
+            .map(|h| Inv {
+                kind: InvKind::Block,
+                hash: a.node.lock().unwrap().tree.active_hash_at(h).unwrap(),
+            })
+            .collect();
+        let acts = a.proto.on_message(&a.node, 1, NetMsg::GetData(invs), t);
+        assert!(acts.is_empty(), "file pleine : rien de plus en mémoire");
+        assert!(a.proto.serve_pending(&a.node).is_empty());
+        queued.store(0, Ordering::SeqCst);
+        assert_eq!(sends(&a.proto.serve_pending(&a.node), 1).len(), 5);
+        assert!(a.proto.serve_pending(&a.node).is_empty());
+    }
+
+    #[test]
+    fn network_chain_found_despite_a_long_local_fork() {
+        // Le nœud a miné seul plus de blocs que l'arbre ne garde d'en-têtes d'une autre
+        // branche : la meilleure chaîne du réseau est quand même découverte puis suivie.
+        let mut a = side("longfork-a", 2_100);
+        a.node.lock().unwrap().tree.set_max_side(50);
+        let mut b = side("longfork-b", 0);
+        grow(&mut b.node.lock().unwrap(), g(), 4_300, 2);
+        let other = connect_and_pump(&mut a, &mut b);
+        assert!(
+            !other.iter().any(|x| matches!(x, Action::Ban(..))),
+            "{other:?}"
+        );
+        assert_eq!(
+            a.node.lock().unwrap().utxo.tip(),
+            b.node.lock().unwrap().utxo.tip()
+        );
+    }
+
+    #[test]
+    fn low_work_branch_does_not_grow_the_tree() {
+        let mut a = side("lowwork-a", 200);
+        a.node.lock().unwrap().tree.set_max_side(50);
+        let mut b = side("lowwork-b", 0);
+        grow(&mut b.node.lock().unwrap(), g(), 150, 2);
+        let mine = a.node.lock().unwrap().utxo.tip();
+        connect_and_pump(&mut a, &mut b);
+        let n = a.node.lock().unwrap();
+        assert_eq!(n.utxo.tip(), mine);
+        assert!(n.tree.len() <= 201 + 50, "{}", n.tree.len());
+    }
+
+    #[test]
+    fn local_tx_reaches_peers_connected_later() {
+        let mut a = side("latetx", 101);
+        let t = Instant::now();
+        let tx = {
+            let mut n = a.node.lock().unwrap();
+            n.solo = false;
+            let cb = Block::parse(&n.blocks.get(1).unwrap().unwrap()).unwrap();
+            Transaction {
+                version: 2,
+                inputs: vec![TxIn {
+                    prevout: OutPoint {
+                        txid: cb.txs[0].txid(),
+                        vout: 0,
+                    },
+                    script_sig: vec![],
+                    sequence: 0xffff_ffff,
+                }],
+                outputs: vec![TxOut {
+                    value: 49 * params::COIN,
+                    script_pubkey: crate::address::p2wpkh_script(&[5; 20]),
+                }],
+                witnesses: vec![],
+                lock_time: 0,
+            }
+        };
+        let hex = crate::mining::to_hex(&tx.serialize(true));
+        crate::mining::dispatch_rpc("sendrawtransaction", &serde_json::json!([hex]), &a.node)
+            .unwrap();
+        a.proto.on_local_block(&a.node); // personne n'est connecté
+        let inv = NetMsg::Inv(vec![Inv {
+            kind: InvKind::Tx,
+            hash: tx.txid(),
+        }]);
+        a.proto
+            .on_connected(&a.node, 1, addr("203.0.113.5:5000"), true, t);
+        a.proto.on_message(&a.node, 1, version(1), t);
+        let acts = a.proto.on_message(&a.node, 1, NetMsg::Verack, t);
+        assert!(sends(&acts, 1).contains(&inv), "{acts:?}");
+        let again = |acts: &[Action]| {
+            acts.iter()
+                .any(|x| matches!(x, Action::Broadcast { msg, .. } if *msg == inv))
+        };
+        // Réannoncée de temps en temps, jusqu'à sa confirmation.
+        assert!(!again(
+            &a.proto.on_tick(&a.node, t + Duration::from_secs(60))
+        ));
+        assert!(again(
+            &a.proto.on_tick(&a.node, t + Duration::from_secs(660))
+        ));
+        {
+            let mut n = a.node.lock().unwrap();
+            let tip = n.utxo.tip();
+            let b = block_on(&n, &tip, vec![tx], 1);
+            chainstate::add_block(&mut n, b).unwrap();
+        }
+        assert!(!again(
+            &a.proto.on_tick(&a.node, t + Duration::from_secs(1_300))
+        ));
+    }
+
+    #[test]
+    fn private_addresses_from_a_public_peer_are_ignored() {
+        let mut a = side("privaddr", 0);
+        let t = Instant::now();
+        handshake(&mut a, 1, "203.0.113.5:5000", t);
+        handshake(&mut a, 2, "192.168.1.9:5000", t);
+        let list: Vec<SocketAddr> = [
+            "192.168.1.1:80",
+            "10.0.0.3:9100",
+            "127.0.0.1:39737",
+            "169.254.1.1:80",
+            "[fe80::1]:80",
+            "[fd00::1]:80",
+            "[::1]:80",
+            "198.51.100.4:39735",
+        ]
+        .map(addr)
+        .to_vec();
+        a.proto
+            .on_message(&a.node, 1, NetMsg::Addr(list.clone()), t);
+        assert_eq!(
+            a.proto.book.candidates(100),
+            vec![addr("198.51.100.4:39735")]
+        );
+        a.proto.on_message(&a.node, 2, NetMsg::Addr(list), t);
+        let mut got = a.proto.book.candidates(100);
+        got.sort();
+        assert_eq!(
+            got,
+            vec![addr("192.168.1.1:80"), addr("198.51.100.4:39735")]
+        );
+    }
+
+    #[test]
+    fn slow_peer_still_sending_is_kept() {
+        let mut a = side("slow", 0);
+        let mut b = side("slow-b", 10);
+        let t = Instant::now();
+        handshake(&mut a, 1, "203.0.113.5:5000", t);
+        let blocks: Vec<Block> = {
+            let mut n = b.node.lock().unwrap();
+            (1..=10)
+                .map(|h| Block::parse(&n.blocks.get(h).unwrap().unwrap()).unwrap())
+                .collect()
+        };
+        b.proto.peers.clear();
+        let hs = blocks.iter().map(|b| b.header).collect();
+        a.proto.on_message(&a.node, 1, NetMsg::Headers(hs), t);
+        assert_eq!(a.proto.peer(1).unwrap().in_flight.len(), 10);
+        // Un bloc toutes les 40 s : lent, mais il avance.
+        for (i, blk) in blocks.iter().take(5).enumerate() {
+            let now = t + Duration::from_secs(40 * (i as u64 + 1));
+            a.proto
+                .on_message(&a.node, 1, NetMsg::Block(blk.clone()), now);
+            let acts = a.proto.on_tick(&a.node, now + Duration::from_secs(1));
+            assert!(!acts.contains(&Action::Disconnect(1)), "bloc {i}");
+        }
+        // Plus rien pendant plus d'une minute : coupé.
+        let acts = a.proto.on_tick(&a.node, t + Duration::from_secs(262));
         assert!(acts.contains(&Action::Disconnect(1)));
     }
 }

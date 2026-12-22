@@ -78,6 +78,8 @@ pub fn open_node(dir: &Path) -> Result<LocalNode, String> {
         side_blocks: crate::chainstate::BlockCache::new(&dir.join("side")),
         pending_relay: Vec::new(),
         pending_tx_relay: Vec::new(),
+        local_txs: std::collections::HashMap::new(),
+        peer_wait: None,
         sync_watch: None,
         peer_view: None,
         solo: true,

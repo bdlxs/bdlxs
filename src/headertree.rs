@@ -77,6 +77,9 @@ pub struct HeaderTree {
     best_chain: Vec<Hash256>,
     next_seq: u64,
     max_side: usize,
+    /// Place accordée en plus à une branche dont le travail a été vérifié (`HeaderProbe`),
+    /// jusqu'à ce qu'elle devienne la meilleure.
+    extra_side: usize,
     /// Racines invalides, de la plus ancienne à la plus récente (descendants retirés).
     invalid_order: VecDeque<Hash256>,
     max_invalid: usize,
@@ -110,6 +113,7 @@ impl HeaderTree {
             best_chain: vec![hash],
             next_seq: 1,
             max_side: MAX_SIDE_HEADERS,
+            extra_side: 0,
             invalid_order: VecDeque::new(),
             max_invalid: MAX_INVALID_HEADERS,
             weakest: None,
@@ -172,6 +176,7 @@ impl HeaderTree {
                 self.best_chain.push(hash);
             } else {
                 follow(&self.entries, &mut self.best_chain, hash);
+                self.extra_side = 0;
             }
         }
         hash
@@ -195,6 +200,11 @@ impl HeaderTree {
     #[cfg(test)]
     pub(crate) fn leaf_scans(&self) -> usize {
         self.leaf_scans
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
     }
 
     fn side_count(&self) -> usize {
@@ -285,13 +295,37 @@ impl HeaderTree {
             e => HeaderReject::Invalid(e),
         })?;
         if h.prev_block != self.best
-            && self.side_count() >= self.max_side
+            && self.side_count() >= self.max_side + self.extra_side
             && !self.evict_weakest_leaf(work, &h.prev_block)
         {
             return Err(HeaderReject::TooManySideHeaders);
         }
         self.insert(h, block_work(h.bits));
         Ok(Accepted::New)
+    }
+
+    /// Commence à suivre, sans la garder, la branche qui prolonge `from` (connu).
+    pub fn probe(&self, from: &Hash256) -> Option<HeaderProbe> {
+        let e = self.entries.get(from)?;
+        Some(HeaderProbe {
+            start: *from,
+            recent: BranchHistory::new(self, *from).recent.into(),
+            height: e.height,
+            work: e.work,
+            tip: *from,
+            count: 0,
+        })
+    }
+
+    /// La branche suivie a plus de travail que la meilleure chaîne connue : la place de la
+    /// garder est accordée. Son travail est réel (chaque preuve a été vérifiée) : un pair ne
+    /// peut pas remplir la mémoire avec des en-têtes faciles à produire.
+    pub fn allow_probed(&mut self, probe: &HeaderProbe) -> bool {
+        let better = probe.work > self.entries[&self.best].work;
+        if better {
+            self.extra_side = self.extra_side.max(probe.count);
+        }
+        better
     }
 
     pub fn best_tip(&self) -> Hash256 {
@@ -579,6 +613,49 @@ impl HeaderHistory for BranchHistory<'_> {
         }
         let hash = self.tree.ancestor(&self.tip, height)?;
         self.tree.get(&hash).copied()
+    }
+}
+
+/// Branche trop longue pour l'arbre, suivie en ne gardant que le contexte nécessaire à la
+/// vérification de ses en-têtes, le temps de connaître son travail total.
+pub struct HeaderProbe {
+    /// Dernier en-tête de la branche présent dans l'arbre.
+    pub start: Hash256,
+    pub tip: Hash256,
+    /// Derniers en-têtes, `recent[0]` à la hauteur `height`.
+    recent: VecDeque<BlockHeader>,
+    height: u32,
+    work: U256,
+    count: usize,
+}
+
+impl HeaderProbe {
+    pub fn push(&mut self, h: &BlockHeader, now: u32) -> Result<(), HeaderReject> {
+        if h.prev_block != self.tip {
+            return Err(HeaderReject::UnknownParent);
+        }
+        check_header_contextual(h, self.height + 1, self, now).map_err(|e| match e {
+            "time-too-new" => HeaderReject::TimeTooNew,
+            e => HeaderReject::Invalid(e),
+        })?;
+        self.height += 1;
+        self.work = self.work.add(block_work(h.bits));
+        self.tip = h.hash();
+        self.count += 1;
+        self.recent.push_front(*h);
+        self.recent.truncate(CONTEXT as usize);
+        Ok(())
+    }
+}
+
+impl HeaderHistory for HeaderProbe {
+    fn height(&self) -> u32 {
+        self.height
+    }
+
+    fn header_at(&mut self, height: u32) -> Option<BlockHeader> {
+        let back = self.height.checked_sub(height)?;
+        self.recent.get(back as usize).copied()
     }
 }
 
