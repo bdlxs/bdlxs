@@ -273,12 +273,17 @@ impl Protocol {
                 vec![]
             }
             NetMsg::NotFound(invs) => {
+                let mut asked = false;
                 for i in invs {
                     if p.in_flight.remove(&i.hash).is_some() {
+                        asked = true;
                         // Il n'a pas ce qu'il annonçait : plus rien à lui demander avant sa
                         // prochaine annonce (sinon la même demande repartirait en boucle).
                         p.best_known = None;
                     }
+                }
+                if !asked {
+                    return vec![];
                 }
                 let n = node.lock().unwrap();
                 self.request_blocks(&n, now)
@@ -422,6 +427,12 @@ impl Protocol {
         let mut ids: Vec<PeerId> = self.peers.keys().copied().collect();
         ids.sort_unstable();
         let mut asks: HashMap<PeerId, Vec<Inv>> = HashMap::new();
+        // Hauteur jusqu'à laquelle chaque pair a la meilleure chaîne (parcours borné).
+        let common: HashMap<PeerId, u32> = self
+            .peers
+            .iter()
+            .filter_map(|(pid, p)| Some((*pid, chainstate::common_with_best(n, &p.best_known?)?)))
+            .collect();
         for hash in missing {
             if already.contains(&hash) {
                 continue;
@@ -437,8 +448,7 @@ impl Protocol {
                     p.handshake_done
                         && !p.closing
                         && p.in_flight.len() < BLOCKS_IN_FLIGHT_PER_PEER
-                        && p.best_known
-                            .is_some_and(|b| n.tree.ancestor(&b, height) == Some(hash))
+                        && common.get(pid).is_some_and(|h| *h >= height)
                 })
                 .min_by_key(|pid| self.peers[pid].in_flight.len());
             if let Some(pid) = chosen {

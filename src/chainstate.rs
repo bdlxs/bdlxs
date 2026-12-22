@@ -18,7 +18,7 @@ use crate::store::HeaderSink;
 /// Blocs gardés en mémoire hors de la chaîne active (en attente de leur parent, ou d'une
 /// branche concurrente) ; les plus anciens sont oubliés au-delà.
 pub const MAX_SIDE_BLOCKS: usize = 128;
-/// Temps passé au plus à revérifier le mempool après une réorganisation.
+/// Temps passé au plus à remettre au mempool les transactions des blocs retirés.
 const MAX_MEMPOOL_RECHECK: std::time::Duration = std::time::Duration::from_secs(1);
 /// Hashes de blocs manquants signalés au plus par `missing_blocks`.
 pub const MAX_MISSING: usize = 128;
@@ -127,14 +127,32 @@ pub fn add_block(node: &mut LocalNode, block: Block) -> Result<BlockOutcome, Blo
         Err(HeaderReject::TimeTooNew) => return Err(BlockReject::Ignored("time-too-new")),
     }
     node.side_blocks.insert(block);
-    let change = match activate_best_chain(node) {
-        // La meilleure branche attend des blocs (peut-être jamais fournis) : une branche
-        // complète de plus de travail que la chaîne active vaut mieux que rien.
-        Err(BlockReject::Missing(m)) => match activate_available_branch(node)? {
-            Some(change) => change,
-            None => return Err(BlockReject::Missing(m)),
-        },
-        r => r?,
+    // Un autre bloc de la branche (fourni par un autre pair) peut être invalide : il est alors
+    // marqué, et on recommence sans lui. Seul le bloc reçu ici peut accuser son expéditeur.
+    // Chaque tour marque un bloc invalide de plus : la boucle se termine.
+    let change = loop {
+        let r = match activate_best_chain(node) {
+            // La meilleure branche attend des blocs (peut-être jamais fournis) : une branche
+            // complète de plus de travail que la chaîne active vaut mieux que rien.
+            Err(BlockReject::Missing(m)) => match activate_available_branch(node) {
+                Ok(None) => Err(BlockReject::Missing(m)),
+                Ok(Some(change)) => Ok(change),
+                Err(e) => Err(e),
+            },
+            r => r,
+        };
+        match r {
+            Err(BlockReject::Invalid(reason)) => {
+                if node.tree.is_invalid(&hash) {
+                    return Err(BlockReject::Invalid(reason));
+                }
+                if node.tree.get(&hash).is_none() {
+                    node.side_blocks.remove(&hash);
+                    return Err(BlockReject::Ignored("descend d'un bloc invalide"));
+                }
+            }
+            r => break r?,
+        }
     };
     if change.new_tip != change.old_tip {
         Ok(BlockOutcome::Connected(change))
@@ -240,6 +258,20 @@ fn available_branch(node: &LocalNode, tip: &Hash256) -> Option<(u32, Vec<Hash256
     }
 }
 
+/// Hauteur du dernier bloc de la meilleure chaîne parmi les ancêtres de `tip` ; `None` au-delà
+/// de `MAX_SIDE_BLOCKS` blocs d'écart (parcours borné).
+pub fn common_with_best(node: &LocalNode, tip: &Hash256) -> Option<u32> {
+    let mut cur = *tip;
+    for _ in 0..=MAX_SIDE_BLOCKS {
+        let h = node.tree.height_of(&cur)?;
+        if node.tree.best_hash_at(h) == Some(cur) {
+            return Some(h);
+        }
+        cur = node.tree.get(&cur)?.prev_block;
+    }
+    None
+}
+
 /// Blocs manquants (au plus `max`) de la branche `tip`, si elle a plus de travail que la chaîne
 /// active sans faire partie de la meilleure chaîne (celle-ci : `missing_blocks`).
 pub fn missing_on_branch(node: &LocalNode, tip: &Hash256, max: usize) -> Vec<Hash256> {
@@ -251,11 +283,25 @@ pub fn missing_on_branch(node: &LocalNode, tip: &Hash256, max: usize) -> Vec<Has
     if on_best || node.tree.work(tip) <= node.tree.work(&active) {
         return vec![];
     }
-    let Some((_, path)) = node.tree.branch_from(&active, tip) else {
-        return vec![];
-    };
+    // Parcours borné : une branche qui ne tiendrait pas entière dans `side_blocks` ne pourrait
+    // pas être activée.
+    let mut path = Vec::new();
+    let mut cur = *tip;
+    loop {
+        let (Some(h), Some(header)) = (node.tree.height_of(&cur), node.tree.get(&cur)) else {
+            return vec![];
+        };
+        if node.tree.active_hash_at(h) == Some(cur) {
+            break;
+        }
+        if path.len() == MAX_SIDE_BLOCKS {
+            return vec![];
+        }
+        path.push(cur);
+        cur = header.prev_block;
+    }
     path.into_iter()
-        .take(max + MAX_SIDE_BLOCKS)
+        .rev()
         .filter(|h| !node.side_blocks.contains(h))
         .take(max)
         .collect()
@@ -363,11 +409,16 @@ fn switch_to(
         let kept = mempool.take_ordered();
         let returned = old_blocks.iter().rev().flat_map(|b| b.txs.iter().skip(1));
         let start = std::time::Instant::now();
-        for tx in returned.cloned().chain(kept) {
+        for tx in returned.cloned() {
             if start.elapsed() > MAX_MEMPOOL_RECHECK {
-                break; // le reste est oublié : le verrou du nœud ne doit pas rester tenu
+                break; // le verrou du nœud ne doit pas rester tenu
             }
             let _ = mempool.accept_tx(tx, &mut UtxoReadView(utxo), height, mtp);
+        }
+        // Celles du mempool sont toutes gardées si leurs entrées existent encore : leurs
+        // scripts sont déjà vérifiés.
+        for tx in kept {
+            let _ = mempool.readmit(tx, &mut UtxoReadView(utxo), height, mtp);
         }
     }
     for b in &old_blocks {
@@ -579,6 +630,96 @@ mod tests {
     }
 
     #[test]
+    fn valid_block_not_blamed_for_an_invalid_child() {
+        // L'enfant invalide (coinbase trop grosse) arrive d'abord, d'un tricheur ; le parent
+        // valide, d'un pair honnête, est connecté et n'est pas déclaré invalide.
+        let dir = temp_dir("badchild");
+        let mut n = open_node(&dir).unwrap();
+        let base = *grow(&mut n, g(), 2, 1).last().unwrap();
+        let good = block_on(&n, &base, vec![], 1);
+        let tip = good.header.hash();
+        n.tree
+            .accept_header(good.header, crate::consensus::now())
+            .unwrap();
+        let mut bad = block_on(&n, &tip, vec![], 1);
+        bad.txs[0].outputs[0].value += 1;
+        bad.header.merkle_root = bad.compute_merkle_root().0;
+        while !bad.header.check_pow() {
+            bad.header.nonce += 1;
+        }
+        let bad_hash = bad.header.hash();
+        assert!(matches!(
+            add_block(&mut n, bad),
+            Err(BlockReject::Missing(_))
+        ));
+        assert!(matches!(
+            add_block(&mut n, good),
+            Ok(BlockOutcome::Connected(_))
+        ));
+        assert_consistent(&mut n, &tip, 3);
+        assert!(n.tree.is_invalid(&bad_hash));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overlong_side_branch_is_not_requested() {
+        let dir = temp_dir("longside");
+        let mut n = open_node(&dir).unwrap();
+        let mut branch = |tag: u8, count: usize| {
+            let mut tip = g();
+            let mut out = Vec::new();
+            for _ in 0..count {
+                let h = block_on(&n, &tip, vec![], tag).header;
+                tip = h.hash();
+                n.tree.accept_header(h, crate::consensus::now()).unwrap();
+                out.push(tip);
+            }
+            out
+        };
+        branch(9, MAX_SIDE_BLOCKS + 2);
+        let side = branch(2, MAX_SIDE_BLOCKS + 1);
+        // Trop longue pour tenir entière en mémoire : jamais activable, donc pas demandée.
+        assert!(missing_on_branch(&n, side.last().unwrap(), 16).is_empty());
+        let ok = missing_on_branch(&n, &side[MAX_SIDE_BLOCKS - 1], 16);
+        assert_eq!(ok, side[..16].to_vec());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn readmitted_txs_skip_scripts_but_not_inputs() {
+        let dir = temp_dir("readmit");
+        let mut n = open_node(&dir).unwrap();
+        let cb = |n: &mut LocalNode, h: u32| {
+            Block::parse(&n.blocks.get(h).unwrap().unwrap())
+                .unwrap()
+                .txs[0]
+                .txid()
+        };
+        grow(&mut n, g(), 101, 1);
+        let tx = |txid: Hash256| Transaction {
+            version: 2,
+            inputs: vec![TxIn {
+                prevout: OutPoint { txid, vout: 0 },
+                script_sig: vec![0x00], // laisse 0 puis OP_TRUE : pile non propre
+                sequence: 0xffff_ffff,
+            }],
+            outputs: vec![TxOut {
+                value: 49 * params::COIN,
+                script_pubkey: crate::address::p2wpkh_script(&[5; 20]),
+            }],
+            witnesses: vec![vec![vec![1]]], // témoin inattendu : script refusé
+            lock_time: 0,
+        };
+        let t = tx(cb(&mut n, 1));
+        let LocalNode { mempool, utxo, .. } = &mut n;
+        let v = &mut UtxoReadView(utxo);
+        assert!(mempool.accept_tx(t.clone(), v, 101, 0).is_err());
+        assert!(mempool.readmit(t, v, 101, 0).is_ok());
+        assert!(mempool.readmit(tx([8; 32]), v, 101, 0).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn reorg_drops_mempool_txs_that_lost_their_inputs() {
         let spend = |txid: Hash256, value: i64, script: Vec<u8>| Transaction {
             version: 2,
@@ -729,7 +870,8 @@ mod tests {
         ));
         let b4 = block_on(&n, &b3.header.hash(), vec![], 2);
         let res = add_block(&mut n, b4.clone());
-        assert!(matches!(res, Err(BlockReject::Invalid(_))), "{res:?}");
+        // b3 est fautif, pas b4 : l'expéditeur de b4 n'est pas accusé.
+        assert!(matches!(res, Err(BlockReject::Ignored(_))), "{res:?}");
         assert_consistent(&mut n, &a[2], 3);
         assert_eq!(n.tree.best_tip(), a[2]);
         assert!(n.tree.is_invalid(&b3.header.hash()));

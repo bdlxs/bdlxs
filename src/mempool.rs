@@ -221,6 +221,17 @@ impl Mempool {
         chain_height: u32,
         mtp: u32,
     ) -> Result<Hash256, &'static str> {
+        self.accept(tx, coins, chain_height, mtp, true)
+    }
+
+    fn accept<M: CoinMap>(
+        &mut self,
+        tx: Transaction,
+        coins: &mut M,
+        chain_height: u32,
+        mtp: u32,
+        check_scripts: bool,
+    ) -> Result<Hash256, &'static str> {
         if self.entries.len() >= MAX_MEMPOOL_TXS {
             return Err("mempool-full");
         }
@@ -313,7 +324,9 @@ impl Mempool {
         }
 
         for (n, (spk, amount)) in prevs.iter().enumerate() {
-            if script::verify_input(&tx, n, spk, *amount, STANDARD_SCRIPT_FLAGS).is_err() {
+            if check_scripts
+                && script::verify_input(&tx, n, spk, *amount, STANDARD_SCRIPT_FLAGS).is_err()
+            {
                 return Err("mandatory-script-verify-flag-failed");
             }
         }
@@ -340,6 +353,18 @@ impl Mempool {
             },
         );
         Ok(txid)
+    }
+
+    /// Remet une transaction qui sortait de ce mempool : tout est revérifié sauf ses scripts
+    /// (le txid d'une entrée engage la sortie dépensée, le résultat ne peut pas changer).
+    pub fn readmit<M: CoinMap>(
+        &mut self,
+        tx: Transaction,
+        coins: &mut M,
+        chain_height: u32,
+        mtp: u32,
+    ) -> Result<Hash256, &'static str> {
+        self.accept(tx, coins, chain_height, mtp, false)
     }
 
     /// Vide le mempool et rend ses transactions, les parents avant leurs enfants.
