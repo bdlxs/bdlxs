@@ -1,0 +1,93 @@
+# BDLXS (BXL)
+
+Une monnaie SHA-256d minée par un Bitaxe. Nœud, serveur Stratum solo et portefeuille en ligne
+de commande en Rust, dans un seul programme (`monnaie`).
+
+> **Mention honnête** : genesis miné le 22 décembre 2026 à 12 h 19 (heure de Paris). Le créateur a miné seul jusqu'à
+> l'ouverture du réseau. Aucune pièce n'a été créée avant le genesis : la coinbase de chaque
+> bloc ne peut pas dépasser la récompense plus les frais.
+
+## Règles de la monnaie
+
+- **PoW** : sha256d sur l'en-tête de 80 octets, comme Bitcoin. Pas d'autre algorithme.
+- **Temps de bloc visé** : 60 secondes.
+- **Difficulté** : LWMA-1 réajustée à chaque bloc, fenêtre de 60 blocs, temps de résolution
+  plafonné à 6 × 60 s. Difficulté de départ 13 970 (~1 TH/s pour un bloc par minute) pendant
+  les 60 premiers blocs ; limite basse : difficulté 1 (`0x1d00ffff`).
+- **Version des blocs** : les 3 bits de tête valent `001` (`version & 0xE0000000 ==
+  0x20000000`) ; les bits 13 à 28 sont libres pour le version rolling (le BM1370 mine à
+  pleine vitesse). Aucun déploiement versionbits.
+- **Récompense** : 50 BXL par bloc, divisée par deux tous les 2 102 400 blocs (~4 ans),
+  8 décimales. Offre totale ≈ 210,24 millions de BXL. Aucun pré-minage ; la sortie du genesis
+  est un `OP_RETURN`, impossible à dépenser.
+- **Maturité de la coinbase** : 100 blocs.
+- **Soft forks** : BIP34, BIP65, BIP66, BIP68/112/113 et segwit v0 actifs dès le genesis.
+- **Horodatage** : supérieur à la médiane des 11 derniers blocs, au plus 10 minutes dans le
+  futur.
+- **Adresses** : bech32 `bxl1q…` (P2WPKH, par défaut) ; base58 `N…` (P2PKH) et `W…` (P2SH)
+  acceptées.
+
+### Genesis
+
+| | |
+|---|---|
+| Message | `Euronews 22/12/2026 L'Europe durcit le ton face à la Chine, mais est-elle prête à en payer le prix ?` |
+| Heure (Unix) | 1797938362 |
+| Nonce | 2161818382 |
+| Racine de Merkle | `0fd032f1886ecde96b8445b13c091f4dc1a1dab9a24440c285abd165aba6f858` |
+| Hash | `00000000bc5af3eaeb3645bd8112dfcd58c3b6ef57817a5adf18a9829cdd267e` |
+
+Reproductible : `monnaie --mine-genesis --main --time 1797938362 --message "<message>"`.
+
+### Réseau principal
+
+| | |
+|---|---|
+| Magic | `b3 7a e1 5d` |
+| Port P2P | 39735 |
+| Port RPC (127.0.0.1 seulement) | 39736 |
+| Port Stratum | 39737 |
+
+## Compiler
+
+```sh
+cargo build --release
+cargo test --release
+python3 tests/e2e_regtest.py   # regtest de bout en bout : affiche « TOUT OK »
+```
+
+## Portefeuille
+
+Le fichier est `<datadir>/wallet.json` (par défaut `monnaie-data/wallet.json`), en
+permissions 600.
+
+```sh
+./target/release/monnaie wallet new        # crée le portefeuille et 100 clés d'avance
+./target/release/monnaie wallet address    # nouvelle adresse bxl1q…
+./target/release/monnaie wallet balance    # disponible / en maturation (nœud lancé)
+./target/release/monnaie wallet send ADRESSE 1.5
+```
+
+**Sauvegardez `wallet.json` juste après `wallet new`** : la copie couvre les 100 premières
+adresses et monnaies rendues. Le portefeuille parle au RPC local du nœud ; gardez-les sur la
+même machine.
+
+## Lancer le nœud
+
+```sh
+./target/release/monnaie --node --stratum IP_DU_PC:39737
+```
+
+Le nœud mine seul tant qu'aucun pair n'est donné (`--peer IP:PORT`). Le RPC n'écoute que sur
+127.0.0.1. Options : `--datadir`, `--min-diff N` (256 par défaut, plancher du BM1370),
+`--regtest` pour un réseau de test local.
+
+**Ne redirigez jamais le port Stratum sur la box** : le serveur est fait pour le réseau local.
+
+## Régler le Bitaxe (AxeOS)
+
+- URL : `IP_DU_PC`, port `39737` (Stratum TCP, sans TLS)
+- Utilisateur : `<votre adresse bxl1q…>.bitaxe` — la récompense de chaque bloc va à cette
+  adresse
+- Mot de passe : `x` (ignoré)
+- Monnaie : « BDLXS (BXL) » ou « Auto »

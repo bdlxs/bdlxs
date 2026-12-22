@@ -55,7 +55,7 @@ fn run_node(a: NodeArgs) {
             payout_script,
             share_difficulty: a.diff,
             min_difficulty: a.min_diff,
-            pool_tag: b"/monnaie/".to_vec(),
+            pool_tag: b"/BDLXS/".to_vec(),
         }
     });
     let cfg = node::NodeConfig {

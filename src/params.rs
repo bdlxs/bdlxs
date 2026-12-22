@@ -49,12 +49,12 @@ static MAIN: ChainParams = ChainParams {
     bech32_hrp: "bxl", // adresses « bxl1… » (absent de SLIP-0173)
     pow_limit_bits: 0x1d00ffff,
     start_bits: 0x1b04b0ed, // difficulté 13 970 : ~1 TH/s pour un bloc par minute
-    genesis_time: 0,
+    genesis_time: 1797938362, // 2026-12-22 11:19:22 UTC
     genesis_bits: 0x1d00ffff, // difficulté 1 : genesis trouvable sur CPU
-    genesis_nonce: 0,
-    genesis_message: "",
-    genesis_merkle_root: "0000000000000000000000000000000000000000000000000000000000000000",
-    genesis_hash: "",
+    genesis_nonce: 2161818382,
+    genesis_message: "Euronews 22/12/2026 L'Europe durcit le ton face à la Chine, mais est-elle prête à en payer le prix ?",
+    genesis_merkle_root: "0fd032f1886ecde96b8445b13c091f4dc1a1dab9a24440c285abd165aba6f858",
+    genesis_hash: "00000000bc5af3eaeb3645bd8112dfcd58c3b6ef57817a5adf18a9829cdd267e",
 };
 
 static REGTEST: ChainParams = ChainParams {
