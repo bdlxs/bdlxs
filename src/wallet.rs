@@ -17,6 +17,9 @@ use std::path::Path;
 /// Sortie de monnaie plus petite que ce seuil : laissée en frais (poussière P2WPKH).
 const DUST: i64 = 294;
 const SIGHASH_ALL: u32 = 1;
+/// Clés tirées d'avance par `wallet new` : une sauvegarde faite à la création couvre les
+/// `KEYPOOL_SIZE` premières adresses et monnaies rendues.
+pub const KEYPOOL_SIZE: usize = 100;
 
 /// Accès au RPC du nœud (réel ou simulé en test).
 pub trait NodeRpc {
@@ -32,6 +35,8 @@ impl NodeRpc for RpcClient {
 pub struct Wallet {
     network: String,
     keys: Vec<SecretKey>,
+    /// Clés déjà données (adresses ou monnaie) ; les suivantes forment la réserve.
+    used: usize,
 }
 
 /// N'affiche jamais les clés privées.
@@ -141,7 +146,10 @@ pub fn create_wallet(path: &Path, network: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{} : {e}", dir.display()))?;
     }
-    let content = json!({"version": 1, "network": network, "keys": []}).to_string();
+    let keys: Vec<Value> = (0..KEYPOOL_SIZE)
+        .map(|_| random_key().map(|k| json!({"secret": to_hex(&k.secret_bytes())})))
+        .collect::<Result<_, _>>()?;
+    let content = json!({"version": 1, "network": network, "keys": keys, "used": 0}).to_string();
     write_private(path, content.as_bytes(), true)
 }
 
@@ -151,9 +159,11 @@ impl Wallet {
             .iter()
             .map(|s| SecretKey::from_slice(s).map_err(|_| "clé privée invalide".to_string()))
             .collect::<Result<_, _>>()?;
+        let used = secrets.len();
         Ok(Wallet {
             network: network.to_string(),
             keys,
+            used,
         })
     }
 
@@ -188,7 +198,26 @@ impl Wallet {
                 .ok_or("clé illisible")?;
             secrets.push(bytes.try_into().unwrap());
         }
-        Wallet::from_secrets(network, secrets)
+        let mut w = Wallet::from_secrets(network, secrets)?;
+        // Ancien format sans « used » : toutes les clés sont considérées comme données.
+        if let Some(u) = v["used"].as_u64() {
+            w.used = (u as usize).min(w.keys.len());
+        }
+        Ok(w)
+    }
+
+    /// Prochaine clé de la réserve (une nouvelle clé aléatoire si elle est vide).
+    fn take_key(&mut self) -> Result<usize, String> {
+        if self.used == self.keys.len() {
+            self.keys.push(random_key()?);
+        }
+        self.used += 1;
+        Ok(self.used - 1)
+    }
+
+    /// Réserve vide : les clés suivantes ne sont pas dans les sauvegardes déjà faites.
+    pub fn keypool_empty(&self) -> bool {
+        self.used >= self.keys.len()
     }
 
     fn save(&self, path: &Path) -> Result<(), String> {
@@ -197,7 +226,9 @@ impl Wallet {
             .iter()
             .map(|k| json!({"secret": to_hex(&k.secret_bytes())}))
             .collect();
-        let content = json!({"version": 1, "network": self.network, "keys": keys}).to_string();
+        let content =
+            json!({"version": 1, "network": self.network, "keys": keys, "used": self.used})
+                .to_string();
         write_private(path, content.as_bytes(), false)
     }
 
@@ -227,9 +258,9 @@ impl Wallet {
 
     /// Ajoute une clé, l'enregistre, puis renvoie son adresse.
     pub fn new_address(&mut self, path: &Path) -> Result<String, String> {
-        self.keys.push(random_key()?);
+        let i = self.take_key()?;
         self.save(path)?;
-        Ok(self.address(self.keys.len() - 1))
+        Ok(self.address(i))
     }
 
     fn unspent(&self, rpc: &dyn NodeRpc) -> Result<(Vec<Utxo>, i64), String> {
@@ -310,10 +341,10 @@ impl Wallet {
         let dest_script = script_from_address(dest)?;
         let (mut coins, maturing) = self.unspent(rpc)?;
         coins.sort_by(|a, b| b.value.cmp(&a.value));
-        // La clé de monnaie est créée maintenant mais enregistrée seulement si l'envoi part.
-        let change_key = random_key()?;
-        self.keys.push(change_key);
-        let change_script = self.script(self.keys.len() - 1);
+        // La clé de monnaie est prise maintenant mais enregistrée seulement si l'envoi part.
+        let before = (self.keys.len(), self.used);
+        let change_index = self.take_key()?;
+        let change_script = self.script(change_index);
         let build = |inputs: &[&Utxo], change: Option<i64>| {
             let mut outputs = vec![TxOut {
                 value: amount,
@@ -360,7 +391,8 @@ impl Wallet {
             }
         }
         let Some(change) = plan else {
-            self.keys.pop();
+            self.keys.truncate(before.0);
+            self.used = before.1;
             let available: i64 = coins.iter().map(|c| c.value).sum();
             let mut msg = format!(
                 "fonds insuffisants : {} disponible(s) pour {} plus les frais",
@@ -381,7 +413,8 @@ impl Wallet {
         if change.is_some() {
             self.save(path)?;
         } else {
-            self.keys.pop();
+            self.keys.truncate(before.0);
+            self.used = before.1;
         }
         let txid = rpc.call("sendrawtransaction", json!([to_hex(&tx.serialize(true))]))?;
         let expected = internal_to_hex(&tx.txid());
@@ -404,11 +437,21 @@ pub fn run_command(
     match args {
         ["new"] => {
             create_wallet(path, network)?;
-            Ok(format!("portefeuille créé : {}\n", path.display()))
+            Ok(format!(
+                "portefeuille créé : {}\n\
+                 Sauvegardez ce fichier maintenant : il contient les {KEYPOOL_SIZE} prochaines adresses et monnaies rendues.\n",
+                path.display()
+            ))
         }
         ["address"] => {
             let mut w = Wallet::load(path, network)?;
-            Ok(format!("{}\n", w.new_address(path)?))
+            let addr = w.new_address(path)?;
+            let mut out = format!("{addr}\n");
+            if w.keypool_empty() {
+                out +=
+                    "attention : réserve de clés épuisée, refaites une sauvegarde de wallet.json\n";
+            }
+            Ok(out)
         }
         ["balance"] => {
             let b = Wallet::load(path, network)?.balance(need_rpc()?)?;
@@ -637,6 +680,39 @@ mod tests {
             assert!(!out.contains(secret.as_str()), "secret affiché");
         }
         assert!(out.contains("disponible"), "{out}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_taken_at_creation_covers_addresses_and_change() {
+        let dir = temp_dir("backup");
+        let path = dir.join("wallet.json");
+        create_wallet(&path, "regtest").unwrap();
+        // Sauvegarde faite juste après `wallet new`.
+        let backup = Wallet::load(&path, "regtest").unwrap().secrets_hex();
+        assert!(backup.len() >= KEYPOOL_SIZE);
+        let mut w = Wallet::load(&path, "regtest").unwrap();
+        let a0 = w.new_address(&path).unwrap();
+        let _a1 = w.new_address(&path).unwrap();
+        assert_ne!(a0, _a1);
+        let mock = MockNode {
+            unspent: json!([coin(&w, 0, 5 * COIN, false, 3)]),
+            sent: RefCell::new(vec![]),
+        };
+        let dest = crate::address::p2wpkh_address(&[9u8; 20]);
+        w.send(&path, &mock, &dest, COIN).unwrap();
+        let tx = Transaction::from_bytes(&crate::mining::from_hex(&mock.sent.borrow()[0]).unwrap())
+            .unwrap();
+        // La monnaie rendue va à une clé déjà présente dans la sauvegarde.
+        let restored = Wallet::load(&path, "regtest").unwrap();
+        assert_eq!(restored.secrets_hex(), backup);
+        let change = &tx.outputs[1].script_pubkey;
+        assert!((0..backup.len()).any(|i| restored.script(i) == *change));
+        // Les adresses déjà données ne reviennent pas.
+        let mut again = Wallet::load(&path, "regtest").unwrap();
+        let next = again.new_address(&path).unwrap();
+        assert_ne!(next, a0);
+        assert_ne!(next, _a1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
