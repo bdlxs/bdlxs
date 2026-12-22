@@ -1,6 +1,6 @@
 //! Arbre des en-têtes connus (toutes branches) et choix de la meilleure chaîne par travail cumulé.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 
 use crate::consensus::check_header_contextual;
@@ -11,6 +11,9 @@ use crate::sync::HeaderSink;
 
 /// En-têtes gardés au plus hors de la meilleure chaîne.
 pub const MAX_SIDE_HEADERS: usize = 20_000;
+
+/// Racines de sous-arbres invalides gardées au plus (pour refuser leurs descendants).
+pub const MAX_INVALID_HEADERS: usize = 1_000;
 
 /// En-têtes du contexte (LWMA, médiane des temps) copiés d'un coup pour une branche.
 const CONTEXT: u32 = 64;
@@ -59,8 +62,12 @@ pub struct HeaderTree {
     active: Vec<Hash256>,
     next_seq: u64,
     max_side: usize,
-    /// En-têtes marqués invalides (gardés pour refuser leurs descendants, hors limite).
-    invalid_count: usize,
+    /// Racines invalides, de la plus ancienne à la plus récente (descendants retirés).
+    invalid_order: VecDeque<Hash256>,
+    max_invalid: usize,
+    /// Feuille évinçable la plus faible, mise en cache jusqu'à la prochaine modification.
+    weakest: Option<Option<(Hash256, U256)>>,
+    leaf_scans: usize,
 }
 
 impl HeaderTree {
@@ -86,7 +93,10 @@ impl HeaderTree {
             active: vec![hash],
             next_seq: 1,
             max_side: MAX_SIDE_HEADERS,
-            invalid_count: 0,
+            invalid_order: VecDeque::new(),
+            max_invalid: MAX_INVALID_HEADERS,
+            weakest: None,
+            leaf_scans: 0,
         }
     }
 
@@ -129,6 +139,7 @@ impl HeaderTree {
             },
         );
         self.next_seq += 1;
+        self.weakest = None;
         self.children
             .entry(header.prev_block)
             .or_default()
@@ -149,17 +160,42 @@ impl HeaderTree {
         self.max_side = n;
     }
 
-    fn side_count(&self) -> usize {
-        self.entries.len() - (self.entries[&self.best].height as usize + 1) - self.invalid_count
+    #[cfg(test)]
+    pub(crate) fn set_max_invalid(&mut self, n: usize) {
+        self.max_invalid = n;
     }
 
-    /// Retire la feuille hors meilleure chaîne et hors chaîne active de plus faible travail, si
-    /// ce travail est inférieur à `than` ; `keep` (le parent du nouvel en-tête) n'est jamais retiré.
-    fn evict_weakest_leaf(&mut self, than: U256, keep: &Hash256) -> bool {
+    #[cfg(test)]
+    pub(crate) fn leaf_scans(&self) -> usize {
+        self.leaf_scans
+    }
+
+    fn side_count(&self) -> usize {
+        self.entries.len()
+            - (self.entries[&self.best].height as usize + 1)
+            - self.invalid_order.len()
+    }
+
+    /// Retire `hash` de l'arbre (feuille, ou racine dont les descendants sont déjà retirés).
+    fn remove_entry(&mut self, hash: &Hash256) {
+        if let Some(e) = self.entries.remove(hash) {
+            if let Some(kids) = self.children.get_mut(&e.header.prev_block) {
+                kids.retain(|k| k != hash);
+            }
+        }
+        self.children.remove(hash);
+        self.weakest = None;
+    }
+
+    fn weakest_leaf(&mut self) -> Option<(Hash256, U256)> {
+        if let Some(cached) = self.weakest {
+            return cached;
+        }
+        self.leaf_scans += 1;
         let mut weakest: Option<(Hash256, U256)> = None;
         for (hash, e) in &self.entries {
             let is_leaf = self.children.get(hash).is_none_or(|c| c.is_empty());
-            if !is_leaf || e.invalid || hash == keep || *hash == self.best {
+            if !is_leaf || e.invalid || *hash == self.best {
                 continue;
             }
             if self.active.get(e.height as usize) == Some(hash) {
@@ -169,18 +205,21 @@ impl HeaderTree {
                 weakest = Some((*hash, e.work));
             }
         }
-        let Some((hash, work)) = weakest else {
-            return false;
-        };
-        if work >= than {
-            return false;
+        self.weakest = Some(weakest);
+        weakest
+    }
+
+    /// Retire la feuille hors meilleure chaîne et hors chaîne active de plus faible travail, si
+    /// ce travail est inférieur à `than` ; `keep` (le parent du nouvel en-tête) n'est jamais retiré.
+    /// Sans modification de l'arbre entre deux appels, la feuille est lue dans le cache.
+    fn evict_weakest_leaf(&mut self, than: U256, keep: &Hash256) -> bool {
+        match self.weakest_leaf() {
+            Some((hash, work)) if work < than && hash != *keep => {
+                self.remove_entry(&hash);
+                true
+            }
+            _ => false,
         }
-        let e = self.entries.remove(&hash).unwrap();
-        if let Some(kids) = self.children.get_mut(&e.header.prev_block) {
-            kids.retain(|k| *k != hash);
-        }
-        self.children.remove(&hash);
-        true
     }
 
     /// Vérifie l'en-tête dans le contexte de sa propre branche puis l'ajoute.
@@ -281,20 +320,31 @@ impl HeaderTree {
         Some((h, path))
     }
 
-    /// Marque `hash` et tous ses descendants invalides, puis recalcule la meilleure pointe.
+    /// Marque `hash` invalide : ses descendants sont retirés de l'arbre, lui reste (pour refuser
+    /// ses enfants) parmi au plus `MAX_INVALID_HEADERS` racines invalides ; puis recalcule la
+    /// meilleure pointe. Sans effet sur un bloc de la chaîne active.
     pub fn mark_invalid(&mut self, hash: &Hash256) {
-        let mut stack = vec![*hash];
-        while let Some(cur) = stack.pop() {
-            if let Some(e) = self.entries.get_mut(&cur) {
-                if !e.invalid {
-                    e.invalid = true;
-                    self.invalid_count += 1;
-                }
-            }
-            if let Some(kids) = self.children.get(&cur) {
-                stack.extend(kids.iter().copied());
-            }
+        let Some(e) = self.entries.get(hash) else {
+            return;
+        };
+        if e.invalid || self.active.get(e.height as usize) == Some(hash) {
+            return;
         }
+        let mut stack: Vec<Hash256> = self.children.remove(hash).unwrap_or_default();
+        while let Some(cur) = stack.pop() {
+            if let Some(kids) = self.children.remove(&cur) {
+                stack.extend(kids);
+            }
+            self.entries.remove(&cur);
+            self.invalid_order.retain(|h| *h != cur);
+        }
+        self.entries.get_mut(hash).unwrap().invalid = true;
+        self.invalid_order.push_back(*hash);
+        while self.invalid_order.len() > self.max_invalid {
+            let old = self.invalid_order.pop_front().unwrap();
+            self.remove_entry(&old);
+        }
+        self.weakest = None;
         let mut best = self.active[0];
         for (h, e) in &self.entries {
             let b = &self.entries[&best];
@@ -322,6 +372,7 @@ impl HeaderTree {
             cur = self.entries[&cur].header.prev_block;
         }
         self.active.extend(path.into_iter().rev());
+        self.weakest = None;
         debug_assert_eq!(self.active.len(), height as usize + 1);
     }
 
@@ -566,13 +617,23 @@ mod tests {
         let a = extend(&mut tree, g(), 3, 1);
         let b = extend(&mut tree, a[0], 4, 2); // b[0] est à la hauteur 2
         assert_eq!(tree.best_tip(), b[3]);
+        let h1 = *tree.get(&b[1]).unwrap();
+        let h3 = *tree.get(&b[3]).unwrap();
+        let after_root = child(&tree, &b[1], 60, 4);
         tree.mark_invalid(&b[1]);
         assert_eq!(tree.best_tip(), a[2]);
-        let h = child(&tree, &b[2], 60, 4);
-        assert_eq!(tree.accept_header(h, NOW), Err(HeaderReject::ParentInvalid));
         assert_eq!(
-            tree.accept_header(*tree.get(&b[3]).unwrap(), NOW),
+            tree.accept_header(after_root, NOW),
+            Err(HeaderReject::ParentInvalid)
+        );
+        assert_eq!(
+            tree.accept_header(h1, NOW),
             Err(HeaderReject::Invalid("known-invalid"))
+        );
+        // Un descendant retiré revient sans son parent : inconnu, pas de bannissement.
+        assert_eq!(
+            tree.accept_header(h3, NOW),
+            Err(HeaderReject::UnknownParent)
         );
         // b[0] reste valide.
         let h = child(&tree, &b[0], 60, 3);
@@ -669,6 +730,42 @@ mod tests {
         let best = tree.best_tip();
         let h = child(&tree, &best, 60, 1);
         assert_eq!(tree.accept_header(h, NOW), Ok(Accepted::New));
+    }
+
+    #[test]
+    fn invalid_subtree_pruned_and_bounded() {
+        let mut tree = HeaderTree::new_genesis();
+        tree.set_max_invalid(2);
+        let a = extend(&mut tree, g(), 2, 1);
+        let b = extend(&mut tree, g(), 4, 2);
+        tree.mark_invalid(&b[1]);
+        // Seule la racine invalide reste (pour refuser ses enfants) ; ses descendants partent.
+        assert!(tree.is_invalid(&b[1]));
+        assert!(tree.get(&b[2]).is_none() && tree.get(&b[3]).is_none());
+        assert_eq!(tree.best_tip(), a[1]);
+        let c = extend(&mut tree, g(), 1, 3);
+        let d = extend(&mut tree, g(), 1, 4);
+        tree.mark_invalid(&c[0]);
+        tree.mark_invalid(&d[0]);
+        // Au-delà de 2 racines invalides, la plus ancienne est oubliée.
+        assert!(tree.get(&b[1]).is_none());
+        assert!(tree.is_invalid(&c[0]) && tree.is_invalid(&d[0]));
+    }
+
+    #[test]
+    fn repeated_rejection_does_not_rescan() {
+        let mut tree = HeaderTree::new_genesis();
+        tree.set_max_side(3);
+        extend(&mut tree, g(), 4, 1);
+        extend(&mut tree, g(), 3, 2);
+        let h = child(&tree, &g(), 60, 3);
+        for _ in 0..3 {
+            assert_eq!(
+                tree.accept_header(h, NOW),
+                Err(HeaderReject::TooManySideHeaders)
+            );
+        }
+        assert_eq!(tree.leaf_scans(), 1);
     }
 
     #[test]
