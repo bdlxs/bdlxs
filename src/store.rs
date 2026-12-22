@@ -1,0 +1,473 @@
+//! Stockage sur disque : en-têtes (fichier unique) et blocs (fichiers `blkNNNNN.dat` + index par hauteur).
+//!
+//! - `HeaderStore` garde tous les en-têtes depuis le genesis dans `headers.dat` (80 octets par
+//!   en-tête) et seulement les hashes en mémoire (32 octets par bloc).
+//! - `BlockStore` ajoute les blocs bruts (avec témoins) à la suite dans `blocks/blkNNNNN.dat` ;
+//!   `blocks.idx` associe chaque hauteur de la chaîne principale à (fichier, offset, taille).
+
+use crate::header::{BlockHeader, Hash256};
+use crate::params;
+use crate::sync::HeaderSink;
+use crate::utxo::BlockUndo;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+fn bad(msg: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, msg.to_string())
+}
+
+// ---------------------------------------------------------------------------------------------
+// En-têtes
+// ---------------------------------------------------------------------------------------------
+
+const HDR_MAGIC: &[u8; 8] = b"LCCHDR01";
+
+pub struct HeaderStore {
+    file: File,
+    /// `hashes[i]` est le hash du bloc de hauteur `i + 1` (le genesis est connu).
+    hashes: Vec<Hash256>,
+}
+
+impl HeaderStore {
+    /// Ouvre (ou crée) le fichier et recharge la chaîne en vérifiant le chaînage depuis le genesis.
+    pub fn open(path: &Path) -> io::Result<HeaderStore> {
+        let mut hashes = Vec::new();
+        if path.exists() {
+            let mut r = BufReader::new(File::open(path)?);
+            let mut magic = [0u8; 8];
+            r.read_exact(&mut magic)?;
+            if &magic != HDR_MAGIC {
+                return Err(bad("fichier d'en-têtes invalide"));
+            }
+            let len = fs::metadata(path)?.len();
+            if (len - 8) % 80 != 0 {
+                return Err(bad("taille du fichier d'en-têtes incohérente"));
+            }
+            let mut prev = BlockHeader::genesis().hash();
+            let mut raw = [0u8; 80];
+            for _ in 0..(len - 8) / 80 {
+                r.read_exact(&mut raw)?;
+                let h = BlockHeader::deserialize(&raw);
+                if h.prev_block != prev {
+                    return Err(bad("en-têtes non chaînés dans le fichier"));
+                }
+                prev = h.hash();
+                hashes.push(prev);
+            }
+        } else {
+            let mut f = File::create(path)?;
+            f.write_all(HDR_MAGIC)?;
+            f.sync_data()?;
+        }
+        let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+        file.seek(SeekFrom::End(0))?;
+        Ok(HeaderStore { file, hashes })
+    }
+
+    /// Hash du bloc de hauteur `h` (0 = genesis), s'il est connu.
+    pub fn hash_at(&self, h: u32) -> Option<Hash256> {
+        if h == 0 {
+            Some(BlockHeader::genesis().hash())
+        } else {
+            self.hashes.get(h as usize - 1).copied()
+        }
+    }
+
+    /// Lit l'en-tête à la hauteur `h` depuis `headers.dat`.
+    pub fn header_at(&mut self, h: u32) -> io::Result<Option<BlockHeader>> {
+        if h == 0 {
+            return Ok(Some(BlockHeader::genesis()));
+        }
+        if h as usize > self.hashes.len() {
+            return Ok(None);
+        }
+        let pos = 8 + (h as u64 - 1) * 80;
+        self.file.seek(SeekFrom::Start(pos))?;
+        let mut raw = [0u8; 80];
+        self.file.read_exact(&mut raw)?;
+        self.file.seek(SeekFrom::End(0))?;
+        Ok(Some(BlockHeader::deserialize(&raw)))
+    }
+
+    /// Median-Time-Past des 11 derniers blocs se terminant à `h` (BIP113).
+    pub fn median_time_past(&mut self, h: u32) -> io::Result<u32> {
+        let count = (h + 1).min(11);
+        let mut times = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let hdr = self
+                .header_at(h - i)?
+                .ok_or_else(|| bad("en-tête manquant pour MTP"))?;
+            times.push(hdr.time);
+        }
+        times.sort_unstable();
+        Ok(times[times.len() / 2])
+    }
+
+    pub fn flush(&mut self) -> io::Result<()> {
+        self.file.sync_data()
+    }
+
+    fn truncate_to(&mut self, n: usize) -> io::Result<()> {
+        self.hashes.truncate(n);
+        self.file.set_len(8 + 80 * n as u64)?;
+        self.file.seek(SeekFrom::End(0))?;
+        Ok(())
+    }
+}
+
+impl HeaderSink for HeaderStore {
+    fn height(&self) -> u32 {
+        self.hashes.len() as u32
+    }
+
+    fn tip_hash(&self) -> Hash256 {
+        self.hashes
+            .last()
+            .copied()
+            .unwrap_or_else(|| BlockHeader::genesis().hash())
+    }
+
+    /// Locator : les 10 derniers hashes, puis pas doublé, puis le genesis.
+    fn locator(&self) -> Vec<Hash256> {
+        let n = self.hashes.len();
+        let mut loc = Vec::new();
+        let mut k = 0usize;
+        let mut step = 1usize;
+        while k < n {
+            loc.push(self.hashes[n - 1 - k]);
+            if loc.len() >= 10 {
+                step *= 2;
+            }
+            k += step;
+        }
+        loc.push(BlockHeader::genesis().hash());
+        loc
+    }
+
+    fn rewind_to(&mut self, hash: &Hash256) -> bool {
+        if let Some(i) = self.hashes.iter().rposition(|x| x == hash) {
+            return self.truncate_to(i + 1).is_ok();
+        }
+        if *hash == BlockHeader::genesis().hash() {
+            return self.truncate_to(0).is_ok();
+        }
+        false
+    }
+
+    fn push(&mut self, h: BlockHeader, hash: Hash256) -> Result<(), String> {
+        self.file
+            .write_all(&h.serialize())
+            .map_err(|e| e.to_string())?;
+        self.hashes.push(hash);
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Blocs
+// ---------------------------------------------------------------------------------------------
+
+const IDX_ENTRY: u64 = 16;
+const RECORD_HEADER: u64 = 8;
+const DEFAULT_MAX_FILE: u64 = 128 * 1024 * 1024;
+
+struct ChunkedStore {
+    dir: PathBuf,
+    prefix: &'static str,
+    idx: File,
+    cur_no: u32,
+    cur: File,
+    cur_len: u64,
+    max_file: u64,
+}
+
+fn chunk_path(dir: &Path, prefix: &str, no: u32) -> PathBuf {
+    dir.join(format!("{prefix}{no:05}.dat"))
+}
+
+impl ChunkedStore {
+    fn open_with(
+        dir: &Path,
+        prefix: &'static str,
+        idx_name: &str,
+        max_file: u64,
+    ) -> io::Result<Self> {
+        fs::create_dir_all(dir)?;
+        let idx = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join(idx_name))?;
+        let mut cur_no = 0u32;
+        while chunk_path(dir, prefix, cur_no + 1).exists() {
+            cur_no += 1;
+        }
+        let cur = OpenOptions::new()
+            .read(true)
+            .append(true)
+            .create(true)
+            .open(chunk_path(dir, prefix, cur_no))?;
+        let cur_len = cur.metadata()?.len();
+        Ok(ChunkedStore {
+            dir: dir.to_path_buf(),
+            prefix,
+            idx,
+            cur_no,
+            cur,
+            cur_len,
+            max_file,
+        })
+    }
+
+    fn put(&mut self, height: u32, raw: &[u8]) -> io::Result<()> {
+        let record = RECORD_HEADER + raw.len() as u64;
+        if self.cur_len > 0 && self.cur_len + record > self.max_file {
+            self.cur.sync_data()?;
+            self.cur_no += 1;
+            self.cur = OpenOptions::new()
+                .read(true)
+                .append(true)
+                .create(true)
+                .open(chunk_path(&self.dir, self.prefix, self.cur_no))?;
+            self.cur_len = 0;
+        }
+        let offset = self.cur_len;
+        let mut buf = Vec::with_capacity(record as usize);
+        buf.extend_from_slice(&params::MAGIC);
+        buf.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+        buf.extend_from_slice(raw);
+        self.cur.write_all(&buf)?;
+        self.cur_len += record;
+
+        let mut e = [0u8; IDX_ENTRY as usize];
+        e[0..4].copy_from_slice(&self.cur_no.to_le_bytes());
+        e[4..12].copy_from_slice(&offset.to_le_bytes());
+        e[12..16].copy_from_slice(&(raw.len() as u32).to_le_bytes());
+        self.idx.seek(SeekFrom::Start(height as u64 * IDX_ENTRY))?;
+        self.idx.write_all(&e)
+    }
+
+    fn entry(&mut self, height: u32) -> io::Result<Option<(u32, u64, u32)>> {
+        let pos = height as u64 * IDX_ENTRY;
+        if pos + IDX_ENTRY > self.idx.metadata()?.len() {
+            return Ok(None);
+        }
+        let mut e = [0u8; IDX_ENTRY as usize];
+        self.idx.seek(SeekFrom::Start(pos))?;
+        self.idx.read_exact(&mut e)?;
+        let len = u32::from_le_bytes(e[12..16].try_into().unwrap());
+        if len == 0 {
+            return Ok(None);
+        }
+        Ok(Some((
+            u32::from_le_bytes(e[0..4].try_into().unwrap()),
+            u64::from_le_bytes(e[4..12].try_into().unwrap()),
+            len,
+        )))
+    }
+
+    fn have(&mut self, height: u32) -> bool {
+        matches!(self.entry(height), Ok(Some(_)))
+    }
+
+    fn get(&mut self, height: u32) -> io::Result<Option<Vec<u8>>> {
+        let Some((no, offset, len)) = self.entry(height)? else {
+            return Ok(None);
+        };
+        let mut f = File::open(chunk_path(&self.dir, self.prefix, no))?;
+        f.seek(SeekFrom::Start(offset))?;
+        let mut head = [0u8; RECORD_HEADER as usize];
+        f.read_exact(&mut head)?;
+        if head[0..4] != params::MAGIC || u32::from_le_bytes(head[4..8].try_into().unwrap()) != len
+        {
+            return Err(bad("enregistrement de bloc corrompu"));
+        }
+        let mut raw = vec![0u8; len as usize];
+        f.read_exact(&mut raw)?;
+        Ok(Some(raw))
+    }
+
+    fn sync(&mut self) -> io::Result<()> {
+        self.cur.sync_data()?;
+        self.idx.sync_data()
+    }
+}
+
+pub struct BlockStore(ChunkedStore);
+
+#[cfg(test)]
+fn blk_path(dir: &Path, no: u32) -> PathBuf {
+    chunk_path(dir, "blk", no)
+}
+
+impl BlockStore {
+    pub fn open(dir: &Path) -> io::Result<BlockStore> {
+        BlockStore::open_with(dir, DEFAULT_MAX_FILE)
+    }
+
+    pub fn open_with(dir: &Path, max_file: u64) -> io::Result<BlockStore> {
+        Ok(BlockStore(ChunkedStore::open_with(
+            dir,
+            "blk",
+            "blocks.idx",
+            max_file,
+        )?))
+    }
+
+    /// Enregistre le bloc brut de hauteur `height` (remplace l'entrée d'index existante).
+    pub fn put(&mut self, height: u32, raw: &[u8]) -> io::Result<()> {
+        self.0.put(height, raw)
+    }
+
+    pub fn have(&mut self, height: u32) -> bool {
+        self.0.have(height)
+    }
+
+    /// Bloc brut de hauteur `height`, ou `None` s'il n'a jamais été enregistré.
+    pub fn get(&mut self, height: u32) -> io::Result<Option<Vec<u8>>> {
+        self.0.get(height)
+    }
+
+    pub fn sync(&mut self) -> io::Result<()> {
+        self.0.sync()
+    }
+}
+
+/// Stockage sur disque des données d'annulation (`revNNNNN.dat` + `undo.idx`).
+pub struct UndoStore(ChunkedStore);
+
+impl UndoStore {
+    pub fn open(dir: &Path) -> io::Result<UndoStore> {
+        UndoStore::open_with(dir, DEFAULT_MAX_FILE)
+    }
+
+    pub fn open_with(dir: &Path, max_file: u64) -> io::Result<UndoStore> {
+        Ok(UndoStore(ChunkedStore::open_with(
+            dir, "rev", "undo.idx", max_file,
+        )?))
+    }
+
+    pub fn put_undo(&mut self, height: u32, undo: &BlockUndo) -> io::Result<()> {
+        self.0.put(height, &undo.encode())
+    }
+
+    pub fn get_undo(&mut self, height: u32) -> io::Result<Option<BlockUndo>> {
+        let Some(raw) = self.0.get(height)? else {
+            return Ok(None);
+        };
+        Ok(Some(BlockUndo::decode(&raw)?))
+    }
+
+    pub fn have(&mut self, height: u32) -> bool {
+        self.0.have(height)
+    }
+
+    pub fn sync(&mut self) -> io::Result<()> {
+        self.0.sync()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("lcc-{name}-{}-{}", std::process::id(), line!()));
+        fs::remove_dir_all(&d).ok();
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn block_store_put_get_reopen_and_rollover() {
+        let dir = tmp("blocks");
+        let mut s = BlockStore::open_with(&dir, 100).unwrap(); // petits fichiers : force le changement
+        assert!(!s.have(1));
+        assert_eq!(s.get(1).unwrap(), None);
+        s.put(1, &[1u8; 60]).unwrap();
+        s.put(2, &[2u8; 60]).unwrap(); // dépasse 100 octets : nouveau fichier
+        s.put(5, &[5u8; 10]).unwrap(); // trou dans les hauteurs
+        assert!(blk_path(&dir, 1).exists());
+        assert_eq!(s.get(1).unwrap().unwrap(), vec![1u8; 60]);
+        assert_eq!(s.get(2).unwrap().unwrap(), vec![2u8; 60]);
+        assert_eq!(s.get(5).unwrap().unwrap(), vec![5u8; 10]);
+        assert!(!s.have(3));
+        s.sync().unwrap();
+        drop(s);
+
+        let mut s = BlockStore::open_with(&dir, 100).unwrap();
+        assert_eq!(s.get(2).unwrap().unwrap(), vec![2u8; 60]);
+        s.put(2, &[9u8; 7]).unwrap(); // remplacement (cas d'une réorg)
+        assert_eq!(s.get(2).unwrap().unwrap(), vec![9u8; 7]);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Chaîne de `n` faux en-têtes liés au genesis.
+    fn fake_headers(n: usize) -> Vec<(BlockHeader, Hash256)> {
+        let mut prev = BlockHeader::genesis().hash();
+        let mut v = Vec::new();
+        for i in 0..n {
+            let h = BlockHeader {
+                version: 1,
+                prev_block: prev,
+                merkle_root: [0; 32],
+                time: i as u32,
+                bits: 0,
+                nonce: i as u32,
+            };
+            let hash = h.hash();
+            v.push((h, hash));
+            prev = hash;
+        }
+        v
+    }
+
+    #[test]
+    fn header_store_roundtrip_locator_and_rewind() {
+        let dir = tmp("hdr");
+        let path = dir.join("headers.dat");
+        let chain = fake_headers(50);
+        {
+            let mut s = HeaderStore::open(&path).unwrap();
+            assert_eq!(s.height(), 0);
+            for (h, hash) in &chain {
+                s.push(*h, *hash).unwrap();
+            }
+            assert_eq!(s.height(), 50);
+            assert_eq!(s.hash_at(0), Some(BlockHeader::genesis().hash()));
+            assert_eq!(s.hash_at(50), Some(chain[49].1));
+            assert_eq!(s.hash_at(51), None);
+            let loc = s.locator();
+            assert_eq!(loc[0], chain[49].1);
+            assert_eq!(*loc.last().unwrap(), BlockHeader::genesis().hash());
+            s.flush().unwrap();
+        }
+        let mut s = HeaderStore::open(&path).unwrap();
+        assert_eq!(s.height(), 50);
+        assert_eq!(s.tip_hash(), chain[49].1);
+
+        assert!(s.rewind_to(&chain[29].1)); // retour à la hauteur 30
+        assert_eq!(s.height(), 30);
+        assert!(!s.rewind_to(&[3u8; 32]));
+        s.push(chain[30].0, chain[30].1).unwrap();
+        drop(s);
+        let s = HeaderStore::open(&path).unwrap(); // le fichier a bien été tronqué puis prolongé
+        assert_eq!(s.height(), 31);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn header_store_rejects_broken_chain() {
+        let dir = tmp("hdrbad");
+        let path = dir.join("headers.dat");
+        let chain = fake_headers(3);
+        let mut data = HDR_MAGIC.to_vec();
+        data.extend_from_slice(&chain[0].0.serialize());
+        data.extend_from_slice(&chain[2].0.serialize()); // saute chain[1]
+        fs::write(&path, data).unwrap();
+        assert!(HeaderStore::open(&path).is_err());
+        fs::remove_dir_all(&dir).ok();
+    }
+}

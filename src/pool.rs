@@ -1,0 +1,1117 @@
+//! Serveur Stratum v1 et comptabilité du pool (PPLNS, soldes, paiements).
+//! Fonctionne derrière l'interface `TemplateSource` (d'abord `DaemonTemplateSource`
+//! sur `litecoincashd`, puis `LocalTemplateSource` sur le nœud Rust).
+
+use crate::block::{encode_bip34_height, merkle_root, Block};
+use crate::header::{sha256d, BlockHeader, Hash256, PowKind};
+use crate::mining::{from_hex, to_hex, BlockTemplate, TemplateSource};
+use crate::params;
+use crate::pow::{pow_hash, U256};
+use crate::tx::{Transaction, TxOut};
+use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone)]
+pub struct PoolConfig {
+    pub listen_addr: String,
+    pub payout_script: Vec<u8>,
+    pub algo: PowKind,
+    pub share_difficulty: f64,
+    /// Frais du pool en points de base (ex: 100 = 1.00 %).
+    pub pool_fee_bps: u16,
+    /// Fenêtre PPLNS (nombre de dernières parts considérées lors d'un bloc trouvé).
+    pub pplns_window: usize,
+    pub pool_tag: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct StratumJob {
+    pub job_id: String,
+    pub template: BlockTemplate,
+    pub coinb1: Vec<u8>,
+    pub coinb2: Vec<u8>,
+    pub merkle_branch: Vec<Hash256>,
+    pub extranonce2_size: usize,
+    /// Difficulté exacte associée à ce job (les jobs précédents restent valides).
+    pub share_difficulty: f64,
+}
+
+/// Construit `(coinb1, coinb2)` en découpant la coinbase autour de `extranonce1 (4) + extranonce2 (4)`.
+pub fn build_coinbase_parts(
+    tpl: &BlockTemplate,
+    payout_script: &[u8],
+    pool_tag: &[u8],
+    extranonce_total_len: usize,
+) -> (Vec<u8>, Vec<u8>) {
+    let mut height_push = encode_bip34_height(tpl.height);
+    if !pool_tag.is_empty() {
+        height_push.push(pool_tag.len().min(75) as u8);
+        height_push.extend_from_slice(&pool_tag[..pool_tag.len().min(75)]);
+    }
+    let total_sig_len = height_push.len() + extranonce_total_len;
+
+    let mut coinb1 = Vec::new();
+    coinb1.extend_from_slice(&1i32.to_le_bytes()); // version
+    coinb1.push(1); // vin count
+    coinb1.extend_from_slice(&[0u8; 32]); // null txid
+    coinb1.extend_from_slice(&0xffff_ffffu32.to_le_bytes()); // vout
+    coinb1.push(total_sig_len as u8); // scriptSig len (< 0x4c)
+    coinb1.extend_from_slice(&height_push);
+
+    let mut outputs = vec![TxOut {
+        value: tpl.coinbasevalue,
+        script_pubkey: payout_script.to_vec(),
+    }];
+    if let Some(ref wc) = tpl.default_witness_commitment {
+        outputs.push(TxOut {
+            value: 0,
+            script_pubkey: wc.clone(),
+        });
+    }
+    let mut coinb2 = Vec::new();
+    coinb2.extend_from_slice(&0xffff_ffffu32.to_le_bytes()); // sequence
+    coinb2.push(outputs.len() as u8);
+    for out in outputs {
+        coinb2.extend_from_slice(&out.value.to_le_bytes());
+        coinb2.push(out.script_pubkey.len() as u8);
+        coinb2.extend_from_slice(&out.script_pubkey);
+    }
+    coinb2.extend_from_slice(&0u32.to_le_bytes()); // lock_time
+    (coinb1, coinb2)
+}
+
+/// Calcule la branche de Merkle d'un template (nœuds frères de la coinbase).
+pub fn build_merkle_branch(txs: &[Transaction]) -> Vec<Hash256> {
+    if txs.is_empty() {
+        return vec![];
+    }
+    let mut branch = Vec::new();
+    let mut level: Vec<Hash256> = std::iter::once([0u8; 32])
+        .chain(txs.iter().map(|t| t.txid()))
+        .collect();
+    while level.len() > 1 {
+        branch.push(level[1]);
+        if level.len() % 2 == 1 {
+            let last = *level.last().unwrap();
+            level.push(last);
+        }
+        let mut next = Vec::with_capacity(level.len() / 2);
+        for chunk in level.chunks(2) {
+            let mut buf = [0u8; 64];
+            buf[..32].copy_from_slice(&chunk[0]);
+            buf[32..].copy_from_slice(&chunk[1]);
+            next.push(sha256d(&buf));
+        }
+        level = next;
+    }
+    branch
+}
+
+impl StratumJob {
+    pub fn from_template(job_id: String, tpl: BlockTemplate, cfg: &PoolConfig) -> Self {
+        Self::from_template_for_miner(
+            job_id,
+            tpl,
+            &cfg.payout_script,
+            &cfg.pool_tag,
+            cfg.share_difficulty,
+        )
+    }
+
+    fn from_template_for_miner(
+        job_id: String,
+        tpl: BlockTemplate,
+        payout_script: &[u8],
+        pool_tag: &[u8],
+        share_difficulty: f64,
+    ) -> Self {
+        let extranonce2_size = 4usize;
+        let (coinb1, coinb2) = build_coinbase_parts(&tpl, payout_script, pool_tag, 8);
+        let txs: Vec<Transaction> = tpl.transactions.iter().map(|t| t.tx.clone()).collect();
+        let merkle_branch = build_merkle_branch(&txs);
+        StratumJob {
+            job_id,
+            template: tpl,
+            coinb1,
+            coinb2,
+            merkle_branch,
+            extranonce2_size,
+            share_difficulty,
+        }
+    }
+
+    pub fn notify_params(&self, clean_jobs: bool) -> Value {
+        let branches: Vec<String> = self.merkle_branch.iter().map(|b| to_hex(b)).collect();
+        // Stratum : hash interne dont chaque mot de 4 octets est inversé (comme cgminer `flip32`).
+        let mut prev_be: Vec<u8> = self.template.previousblockhash.to_vec();
+        for w in prev_be.chunks_mut(4) {
+            w.reverse();
+        }
+        json!([
+            self.job_id,
+            to_hex(&prev_be),
+            to_hex(&self.coinb1),
+            to_hex(&self.coinb2),
+            branches,
+            format!("{:08x}", self.template.version),
+            format!("{:08x}", self.template.bits),
+            format!("{:08x}", self.template.curtime),
+            clean_jobs
+        ])
+    }
+}
+
+/// Cible 256 bits big-endian correspondant à une difficulté Stratum (`diff = 1` -> `0x00000000ffff0000...`).
+pub fn share_target(diff: f64) -> [u8; 32] {
+    let diff1 = U256::from_compact(0x1d00_ffff);
+    if diff <= 0.0 {
+        return [0xff; 32];
+    }
+    if diff < 1e-9 {
+        return [0xff; 32];
+    }
+    let scale = 1_000_000u64;
+    let d_scaled = (diff * scale as f64) as u64;
+    diff1.mul_u64(scale).div_u64(d_scaled.max(1)).to_be_bytes()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Comptabilité du pool (PPLNS + soldes)
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct ShareEntry {
+    pub miner: String,
+    pub weight: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MinerStats {
+    pub accepted_shares: u64,
+    pub rejected_shares: u64,
+    pub balance: i64,
+    pub paid: i64,
+}
+
+pub struct PoolAccounting {
+    pub pool_fee_bps: u16,
+    pub pplns_window: usize,
+    pub pool_fee_balance: i64,
+    pub recent_shares: VecDeque<ShareEntry>,
+    pub miners: HashMap<String, MinerStats>,
+    pub blocks_found: Vec<(u32, Hash256, i64)>,
+}
+
+impl PoolAccounting {
+    pub fn new(pool_fee_bps: u16, pplns_window: usize) -> Self {
+        PoolAccounting {
+            pool_fee_bps,
+            pplns_window: pplns_window.max(1),
+            pool_fee_balance: 0,
+            recent_shares: VecDeque::new(),
+            miners: HashMap::new(),
+            blocks_found: Vec::new(),
+        }
+    }
+
+    pub fn record_accepted(&mut self, miner: &str, diff_weight: u64) {
+        let stats = self.miners.entry(miner.to_string()).or_default();
+        stats.accepted_shares += 1;
+        self.recent_shares.push_back(ShareEntry {
+            miner: miner.to_string(),
+            weight: diff_weight.max(1),
+        });
+        while self.recent_shares.len() > self.pplns_window {
+            self.recent_shares.pop_front();
+        }
+    }
+
+    pub fn record_rejected(&mut self, miner: &str) {
+        self.miners
+            .entry(miner.to_string())
+            .or_default()
+            .rejected_shares += 1;
+    }
+
+    /// Distribue la récompense d'un bloc trouvé selon les parts de la fenêtre PPLNS.
+    pub fn credit_block(&mut self, height: u32, hash: Hash256, reward: i64) {
+        self.blocks_found.push((height, hash, reward));
+        let fee = (reward as i128 * self.pool_fee_bps as i128 / 10_000) as i64;
+        let distributable = reward - fee;
+        self.pool_fee_balance += fee;
+
+        let total_weight: u128 = self.recent_shares.iter().map(|s| s.weight as u128).sum();
+        if total_weight == 0 {
+            self.pool_fee_balance += distributable;
+            return;
+        }
+        let mut by_miner: HashMap<String, u128> = HashMap::new();
+        for s in &self.recent_shares {
+            *by_miner.entry(s.miner.clone()).or_default() += s.weight as u128;
+        }
+        let mut distributed = 0i64;
+        for (miner, w) in by_miner {
+            let share_amt = ((distributable as i128 * w as i128) / total_weight as i128) as i64;
+            if share_amt > 0 {
+                self.miners.entry(miner).or_default().balance += share_amt;
+                distributed += share_amt;
+            }
+        }
+        // Reste d'arrondi entier conservé dans les frais du pool.
+        self.pool_fee_balance += distributable - distributed;
+    }
+
+    pub fn record_payout(&mut self, miner: &str, amount: i64) -> Result<(), &'static str> {
+        let stats = self.miners.get_mut(miner).ok_or("mineur inconnu")?;
+        if amount <= 0 || stats.balance < amount {
+            return Err("solde insuffisant");
+        }
+        stats.balance -= amount;
+        stats.paid += amount;
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Serveur Stratum v1
+// ---------------------------------------------------------------------------------------------
+
+pub type SharedWriter = Arc<Mutex<TcpStream>>;
+
+#[derive(Clone)]
+struct SessionJob {
+    job: StratumJob,
+    extranonce1: [u8; 4],
+}
+
+struct MinerSession {
+    writer: SharedWriter,
+    worker_name: String,
+    payout_script: Vec<u8>,
+    extranonce1: [u8; 4],
+    difficulty: f64,
+    window_started: Instant,
+    window_shares: u32,
+    jobs: HashMap<String, SessionJob>,
+    /// Bits de version que ce mineur peut rouler (BIP310), 0 sans mining.configure.
+    version_mask: u32,
+}
+
+pub struct PoolState {
+    pub cfg: PoolConfig,
+    pub source: Box<dyn TemplateSource>,
+    pub accounting: PoolAccounting,
+    /// Champs conservés pour compatibilité avec les intégrations du nœud.
+    pub jobs: HashMap<String, StratumJob>,
+    pub current_job_id: Option<String>,
+    pub clients: Vec<SharedWriter>,
+    /// Jobs indexés par session : aucun job/coinbase n'est partagé entre mineurs.
+    sessions: HashMap<u64, MinerSession>,
+    current_template: Option<BlockTemplate>,
+    last_job_at: Instant,
+    next_extranonce1: u32,
+    next_session_id: u64,
+    next_job_seq: u64,
+}
+
+const MAX_JOBS_PER_SESSION: usize = 16;
+const VARDIFF_TARGET_SECS: f64 = 15.0;
+
+// Une part trop lente fait baisser la difficulté ; une part trop rapide l'augmente.
+fn vardiff_next_difficulty(current: f64, avg: f64) -> f64 {
+    let factor = (VARDIFF_TARGET_SECS / avg.max(f64::MIN_POSITIVE)).clamp(0.5, 2.0);
+    (current * factor).clamp(1e-9, 1e12)
+}
+
+impl PoolState {
+    pub fn new(cfg: PoolConfig, source: Box<dyn TemplateSource>) -> Self {
+        let accounting = PoolAccounting::new(cfg.pool_fee_bps, cfg.pplns_window);
+        PoolState {
+            cfg,
+            source,
+            accounting,
+            jobs: HashMap::new(),
+            current_job_id: None,
+            clients: Vec::new(),
+            sessions: HashMap::new(),
+            current_template: None,
+            last_job_at: Instant::now(),
+            next_extranonce1: 1,
+            next_session_id: 1,
+            next_job_seq: 1,
+        }
+    }
+
+    fn alloc_extranonce1(&mut self) -> [u8; 4] {
+        let v = self.next_extranonce1;
+        self.next_extranonce1 = self.next_extranonce1.wrapping_add(1);
+        v.to_be_bytes()
+    }
+
+    fn add_session(
+        &mut self,
+        writer: SharedWriter,
+        worker_name: String,
+        payout_script: Vec<u8>,
+        extranonce1: [u8; 4],
+    ) -> u64 {
+        let id = self.next_session_id;
+        self.next_session_id = self.next_session_id.wrapping_add(1).max(1);
+        let session = MinerSession {
+            writer,
+            worker_name,
+            payout_script,
+            extranonce1,
+            difficulty: self.cfg.share_difficulty.max(1e-9),
+            window_started: Instant::now(),
+            window_shares: 0,
+            jobs: HashMap::new(),
+            version_mask: 0,
+        };
+        self.clients.push(Arc::clone(&session.writer));
+        self.sessions.insert(id, session);
+        if let Some(tpl) = self.current_template.clone() {
+            self.install_session_job(id, tpl, true);
+        }
+        id
+    }
+
+    fn set_version_mask(&mut self, session_id: u64, mask: u32) {
+        if let Some(session) = self.sessions.get_mut(&session_id) {
+            session.version_mask = mask;
+        }
+    }
+
+    fn install_session_job(&mut self, session_id: u64, tpl: BlockTemplate, clean: bool) {
+        let seq = self.next_job_seq;
+        self.next_job_seq = self.next_job_seq.wrapping_add(1);
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return;
+        };
+        if clean {
+            session.jobs.clear();
+        }
+        while session.jobs.len() >= MAX_JOBS_PER_SESSION {
+            if let Some(oldest) = session.jobs.keys().min().cloned() {
+                session.jobs.remove(&oldest);
+            }
+        }
+        let job_id = format!("{:x}-{:08x}", session_id, seq);
+        let job = StratumJob::from_template_for_miner(
+            job_id.clone(),
+            tpl,
+            &session.payout_script,
+            &self.cfg.pool_tag,
+            session.difficulty,
+        );
+        session.jobs.insert(
+            job_id,
+            SessionJob {
+                job,
+                extranonce1: session.extranonce1,
+            },
+        );
+    }
+
+    fn send_current_job(&self, session_id: u64, clean: bool) {
+        if let Some(session) = self.sessions.get(&session_id) {
+            if let Some(job) = session.jobs.values().max_by_key(|j| j.job.job_id.clone()) {
+                let _ = send_json(
+                    &session.writer,
+                    &json!({"id": null, "method": "mining.notify", "params": job.job.notify_params(clean)}),
+                );
+            }
+        }
+    }
+
+    pub fn refresh_job(&mut self) -> Result<StratumJob, String> {
+        let tpl = self.source.get_block_template(self.cfg.algo)?;
+        self.current_template = Some(tpl.clone());
+        self.last_job_at = Instant::now();
+        let compatibility_job = StratumJob::from_template_for_miner(
+            "template-only".into(),
+            tpl.clone(),
+            &self.cfg.payout_script,
+            &self.cfg.pool_tag,
+            self.cfg.share_difficulty,
+        );
+        self.current_job_id = Some(compatibility_job.job_id.clone());
+        self.jobs
+            .insert(compatibility_job.job_id.clone(), compatibility_job.clone());
+        let ids: Vec<u64> = self.sessions.keys().copied().collect();
+        for id in ids {
+            self.install_session_job(id, tpl.clone(), true);
+            self.send_current_job(id, true);
+        }
+        // Valeur de retour conservée pour compatibilité de l'API; le job est celui du premier mineur.
+        if let Some(s) = self.sessions.values().next() {
+            if let Some(j) = s.jobs.values().next() {
+                return Ok(j.job.clone());
+            }
+        }
+        Ok(compatibility_job)
+    }
+
+    pub fn poll_job(
+        &mut self,
+        refresh_every: Duration,
+    ) -> Result<Option<(StratumJob, bool)>, String> {
+        let tpl = self.source.get_block_template(self.cfg.algo)?;
+        let new_tip = self
+            .current_template
+            .as_ref()
+            .map(|cur| cur.previousblockhash != tpl.previousblockhash || cur.height != tpl.height)
+            .unwrap_or(true);
+        let refresh = new_tip || self.last_job_at.elapsed() >= refresh_every;
+        if !refresh {
+            return Ok(None);
+        }
+        self.current_template = Some(tpl.clone());
+        self.last_job_at = Instant::now();
+        let job = StratumJob::from_template_for_miner(
+            "refresh".into(),
+            tpl,
+            &self.cfg.payout_script,
+            &self.cfg.pool_tag,
+            self.cfg.share_difficulty,
+        );
+        self.current_job_id = Some(job.job_id.clone());
+        self.jobs.insert(job.job_id.clone(), job.clone());
+        Ok(Some((job, new_tip)))
+    }
+
+    /// Diffuse un template en reconstruisant une coinbase distincte pour chaque session.
+    /// Le paramètre `job` est conservé pour compatibilité avec l'ancienne API du nœud.
+    pub fn broadcast_job(&mut self, _job: &StratumJob, clean: bool) {
+        let Some(tpl) = self.current_template.clone() else {
+            return;
+        };
+        let ids: Vec<u64> = self.sessions.keys().copied().collect();
+        for id in ids {
+            self.install_session_job(id, tpl.clone(), clean);
+            self.send_current_job(id, clean);
+        }
+    }
+
+    fn submit_session_share(
+        &mut self,
+        session_id: u64,
+        job_id: &str,
+        extranonce2_hex: &str,
+        ntime_hex: &str,
+        nonce_hex: &str,
+        version_bits_hex: Option<&str>,
+    ) -> Result<bool, String> {
+        let (miner, session_job, version_mask) = {
+            let session = self.sessions.get(&session_id).ok_or("unauthorized")?;
+            let sj = session.jobs.get(job_id).cloned().ok_or("job-not-found")?;
+            (session.worker_name.clone(), sj, session.version_mask)
+        };
+        let job = session_job.job;
+        // BIP310 : version = (version du job & !masque) | (bits & masque). Un bit hors du
+        // masque négocié rendrait le bloc invalide (bits 16-31 figés depuis MinotaurX).
+        let version = match version_bits_hex {
+            None => job.template.version,
+            Some(hex) => {
+                let bits = u32::from_str_radix(hex, 16).map_err(|_| "bad-version-bits")?;
+                if bits & !version_mask != 0 {
+                    self.accounting.record_rejected(&miner);
+                    return Err("bad-version-bits".into());
+                }
+                ((job.template.version as u32 & !version_mask) | bits) as i32
+            }
+        };
+        let extranonce2 = from_hex(extranonce2_hex).ok_or("bad-extranonce2")?;
+        if extranonce2.len() != job.extranonce2_size {
+            self.accounting.record_rejected(&miner);
+            return Err("bad-extranonce2-len".into());
+        }
+        let ntime = u32::from_str_radix(ntime_hex, 16).map_err(|_| "bad-ntime")?;
+        let nonce = u32::from_str_radix(nonce_hex, 16).map_err(|_| "bad-nonce")?;
+        let mut cb_raw = Vec::with_capacity(job.coinb1.len() + 8 + job.coinb2.len());
+        cb_raw.extend_from_slice(&job.coinb1);
+        cb_raw.extend_from_slice(&session_job.extranonce1);
+        cb_raw.extend_from_slice(&extranonce2);
+        cb_raw.extend_from_slice(&job.coinb2);
+        let mut cb_tx = Transaction::from_bytes(&cb_raw).map_err(|e| format!("cb parse: {e}"))?;
+        if job
+            .template
+            .transactions
+            .iter()
+            .any(|t| !t.tx.witnesses.is_empty())
+        {
+            cb_tx.witnesses = vec![vec![vec![0u8; 32]]];
+        }
+        let mut txs = Vec::with_capacity(1 + job.template.transactions.len());
+        txs.push(cb_tx);
+        for t in &job.template.transactions {
+            txs.push(t.tx.clone());
+        }
+        let (mr, _) = merkle_root(txs.iter().map(|t| t.txid()).collect());
+        let header = BlockHeader {
+            version,
+            prev_block: job.template.previousblockhash,
+            merkle_root: mr,
+            time: ntime,
+            bits: job.template.bits,
+            nonce,
+        };
+        let mut pow_be = pow_hash(&header);
+        pow_be.reverse();
+        if pow_be > share_target(job.share_difficulty) {
+            self.accounting.record_rejected(&miner);
+            return Err("low-difficulty-share".into());
+        }
+        self.accounting
+            .record_accepted(&miner, (job.share_difficulty.max(1.0) * 1000.0) as u64);
+
+        // VARDIFF individuel : fenêtre de 8 parts, cible moyenne de 15 secondes.
+        let mut vardiff_change = None;
+        if let Some(session) = self.sessions.get_mut(&session_id) {
+            session.window_shares += 1;
+            let elapsed = session.window_started.elapsed().as_secs_f64();
+            if session.window_shares >= 8 && elapsed >= 15.0 {
+                let avg = elapsed / session.window_shares as f64;
+                let next = vardiff_next_difficulty(session.difficulty, avg);
+                if (next / session.difficulty - 1.0).abs() >= 0.05 {
+                    session.difficulty = next;
+                    vardiff_change = Some(next);
+                }
+                session.window_shares = 0;
+                session.window_started = Instant::now();
+            }
+        }
+        if let Some(diff) = vardiff_change {
+            if let Some(session) = self.sessions.get(&session_id) {
+                let _ = send_json(
+                    &session.writer,
+                    &json!({"id": null, "method": "mining.set_difficulty", "params": [diff]}),
+                );
+            }
+            if let Some(tpl) = self.current_template.clone() {
+                self.install_session_job(session_id, tpl, false);
+                self.send_current_job(session_id, false);
+            }
+        }
+
+        if pow_be <= job.template.target {
+            let block = Block { header, txs };
+            match self.source.submit_block(&block) {
+                Ok(()) => {
+                    eprintln!(
+                        "BLOC SOLO trouvé par {miner} à la hauteur {} : {}",
+                        job.template.height,
+                        crate::header::internal_to_hex(&block.header.hash())
+                    );
+                    // La récompense est déjà dans la coinbase vers le script de CE mineur.
+                    // Ne jamais créditer les soldes PPLNS ici.
+                    self.accounting.blocks_found.push((
+                        job.template.height,
+                        block.header.hash(),
+                        job.template.coinbasevalue,
+                    ));
+                    Ok(true)
+                }
+                Err(e) => {
+                    eprintln!("bloc trouvé mais submitblock a échoué : {e}");
+                    Ok(false)
+                }
+            }
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// API historique conservée : résout la session à partir du worker et de son extranonce.
+    pub fn submit_share(
+        &mut self,
+        miner: &str,
+        job_id: &str,
+        extranonce1: &[u8; 4],
+        extranonce2_hex: &str,
+        ntime_hex: &str,
+        nonce_hex: &str,
+    ) -> Result<bool, String> {
+        let session_id = self
+            .sessions
+            .iter()
+            .find_map(|(id, session)| {
+                (session.worker_name == miner && &session.extranonce1 == extranonce1).then_some(*id)
+            })
+            .ok_or_else(|| "unauthorized-session".to_string())?;
+        self.submit_session_share(session_id, job_id, extranonce2_hex, ntime_hex, nonce_hex, None)
+    }
+}
+
+/// Masque de version accordé pour `mining.configure` (BIP310) : celui du mineur,
+/// limité aux bits 13-15, seuls libres depuis MinotaurX. Sans masque, BIP310
+/// laisse le serveur choisir : on accorde les trois bits.
+fn negotiate_version_mask(options: &Value) -> u32 {
+    let requested = options["version-rolling.mask"]
+        .as_str()
+        .and_then(|m| u32::from_str_radix(m, 16).ok())
+        .unwrap_or(u32::MAX);
+    requested & params::VERSION_ROLLING_MASK
+}
+
+fn send_json(w: &SharedWriter, v: &Value) -> std::io::Result<()> {
+    let mut line = v.to_string();
+    line.push('\n');
+    let mut s = w.lock().unwrap();
+    s.write_all(line.as_bytes())
+}
+
+/// Démarre le serveur TCP Stratum v1 et le fil qui surveille la source de templates.
+pub fn serve_stratum(state: Arc<Mutex<PoolState>>) -> std::io::Result<()> {
+    let addr = state.lock().unwrap().cfg.listen_addr.clone();
+    let listener = TcpListener::bind(&addr)?;
+    eprintln!("stratum SOLO à l'écoute sur {addr}");
+    let st = Arc::clone(&state);
+    std::thread::spawn(move || {
+        let mut last_err = String::new();
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            let res = st.lock().unwrap().poll_job(Duration::from_secs(30));
+            match res {
+                Ok(Some((job, clean))) => {
+                    last_err.clear();
+                    if clean {
+                        eprintln!("nouveau template hauteur {}", job.template.height);
+                    }
+                    st.lock().unwrap().broadcast_job(&job, clean);
+                }
+                Ok(None) => last_err.clear(),
+                Err(e) => {
+                    if e != last_err {
+                        eprintln!("source de templates indisponible : {e}");
+                        last_err = e;
+                    }
+                }
+            }
+        }
+    });
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else { continue };
+        let state = Arc::clone(&state);
+        std::thread::spawn(move || {
+            let _ = handle_stratum_client(stream, state);
+        });
+    }
+    Ok(())
+}
+
+fn handle_stratum_client(stream: TcpStream, state: Arc<Mutex<PoolState>>) -> std::io::Result<()> {
+    stream.set_nodelay(true).ok();
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let writer: SharedWriter = Arc::new(Mutex::new(stream));
+    // Extranonce unique dès subscribe : Stratum exige sa valeur dans la réponse subscribe.
+    let connection_extranonce1 = state.lock().unwrap().alloc_extranonce1();
+    let mut worker_name: Option<String> = None;
+    let mut session_id: Option<u64> = None;
+    let mut subscribed = false;
+    // mining.configure arrive en général avant authorize : garder le masque négocié.
+    let mut version_mask: u32 = 0;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 {
+            break;
+        }
+        let Ok(req) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        let id = req.get("id").cloned().unwrap_or(Value::Null);
+        let method = req["method"].as_str().unwrap_or("");
+        let params = &req["params"];
+        match method {
+            "mining.subscribe" => {
+                subscribed = true;
+                let en1 = connection_extranonce1;
+                send_json(
+                    &writer,
+                    &json!({"id": id, "result": [[ ["mining.set_difficulty", "1"], ["mining.notify", "1"] ], to_hex(&en1), 4], "error": null}),
+                )?;
+                if let Some(sid) = session_id {
+                    let st = state.lock().unwrap();
+                    if let Some(sess) = st.sessions.get(&sid) {
+                        send_json(
+                            &writer,
+                            &json!({"id": null, "method": "mining.set_difficulty", "params": [sess.difficulty]}),
+                        )?;
+                    }
+                    st.send_current_job(sid, true);
+                }
+            }
+            "mining.authorize" => {
+                let username = params[0].as_str().unwrap_or("");
+                let password = params[1].as_str().unwrap_or("");
+                let auth = if password != "x" {
+                    Err("mot de passe attendu : x".to_string())
+                } else {
+                    username
+                        .rsplit_once('.')
+                        .ok_or_else(|| "format attendu ADRESSE_LCC.worker".to_string())
+                        .and_then(|(address, worker)| {
+                            if address.is_empty() || worker.is_empty() {
+                                Err("worker vide ou adresse absente".to_string())
+                            } else {
+                                crate::hive::payout_script_from_address(address)
+                            }
+                        })
+                };
+                match auth {
+                    Ok(script) => {
+                        if let Some(old) = session_id.take() {
+                            state.lock().unwrap().sessions.remove(&old);
+                        }
+                        let sid = state.lock().unwrap().add_session(
+                            Arc::clone(&writer),
+                            username.to_string(),
+                            script,
+                            connection_extranonce1,
+                        );
+                        state.lock().unwrap().set_version_mask(sid, version_mask);
+                        session_id = Some(sid);
+                        worker_name = Some(username.to_string());
+                        send_json(&writer, &json!({"id": id, "result": true, "error": null}))?;
+                        if subscribed {
+                            send_json(
+                                &writer,
+                                &json!({"id": null, "method": "mining.set_difficulty", "params": [state.lock().unwrap().sessions[&sid].difficulty]}),
+                            )?;
+                            let st = state.lock().unwrap();
+                            st.send_current_job(sid, true);
+                        }
+                    }
+                    Err(e) => send_json(
+                        &writer,
+                        &json!({"id": id, "result": false, "error": [24, e, null]}),
+                    )?,
+                }
+            }
+            "mining.configure" => {
+                let mut res = serde_json::Map::new();
+                if let Some(list) = params[0].as_array() {
+                    for ext in list.iter().filter_map(|e| e.as_str()) {
+                        if ext == "version-rolling" {
+                            version_mask = negotiate_version_mask(&params[1]);
+                            if let Some(sid) = session_id {
+                                state.lock().unwrap().set_version_mask(sid, version_mask);
+                            }
+                            res.insert(ext.to_string(), json!(version_mask != 0));
+                            if version_mask != 0 {
+                                res.insert("version-rolling.mask".into(), json!(format!("{version_mask:08x}")));
+                            }
+                        } else {
+                            res.insert(ext.to_string(), json!(false));
+                        }
+                    }
+                }
+                send_json(
+                    &writer,
+                    &json!({"id": id, "result": Value::Object(res), "error": null}),
+                )?;
+            }
+            "mining.suggest_difficulty" => {
+                send_json(&writer, &json!({"id": id, "result": true, "error": null}))?
+            }
+            "mining.extranonce.subscribe" => {
+                send_json(&writer, &json!({"id": id, "result": false, "error": null}))?
+            }
+            "mining.submit" => {
+                let user = params[0].as_str().unwrap_or("");
+                let sid = session_id;
+                let result = if worker_name.as_deref() != Some(user) {
+                    Err("unauthorized-worker".to_string())
+                } else if let Some(sid) = sid {
+                    state.lock().unwrap().submit_session_share(
+                        sid,
+                        params[1].as_str().unwrap_or(""),
+                        params[2].as_str().unwrap_or(""),
+                        params[3].as_str().unwrap_or(""),
+                        params[4].as_str().unwrap_or(""),
+                        params[5].as_str(),
+                    )
+                } else {
+                    Err("unauthorized".into())
+                };
+                let resp = match result {
+                    Ok(_) => json!({"id": id, "result": true, "error": null}),
+                    Err(e) => json!({"id": id, "result": false, "error": [20, e, null]}),
+                };
+                send_json(&writer, &resp)?;
+            }
+            _ => send_json(
+                &writer,
+                &json!({"id": id, "result": null, "error": [-3, "unknown method", null]}),
+            )?,
+        }
+    }
+    if let Some(sid) = session_id {
+        let mut st = state.lock().unwrap();
+        st.sessions.remove(&sid);
+        st.clients.retain(|w| !Arc::ptr_eq(w, &writer));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::header::compact_to_target;
+
+    struct MockSource {
+        tpl: BlockTemplate,
+        submitted: Vec<Block>,
+    }
+
+    impl TemplateSource for MockSource {
+        fn get_block_template(&mut self, _pow_kind: PowKind) -> Result<BlockTemplate, String> {
+            Ok(self.tpl.clone())
+        }
+
+        fn submit_block(&mut self, block: &Block) -> Result<(), String> {
+            self.submitted.push(block.clone());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn pplns_accounting_distributes_rewards_and_fees() {
+        let mut acc = PoolAccounting::new(100, 10); // 1% frais, fenêtre 10
+        acc.record_accepted("alice", 300);
+        acc.record_accepted("bob", 100);
+        acc.credit_block(2_600_000, [7u8; 32], 10_000);
+        // 1% = 100 de frais, 9900 distribuables : alice 75% (7425), bob 25% (2475).
+        assert_eq!(acc.pool_fee_balance, 100);
+        assert_eq!(acc.miners["alice"].balance, 7425);
+        assert_eq!(acc.miners["bob"].balance, 2475);
+        acc.record_payout("alice", 5000).unwrap();
+        assert_eq!(acc.miners["alice"].balance, 2425);
+        assert_eq!(acc.miners["alice"].paid, 5000);
+        assert!(acc.record_payout("alice", 5000).is_err());
+    }
+
+    #[test]
+    fn vardiff_moves_difficulty_in_the_correct_direction() {
+        let current = 100.0;
+
+        // Parts trop lentes : la difficulté diminue.
+        assert_eq!(vardiff_next_difficulty(current, 30.0), 50.0);
+
+        // Parts trop rapides : la difficulté augmente.
+        assert_eq!(vardiff_next_difficulty(current, 7.5), 200.0);
+
+        // À la cible : la difficulté reste stable.
+        assert_eq!(vardiff_next_difficulty(current, 15.0), 100.0);
+    }
+
+    #[test]
+    fn two_solo_sessions_have_distinct_payout_coinbases() {
+        let tpl = BlockTemplate {
+            version: 0x0000_0000,
+            previousblockhash: [0x22; 32],
+            height: 2_600_001,
+            curtime: 1_700_000_000,
+            mintime: 1_699_999_000,
+            bits: 0x207f_ffff,
+            target: compact_to_target(0x207f_ffff).unwrap(),
+            coinbasevalue: 625_000_000,
+            default_witness_commitment: None,
+            transactions: vec![],
+            pow_kind: PowKind::Sha256d,
+        };
+
+        let cfg = PoolConfig {
+            listen_addr: "127.0.0.1:0".into(),
+            payout_script: vec![],
+            algo: PowKind::Sha256d,
+            share_difficulty: 1.0,
+            pool_fee_bps: 0,
+            pplns_window: 100,
+            pool_tag: b"/lcc-solo/".to_vec(),
+        };
+
+        let source = Box::new(MockSource {
+            tpl: tpl.clone(),
+            submitted: vec![],
+        });
+        let mut pool = PoolState::new(cfg, source);
+        pool.current_template = Some(tpl);
+
+        let make_writer = || {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (server, _) = listener.accept().unwrap();
+            (Arc::new(Mutex::new(server)), client)
+        };
+
+        let (writer1, _client1) = make_writer();
+        let (writer2, _client2) = make_writer();
+
+        let script1 = vec![0x51];
+        let script2 = vec![0x52];
+
+        let id1 = pool.add_session(
+            writer1,
+            "miner1.worker1".into(),
+            script1.clone(),
+            [0, 0, 0, 1],
+        );
+        let id2 = pool.add_session(
+            writer2,
+            "miner2.worker1".into(),
+            script2.clone(),
+            [0, 0, 0, 2],
+        );
+
+        let job1 = pool.sessions[&id1]
+            .jobs
+            .values()
+            .next()
+            .unwrap()
+            .job
+            .clone();
+        let job2 = pool.sessions[&id2]
+            .jobs
+            .values()
+            .next()
+            .unwrap()
+            .job
+            .clone();
+
+        assert_ne!(job1.job_id, job2.job_id);
+        assert_ne!(
+            pool.sessions[&id1].extranonce1,
+            pool.sessions[&id2].extranonce1
+        );
+
+        // coinb2 : sequence (4), nombre de sorties (1), montant (8),
+        // longueur du script (1), puis script de paiement.
+        assert_eq!(&job1.coinb2[14..15], script1.as_slice());
+        assert_eq!(&job2.coinb2[14..15], script2.as_slice());
+
+        assert_eq!(job1.template.coinbasevalue, job2.template.coinbasevalue);
+        assert!(pool.accounting.miners.is_empty());
+        assert!(pool.accounting.blocks_found.is_empty());
+    }
+
+    #[test]
+    fn version_rolling_mask_is_limited_to_free_bits() {
+        let ask = |m: &str| negotiate_version_mask(&json!({ "version-rolling.mask": m }));
+        assert_eq!(ask("1fffe000"), 0x0000_e000); // ESP-Miner, la plupart des mineurs
+        assert_eq!(ask("ffffffff"), 0x0000_e000);
+        assert_eq!(ask("0000c000"), 0x0000_c000);
+        assert_eq!(ask("1fff0000"), 0); // rien de libre : rolling refusé
+        assert_eq!(ask("zz"), 0x0000_e000);
+        assert_eq!(negotiate_version_mask(&json!({})), 0x0000_e000);
+    }
+
+    #[test]
+    fn rolled_version_shares_follow_bip310() {
+        let tpl = BlockTemplate {
+            version: 0x0000_0000,
+            previousblockhash: [0x22; 32],
+            height: 4_600_000,
+            curtime: 1_700_000_000,
+            mintime: 1_699_999_000,
+            bits: 0x207f_ffff,
+            target: compact_to_target(0x207f_ffff).unwrap(),
+            coinbasevalue: 625_000_000,
+            default_witness_commitment: None,
+            transactions: vec![],
+            pow_kind: PowKind::Sha256d,
+        };
+        let cfg = PoolConfig {
+            listen_addr: "127.0.0.1:0".into(),
+            payout_script: vec![],
+            algo: PowKind::Sha256d,
+            share_difficulty: 0.0,
+            pool_fee_bps: 0,
+            pplns_window: 100,
+            pool_tag: b"/lcc-solo/".to_vec(),
+        };
+        let mut pool = PoolState::new(cfg, Box::new(MockSource { tpl: tpl.clone(), submitted: vec![] }));
+        pool.current_template = Some(tpl);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        let en1 = [0, 0, 0, 9];
+        let sid = pool.add_session(Arc::new(Mutex::new(server)), "m.w".into(), vec![0x51], en1);
+        let sj = pool.sessions[&sid].jobs.values().next().unwrap().clone();
+        let job = sj.job;
+
+        // Trouve une part pour la version roulée 0x0000a000, comme le ferait l'ASIC.
+        let en2 = [0u8, 0, 0, 7];
+        let mut cb = job.coinb1.clone();
+        cb.extend_from_slice(&en1);
+        cb.extend_from_slice(&en2);
+        cb.extend_from_slice(&job.coinb2);
+        let merkle = Transaction::from_bytes(&cb).unwrap().txid();
+        let target = share_target(job.share_difficulty);
+        let nonce = (0u32..)
+            .find(|&nonce| {
+                let header = BlockHeader {
+                    version: 0x0000_a000,
+                    prev_block: job.template.previousblockhash,
+                    merkle_root: merkle,
+                    time: job.template.curtime,
+                    bits: job.template.bits,
+                    nonce,
+                };
+                let mut h = pow_hash(&header);
+                h.reverse();
+                h <= target
+            })
+            .unwrap();
+        let submit = |pool: &mut PoolState, bits: Option<&str>| {
+            pool.submit_session_share(sid, &job.job_id, "00000007", &format!("{:08x}", job.template.curtime),
+                                      &format!("{nonce:08x}"), bits)
+        };
+
+        // Sans mining.configure, aucun bit ne peut être roulé.
+        assert_eq!(submit(&mut pool, Some("0000a000")), Err("bad-version-bits".into()));
+        pool.set_version_mask(sid, negotiate_version_mask(&json!({ "version-rolling.mask": "1fffe000" })));
+        // Bit 16 (type de bloc) ou 28 (octet de poids fort) : bloc invalide, part refusée.
+        assert_eq!(submit(&mut pool, Some("00010000")), Err("bad-version-bits".into()));
+        assert_eq!(submit(&mut pool, Some("1000a000")), Err("bad-version-bits".into()));
+        // La version reconstruite (0 | 0xa000) donne le hash trouvé : part acceptée.
+        assert!(submit(&mut pool, Some("0000a000")).is_ok());
+    }
+
+    #[test]
+    fn solo_job_embeds_worker_payout_without_pplns_credit() {
+        let tpl = BlockTemplate {
+            version: 0x0000_0000,
+            previousblockhash: [0x22; 32],
+            height: 2_600_001,
+            curtime: 1_700_000_000,
+            mintime: 1_699_999_000,
+            bits: 0x207f_ffff,
+            target: compact_to_target(0x207f_ffff).unwrap(),
+            coinbasevalue: 625_000_000,
+            default_witness_commitment: None,
+            transactions: vec![],
+            pow_kind: PowKind::Sha256d,
+        };
+        let payout = vec![0x51];
+        let job = StratumJob::from_template_for_miner(
+            "session-1".into(),
+            tpl,
+            &payout,
+            b"/lcc-solo/",
+            0.25,
+        );
+        assert_eq!(job.share_difficulty, 0.25);
+        // coinb2 = sequence(4), output count(1), value(8), script length(1), script...
+        assert_eq!(&job.coinb2[14..15], payout.as_slice());
+        assert_eq!(job.template.coinbasevalue, 625_000_000);
+
+        let accounting = PoolAccounting::new(0, 100);
+        assert!(accounting.miners.is_empty());
+        assert!(accounting.blocks_found.is_empty());
+    }
+}
