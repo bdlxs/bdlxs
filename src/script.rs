@@ -276,7 +276,26 @@ fn sighash_legacy(ctx: &Ctx, code: &[u8], ht: u32) -> Hash256 {
     sha256d(&b)
 }
 
-fn sighash_v0(ctx: &Ctx, code: &[u8], ht: u32) -> Hash256 {
+/// Hash de signature BIP143 (segwit v0) de l'entrée `input`.
+pub fn sighash_v0(
+    tx: &Transaction,
+    input: usize,
+    script_code: &[u8],
+    amount: i64,
+    hash_type: u32,
+) -> Hash256 {
+    sighash_v0_ctx(
+        &Ctx {
+            tx,
+            n_in: input,
+            amount,
+        },
+        script_code,
+        hash_type,
+    )
+}
+
+fn sighash_v0_ctx(ctx: &Ctx, code: &[u8], ht: u32) -> Hash256 {
     let tx = ctx.tx;
     let base = ht & 0x1f;
     let acp = ht & 0x80 != 0;
@@ -399,7 +418,7 @@ fn verify_sig(sig: &[u8], pk: &[u8], code: &[u8], ctx: &Ctx, sv: Sv) -> bool {
     };
     s.normalize_s();
     let h = if sv == Sv::Witness {
-        sighash_v0(ctx, code, *ht as u32)
+        sighash_v0_ctx(ctx, code, *ht as u32)
     } else {
         sighash_legacy(ctx, code, *ht as u32)
     };

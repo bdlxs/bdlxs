@@ -24,3 +24,4 @@ pub mod sync;
 pub mod tx;
 pub mod utxo;
 pub mod utxo_db;
+pub mod wallet;

@@ -29,7 +29,7 @@ impl RpcClient {
     pub fn call(&self, method: &str, params: Value) -> Result<Value, String> {
         let body = json!({
             "jsonrpc": "1.0",
-            "id": "lcc-light",
+            "id": "monnaie",
             "method": method,
             "params": params,
         })

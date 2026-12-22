@@ -76,7 +76,8 @@ fn usage() -> ! {
     eprintln!(
         "usage : monnaie --node [--regtest] [--datadir DOSSIER] [--rpc-listen IP:PORT] \
          [--stratum IP:PORT --payout ADRESSE --diff N --min-diff N] [--peer IP:PORT]...\n\
-         \x20       monnaie --mine-genesis --main|--regtest --time UNIX --message TEXTE"
+         \x20       monnaie --mine-genesis --main|--regtest --time UNIX --message TEXTE\n\
+         \x20       monnaie wallet new|address|balance|send ADRESSE MONTANT [--regtest] [--datadir D] [--rpc IP:PORT]"
     );
     std::process::exit(2)
 }
@@ -93,7 +94,52 @@ fn run_mine_genesis(network: params::Network, time: u32, message: &str) {
     println!("genesis_hash: \"{}\",", internal_to_hex(&hash));
 }
 
+/// `monnaie wallet COMMANDE... [--regtest] [--datadir DOSSIER] [--rpc IP:PORT]`
+fn run_wallet(args: Vec<String>) -> ! {
+    let mut network = params::Network::Main;
+    let mut datadir: Option<String> = None;
+    let mut rpc_addr: Option<String> = None;
+    let mut words: Vec<String> = Vec::new();
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--regtest" => network = params::Network::Regtest,
+            "--main" => network = params::Network::Main,
+            "--datadir" => datadir = it.next(),
+            "--rpc" => rpc_addr = it.next(),
+            _ => words.push(a),
+        }
+    }
+    params::select(network);
+    let net_name = match network {
+        params::Network::Main => "main",
+        params::Network::Regtest => "regtest",
+    };
+    let path = std::path::PathBuf::from(datadir.unwrap_or_else(|| "monnaie-data".into()))
+        .join("wallet.json");
+    let rpc = monnaie::rpc_client::RpcClient::new(monnaie::rpc_client::RpcConfig {
+        addr: rpc_addr.unwrap_or_else(|| format!("127.0.0.1:{}", params::chain().rpc_port)),
+        user: String::new(),
+        pass: String::new(),
+    });
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match monnaie::wallet::run_command(&words, &path, net_name, Some(&rpc)) {
+        Ok(out) => {
+            print!("{out}");
+            std::process::exit(0)
+        }
+        Err(e) => {
+            eprintln!("portefeuille : {e}");
+            std::process::exit(1)
+        }
+    }
+}
+
 fn main() {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.first().map(String::as_str) == Some("wallet") {
+        run_wallet(raw[1..].to_vec());
+    }
     let mut a = NodeArgs::default();
     let mut network = params::Network::Main;
     let mut mine_genesis = false;
