@@ -3,11 +3,12 @@
 
 use crate::block::{merkle_root, Block};
 use crate::header::{
-    compact_to_target, internal_to_hex, sha256d, BlockHeader, Hash256,
+    compact_to_target, internal_to_hex, sha256d, Hash256,
 };
 use crate::mempool::Mempool;
 use crate::params;
-use crate::pow::{check_pow, expected_bits, HeaderHistory};
+use crate::consensus::{block_reward, check_block_consensus, next_bits};
+use crate::pow::HeaderHistory;
 use crate::store::{BlockStore, HeaderStore, UndoStore};
 use crate::sync::HeaderSink;
 use crate::tx::Transaction;
@@ -127,15 +128,7 @@ impl TemplateSource for LocalTemplateSource {
         let curtime = now.max(mtp + 1);
 
         let version = params::VERSION_TOP_BITS as i32;
-        let dummy = BlockHeader {
-            version,
-            prev_block: prev_hash,
-            merkle_root: [0u8; 32],
-            time: curtime,
-            bits: 0,
-            nonce: 0,
-        };
-        let bits = expected_bits(&mut n.headers, prev_h, &dummy);
+        let bits = next_bits(&mut n.headers, prev_h);
         let target = compact_to_target(bits).ok_or("bits invalide")?;
 
         let selected = n.mempool.select_for_block(
@@ -162,7 +155,7 @@ impl TemplateSource for LocalTemplateSource {
 
         let has_witness = txs_only.iter().any(|t| !t.witnesses.is_empty());
         let default_witness_commitment = has_witness.then(|| witness_commitment_script(&txs_only));
-        let coinbasevalue = params::block_subsidy(height) + total_fees;
+        let coinbasevalue = block_reward(height, total_fees);
 
         Ok(BlockTemplate {
             version,
@@ -195,13 +188,8 @@ impl TemplateSource for LocalTemplateSource {
             mempool,
             ..
         } = &mut *n;
-        // Contrôle provisoire (remplacé par consensus::check_block_consensus).
-        if block.header.bits != expected_bits(headers, height - 1, &block.header) {
-            return Err("consensus: bad-diffbits".into());
-        }
-        if !check_pow(&block.header) {
-            return Err("consensus: high-hash".into());
-        }
+        check_block_consensus(block, height, headers, crate::consensus::now())
+            .map_err(|e| format!("consensus: {e}"))?;
         let undo = utxo
             .connect_block_with_mtp(block, height, &mut |h| {
                 HeaderHistory::median_time_past(headers, h)

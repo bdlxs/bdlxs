@@ -3,7 +3,7 @@
 //! Contrôles faits : chaînage et PoW sha256d.
 //! Les blocs Hive (nNonce == 192, preuve dans les transactions) ne sont couverts que par
 //! le chaînage et les checkpoints. La difficulté attendue (`bits`) n'est pas recalculée ici
-//! (voir `pow::expected_bits`, utilisé à la validation des blocs complets).
+//! (voir `consensus::next_bits`, utilisé à la validation des blocs complets).
 
 use crate::chain::Chain;
 use crate::header::{BlockHeader, Hash256};

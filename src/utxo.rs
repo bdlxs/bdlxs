@@ -600,10 +600,9 @@ fn apply_on<M: CoinMap>(
         }
     }
 
-    // Borne haute de la récompense : subsidy + 50 % (cas Hive après MinotaurX) + frais.
-    let subsidy = params::block_subsidy(height);
+    // La coinbase ne peut pas dépasser subvention + frais : aucune création hors minage.
     let cb_out: i64 = block.txs[0].outputs.iter().map(|o| o.value).sum();
-    if cb_out > subsidy + (subsidy >> 1) + fees {
+    if cb_out > crate::consensus::block_reward(height, fees) {
         return err("bad-cb-amount", 0);
     }
     Ok(())

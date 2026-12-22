@@ -14,11 +14,6 @@ pub fn check_pow(header: &BlockHeader) -> bool {
     header.check_pow()
 }
 
-/// Bits attendus pour le bloc suivant `prev_h` (provisoire : remplacé par `consensus::next_bits`).
-pub fn expected_bits<H: HeaderHistory>(_history: &mut H, _prev_h: u32, _header: &BlockHeader) -> u32 {
-    crate::params::chain().start_bits
-}
-
 // ---------------------------------------------------------------------------------------------
 // Arithmétique 256 bits (arith_uint256)
 // ---------------------------------------------------------------------------------------------
