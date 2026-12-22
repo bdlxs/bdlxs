@@ -1,7 +1,7 @@
 //! Carnet d'adresses de pairs (`peers.dat`) et liste de bannissement (`banned.dat`).
 
 use std::collections::hash_map::RandomState;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Write};
 use std::net::{IpAddr, SocketAddr};
@@ -9,7 +9,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const MAX_ADDRS: usize = 1_000;
+/// Adresses gardées au plus par groupe de réseau (/16 en IPv4, /32 en IPv6), hors bonnes.
+pub const MAX_PER_GROUP: usize = 32;
 pub const BAN_TIME: Duration = Duration::from_secs(24 * 3600);
+/// Bannissements en cours gardés au plus.
+pub const MAX_BANS: usize = 10_000;
 
 /// Écrit `content` dans `path` via un fichier temporaire puis un renommage.
 fn write_atomic(path: &Path, content: &str) -> io::Result<()> {
@@ -21,9 +25,14 @@ fn write_atomic(path: &Path, content: &str) -> io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// Adresse sous sa forme canonique (IPv4 « mappée » en IPv6 → IPv4).
+fn canon(addr: &SocketAddr) -> SocketAddr {
+    SocketAddr::new(addr.ip().to_canonical(), addr.port())
+}
+
 /// Réseau privé RFC 1918 de l'adresse (préfixe identifiant le bloc), s'il y en a un.
 fn private_block(ip: &IpAddr) -> Option<u8> {
-    match ip {
+    match ip.to_canonical() {
         IpAddr::V4(v4) => {
             let o = v4.octets();
             match (o[0], o[1]) {
@@ -38,15 +47,20 @@ fn private_block(ip: &IpAddr) -> Option<u8> {
 }
 
 fn is_loopback(ip: &IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => v4.is_loopback(),
-        IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v| v.is_loopback()),
+    ip.to_canonical().is_loopback()
+}
+
+/// Groupe de réseau : /16 en IPv4, /32 en IPv6.
+fn group(ip: &IpAddr) -> (bool, u32) {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => (false, u32::from(v4) >> 16),
+        IpAddr::V6(v6) => (true, (u128::from(v6) >> 96) as u32),
     }
 }
 
 /// Adresse à laquelle un pair peut se connecter.
 fn usable(addr: &SocketAddr) -> bool {
-    let ip = addr.ip();
+    let ip = addr.ip().to_canonical();
     addr.port() != 0
         && !ip.is_unspecified()
         && !ip.is_multicast()
@@ -60,11 +74,16 @@ fn random_u64(salt: u64) -> u64 {
     h.finish()
 }
 
+struct Entry {
+    addr: SocketAddr,
+    /// L'adresse a déjà répondu.
+    good: bool,
+}
+
 pub struct AddrBook {
     path: PathBuf,
-    /// Les adresses ayant déjà répondu d'abord, puis par ordre d'arrivée.
-    addrs: Vec<SocketAddr>,
-    good: HashSet<SocketAddr>,
+    /// Les adresses ayant répondu le plus récemment d'abord.
+    entries: Vec<Entry>,
 }
 
 impl AddrBook {
@@ -72,37 +91,45 @@ impl AddrBook {
     pub fn load(path: &Path) -> AddrBook {
         let mut book = AddrBook {
             path: path.to_path_buf(),
-            addrs: Vec::new(),
-            good: HashSet::new(),
+            entries: Vec::new(),
         };
         if let Ok(text) = std::fs::read_to_string(path) {
+            let mut good = Vec::new();
             for line in text.lines() {
                 let mut parts = line.split_whitespace();
                 let Some(Ok(addr)) = parts.next().map(str::parse::<SocketAddr>) else {
                     continue;
                 };
-                book.add(addr);
                 if parts.next() == Some("ok") {
-                    book.good.insert(addr);
+                    good.push(addr);
+                } else {
+                    book.add(addr);
                 }
+            }
+            for addr in good.into_iter().rev() {
+                book.mark_good(addr);
             }
         }
         book
     }
 
     pub fn len(&self) -> usize {
-        self.addrs.len()
+        self.entries.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.addrs.is_empty()
+        self.entries.is_empty()
+    }
+
+    pub fn good_len(&self) -> usize {
+        self.entries.iter().filter(|e| e.good).count()
     }
 
     pub fn save(&self) -> io::Result<()> {
         let mut out = String::new();
-        for a in &self.addrs {
-            out.push_str(&a.to_string());
-            if self.good.contains(a) {
+        for e in &self.entries {
+            out.push_str(&e.addr.to_string());
+            if e.good {
                 out.push_str(" ok");
             }
             out.push('\n');
@@ -110,44 +137,93 @@ impl AddrBook {
         write_atomic(&self.path, &out)
     }
 
-    /// Ajoute une adresse utilisable inconnue, tant que le carnet n'est pas plein.
-    pub fn add(&mut self, addr: SocketAddr) {
-        if usable(&addr) && self.addrs.len() < MAX_ADDRS && !self.addrs.contains(&addr) {
-            self.addrs.push(addr);
+    fn position(&self, addr: &SocketAddr) -> Option<usize> {
+        self.entries.iter().position(|e| e.addr == *addr)
+    }
+
+    /// Fait de la place : retire une adresse au hasard parmi celles qui n'ont jamais répondu,
+    /// sinon la bonne la plus ancienne si `allow_good`.
+    fn make_room(&mut self, allow_good: bool) -> bool {
+        let others: Vec<usize> = (0..self.entries.len())
+            .filter(|i| !self.entries[*i].good)
+            .collect();
+        if !others.is_empty() {
+            let pick = others[(random_u64(others.len() as u64) % others.len() as u64) as usize];
+            self.entries.remove(pick);
+            return true;
         }
+        if allow_good && !self.entries.is_empty() {
+            self.entries.pop();
+            return true;
+        }
+        false
+    }
+
+    /// Ajoute une adresse utilisable inconnue. Au plus `MAX_PER_GROUP` adresses non éprouvées
+    /// par groupe de réseau ; carnet plein : une adresse non éprouvée au hasard laisse sa place.
+    pub fn add(&mut self, addr: SocketAddr) {
+        let addr = canon(&addr);
+        if !usable(&addr) || self.position(&addr).is_some() {
+            return;
+        }
+        let g = group(&addr.ip());
+        let same_group = self
+            .entries
+            .iter()
+            .filter(|e| !e.good && group(&e.addr.ip()) == g)
+            .count();
+        if same_group >= MAX_PER_GROUP {
+            return;
+        }
+        if self.entries.len() >= MAX_ADDRS && !self.make_room(false) {
+            return;
+        }
+        self.entries.push(Entry { addr, good: false });
     }
 
     /// L'adresse a répondu : elle passe en tête des candidates.
     pub fn mark_good(&mut self, addr: SocketAddr) {
+        let addr = canon(&addr);
         if !usable(&addr) {
             return;
         }
-        self.addrs.retain(|a| *a != addr);
-        self.addrs.insert(0, addr);
-        self.addrs.truncate(MAX_ADDRS);
-        self.good.insert(addr);
+        if let Some(i) = self.position(&addr) {
+            self.entries.remove(i);
+        } else if self.entries.len() >= MAX_ADDRS {
+            self.make_room(true);
+        }
+        self.entries.insert(0, Entry { addr, good: true });
+    }
+
+    /// L'adresse n'a pas répondu : retirée si elle n'a jamais répondu, sinon rétrogradée.
+    pub fn mark_failed(&mut self, addr: SocketAddr) {
+        let addr = canon(&addr);
+        if let Some(i) = self.position(&addr) {
+            if self.entries[i].good {
+                let mut e = self.entries.remove(i);
+                e.good = false;
+                self.entries.push(e);
+            } else {
+                self.entries.remove(i);
+            }
+        }
     }
 
     /// Jusqu'à `n` adresses à essayer, les bonnes d'abord.
     pub fn candidates(&self, n: usize) -> Vec<SocketAddr> {
-        let (mut good, rest): (Vec<_>, Vec<_>) = self
-            .addrs
-            .iter()
-            .copied()
-            .partition(|a| self.good.contains(a));
-        good.extend(rest);
-        good.truncate(n);
-        good
+        let good = self.entries.iter().filter(|e| e.good);
+        let rest = self.entries.iter().filter(|e| !e.good);
+        good.chain(rest).map(|e| e.addr).take(n).collect()
     }
 
     /// Jusqu'à `n` adresses au hasard à donner à `for_peer` : adresses privées seulement à un
     /// pair du même réseau privé, adresses locales seulement à un pair local.
     pub fn sample(&self, n: usize, for_peer: &SocketAddr) -> Vec<SocketAddr> {
-        let peer_ip = for_peer.ip();
+        let peer_ip = for_peer.ip().to_canonical();
         let mut out: Vec<SocketAddr> = self
-            .addrs
+            .entries
             .iter()
-            .copied()
+            .map(|e| e.addr)
             .filter(|a| {
                 let ip = a.ip();
                 if is_loopback(&ip) {
@@ -172,7 +248,7 @@ impl AddrBook {
 
 pub struct BanList {
     path: PathBuf,
-    /// Adresse IP → fin du bannissement (secondes Unix).
+    /// Adresse bannie (IPv4, ou préfixe /64 en IPv6) → fin du bannissement (secondes Unix).
     until: HashMap<IpAddr, u64>,
 }
 
@@ -182,17 +258,25 @@ fn secs(t: SystemTime) -> u64 {
         .unwrap_or(0)
 }
 
+/// Clé de bannissement : IPv4 telle quelle, IPv6 réduite à son préfixe /64.
+fn ban_key(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) & !((1u128 << 64) - 1)).into()),
+        v4 => v4,
+    }
+}
+
 impl BanList {
     pub fn load(path: &Path) -> BanList {
         let mut until = HashMap::new();
         if let Ok(text) = std::fs::read_to_string(path) {
-            for line in text.lines() {
+            for line in text.lines().take(MAX_BANS) {
                 let mut parts = line.split_whitespace();
                 if let (Some(Ok(ip)), Some(Ok(t))) = (
                     parts.next().map(str::parse::<IpAddr>),
                     parts.next().map(str::parse::<u64>),
                 ) {
-                    until.insert(ip, t);
+                    until.insert(ban_key(ip), t);
                 }
             }
         }
@@ -202,16 +286,37 @@ impl BanList {
         }
     }
 
-    /// Bannit `ip` pour `BAN_TIME` ; sans effet sur une adresse locale (127.0.0.0/8, ::1).
+    pub fn len(&self) -> usize {
+        self.until.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.until.is_empty()
+    }
+
+    /// Bannit `ip` (son /64 en IPv6) pour `BAN_TIME` ; sans effet sur une adresse locale.
+    /// Au-delà de `MAX_BANS`, les bannissements expirés puis les plus proches de leur fin partent.
     pub fn ban(&mut self, ip: IpAddr, now: SystemTime) {
         if is_loopback(&ip) {
             return;
         }
-        self.until.insert(ip, secs(now + BAN_TIME));
+        let now_s = secs(now);
+        if self.until.len() >= MAX_BANS {
+            self.until.retain(|_, t| *t >= now_s);
+        }
+        while self.until.len() >= MAX_BANS {
+            let soonest = *self.until.iter().min_by_key(|(_, t)| **t).unwrap().0;
+            self.until.remove(&soonest);
+        }
+        self.until.insert(ban_key(ip), secs(now + BAN_TIME));
     }
 
     pub fn is_banned(&self, ip: IpAddr, now: SystemTime) -> bool {
-        self.until.get(&ip).is_some_and(|t| *t >= secs(now))
+        !is_loopback(&ip)
+            && self
+                .until
+                .get(&ban_key(ip))
+                .is_some_and(|t| *t >= secs(now))
     }
 
     /// Écrit les bannissements encore en cours.
@@ -251,11 +356,12 @@ mod tests {
         let mut book = AddrBook::load(&path);
         for i in 0..1_500u32 {
             book.add(SocketAddr::from((
-                [198, 51, (i / 250) as u8, (i % 250) as u8 + 1],
+                [11 + (i / 250) as u8, (i % 250) as u8 + 1, 0, 1],
                 39735,
             )));
         }
         assert_eq!(book.len(), MAX_ADDRS);
+        book.add(a("198.51.3.7:39735"));
         book.mark_good(a("198.51.3.7:39735"));
         book.save().unwrap();
         let again = AddrBook::load(&path);
@@ -329,6 +435,80 @@ mod tests {
         assert!(bans.is_banned(ip, t + Duration::from_secs(23 * 3600)));
         assert!(!bans.is_banned(ip, t + BAN_TIME + Duration::from_secs(1)));
         assert!(!bans.is_banned("203.0.113.67".parse().unwrap(), t));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn full_book_evicts_and_groups_are_capped() {
+        let dir = temp_dir("evict");
+        let mut book = AddrBook::load(&dir.join("peers.dat"));
+        for i in 0..200u32 {
+            book.add(SocketAddr::from((
+                [198, 51, (i / 200) as u8, (i % 200) as u8 + 1],
+                1,
+            )));
+        }
+        assert_eq!(book.len(), MAX_PER_GROUP);
+        for i in 0..2_000u32 {
+            book.add(SocketAddr::from((
+                [20 + (i / 200) as u8, (i % 200) as u8, 9, 9],
+                1,
+            )));
+        }
+        assert_eq!(book.len(), MAX_ADDRS);
+        // Carnet plein : une nouvelle adresse remplace une ancienne, jamais une bonne.
+        book.mark_good(a("21.5.9.9:1"));
+        book.add(a("203.0.113.200:1"));
+        assert_eq!(book.len(), MAX_ADDRS);
+        assert!(book.candidates(MAX_ADDRS).contains(&a("203.0.113.200:1")));
+        assert_eq!(book.candidates(1), vec![a("21.5.9.9:1")]);
+        // Des milliers d'adresses « bonnes » ne font pas grossir le carnet.
+        for i in 0..3_000u32 {
+            let x = SocketAddr::from(([100 + (i / 250) as u8, (i % 250) as u8, 1, 1], 1));
+            book.mark_good(x);
+        }
+        assert_eq!(book.len(), MAX_ADDRS);
+        assert_eq!(book.good_len(), MAX_ADDRS);
+        // Une adresse qui ne répond pas est retirée.
+        book.mark_failed(a("203.0.113.200:1"));
+        assert!(!book.candidates(MAX_ADDRS).contains(&a("203.0.113.200:1")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ipv4_mapped_addresses_are_canonical() {
+        let dir = temp_dir("canon");
+        let mut bans = BanList::load(&dir.join("banned.dat"));
+        let now = SystemTime::now();
+        bans.ban("::ffff:203.0.113.66".parse().unwrap(), now);
+        assert!(bans.is_banned("203.0.113.66".parse().unwrap(), now));
+        bans.ban("::ffff:127.0.0.1".parse().unwrap(), now);
+        assert!(!bans.is_banned("127.0.0.1".parse().unwrap(), now));
+        let mut book = AddrBook::load(&dir.join("peers.dat"));
+        book.add(a("[::ffff:192.168.1.20]:1"));
+        assert!(book.sample(10, &a("203.0.113.5:1")).is_empty());
+        assert_eq!(
+            book.sample(10, &a("[::ffff:192.168.1.9]:1")),
+            vec![a("192.168.1.20:1")]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ipv6_bans_cover_the_64_and_are_bounded() {
+        let dir = temp_dir("ban6");
+        let mut bans = BanList::load(&dir.join("banned.dat"));
+        let now = SystemTime::now();
+        bans.ban("2001:db8::1".parse().unwrap(), now);
+        assert!(bans.is_banned("2001:db8::ffff:2".parse().unwrap(), now));
+        assert!(!bans.is_banned("2001:db8:0:1::1".parse().unwrap(), now));
+        for i in 0..(MAX_BANS as u32 + 500) {
+            bans.ban(
+                std::net::IpAddr::from((0x0a00_0000u32 + i).to_be_bytes()),
+                now,
+            );
+        }
+        assert!(bans.len() <= MAX_BANS);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

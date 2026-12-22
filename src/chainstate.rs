@@ -341,26 +341,23 @@ fn connect_tip(node: &mut LocalNode, block: &Block) -> Result<(), BlockReject> {
     Ok(())
 }
 
+/// Outils de test : blocs regtest valides au-dessus de n'importe quel en-tête connu.
 #[cfg(test)]
-mod tests {
+pub(crate) mod testutil {
     use super::*;
-    use crate::block::{encode_bip34_height, Block};
+    use crate::block::encode_bip34_height;
     use crate::header::BlockHeader;
     use crate::headertree::BranchHistory;
-    use crate::mining::{LocalTemplateSource, TemplateSource};
-    use crate::node::open_node;
     use crate::params;
-    use crate::sync::HeaderSink;
     use crate::tx::{OutPoint, Transaction, TxIn, TxOut};
-    use std::sync::{Arc, Mutex};
 
-    fn temp_dir(name: &str) -> std::path::PathBuf {
+    pub fn temp_dir(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("monnaie-cs-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
     }
 
-    fn coinbase(height: u32, value: i64, tag: u8) -> Transaction {
+    pub fn coinbase(height: u32, value: i64, tag: u8) -> Transaction {
         Transaction {
             version: 1,
             inputs: vec![TxIn {
@@ -381,7 +378,7 @@ mod tests {
     }
 
     /// Bloc valide au-dessus de `parent` (connu de l'arbre du nœud), marqué `tag`.
-    fn block_on(n: &LocalNode, parent: &Hash256, txs: Vec<Transaction>, tag: u8) -> Block {
+    pub fn block_on(n: &LocalNode, parent: &Hash256, txs: Vec<Transaction>, tag: u8) -> Block {
         let p = *n.tree.get(parent).unwrap();
         let height = n.tree.height_of(parent).unwrap() + 1;
         let mut hist = BranchHistory::new(&n.tree, *parent);
@@ -407,7 +404,7 @@ mod tests {
     }
 
     /// Ajoute `count` blocs au-dessus de `from` ; renvoie leurs hashes et le dernier résultat.
-    fn grow(n: &mut LocalNode, from: Hash256, count: usize, tag: u8) -> Vec<Hash256> {
+    pub fn grow(n: &mut LocalNode, from: Hash256, count: usize, tag: u8) -> Vec<Hash256> {
         let mut tip = from;
         let mut out = Vec::new();
         for _ in 0..count {
@@ -419,9 +416,22 @@ mod tests {
         out
     }
 
-    fn g() -> Hash256 {
+    pub fn g() -> Hash256 {
         BlockHeader::genesis().hash()
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testutil::*;
+    use super::*;
+    use crate::block::Block;
+    use crate::mining::{LocalTemplateSource, TemplateSource};
+    use crate::node::open_node;
+    use crate::params;
+    use crate::sync::HeaderSink;
+    use crate::tx::{OutPoint, Transaction, TxIn, TxOut};
+    use std::sync::{Arc, Mutex};
 
     fn assert_consistent(n: &mut LocalNode, tip: &Hash256, height: u32) {
         assert_eq!(n.utxo.tip(), *tip);
