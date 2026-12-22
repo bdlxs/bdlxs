@@ -1,5 +1,5 @@
 //! monnaie : nœud, Stratum solo et portefeuille.
-use monnaie::{node, pool::PoolConfig};
+use monnaie::{header::internal_to_hex, node, params, pool::PoolConfig};
 use std::net::{SocketAddr, ToSocketAddrs};
 
 struct NodeArgs {
@@ -71,14 +71,31 @@ fn run_node(a: NodeArgs) {
 
 fn usage() -> ! {
     eprintln!(
-        "usage : monnaie --node [--datadir DOSSIER] [--rpc-listen IP:PORT] \
-         [--stratum IP:PORT --payout ADRESSE --diff N] [--peer IP:PORT]..."
+        "usage : monnaie --node [--regtest] [--datadir DOSSIER] [--rpc-listen IP:PORT] \
+         [--stratum IP:PORT --payout ADRESSE --diff N] [--peer IP:PORT]...\n\
+         \x20       monnaie --mine-genesis --main|--regtest --time UNIX --message TEXTE"
     );
     std::process::exit(2)
 }
 
+/// `--mine-genesis --main|--regtest --time UNIX --message TEXTE` : affiche les valeurs du genesis.
+fn run_mine_genesis(network: params::Network, time: u32, message: &str) {
+    let p = params::params_for(network);
+    let (nonce, hash) = monnaie::genesis::mine_genesis(p, time, message);
+    let root = monnaie::genesis::genesis_header(p, time, message).merkle_root;
+    println!("genesis_time: {time},");
+    println!("genesis_nonce: {nonce},");
+    println!("genesis_message: {message:?},");
+    println!("genesis_merkle_root: \"{}\",", internal_to_hex(&root));
+    println!("genesis_hash: \"{}\",", internal_to_hex(&hash));
+}
+
 fn main() {
     let mut a = NodeArgs::default();
+    let mut network = params::Network::Main;
+    let mut mine_genesis = false;
+    let mut time: Option<u32> = None;
+    let mut message: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut val = |name: &str| {
@@ -89,6 +106,16 @@ fn main() {
         };
         match arg.as_str() {
             "--node" => a.node = true,
+            "--regtest" => network = params::Network::Regtest,
+            "--main" => network = params::Network::Main,
+            "--mine-genesis" => mine_genesis = true,
+            "--message" => message = Some(val("--message")),
+            "--time" => {
+                time = Some(val("--time").parse().unwrap_or_else(|_| {
+                    eprintln!("--time attend un horodatage Unix");
+                    usage()
+                }))
+            }
             "--datadir" => a.datadir = val("--datadir"),
             "--rpc-listen" => a.rpc_listen = val("--rpc-listen"),
             "--stratum" => a.listen = Some(val("--stratum")),
@@ -102,6 +129,17 @@ fn main() {
             }
             _ => usage(),
         }
+    }
+    params::select(network);
+    if mine_genesis {
+        match (time, message) {
+            (Some(t), Some(m)) => run_mine_genesis(network, t, &m),
+            _ => {
+                eprintln!("--mine-genesis demande --time et --message");
+                usage()
+            }
+        }
+        return;
     }
     if !a.node {
         usage();

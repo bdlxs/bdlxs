@@ -137,7 +137,13 @@ pub fn open_node(dir: &Path) -> Result<LocalNode, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let headers =
         HeaderStore::open(&dir.join("headers.dat")).map_err(|e| format!("headers.dat : {e}"))?;
-    let blocks = BlockStore::open(&dir.join("blocks")).map_err(|e| format!("blocks/ : {e}"))?;
+    let mut blocks =
+        BlockStore::open(&dir.join("blocks")).map_err(|e| format!("blocks/ : {e}"))?;
+    if !blocks.have(0) {
+        let g = crate::genesis::genesis_block(crate::params::chain());
+        blocks.put(0, &g.serialize(true)).map_err(|e| format!("genesis : {e}"))?;
+        blocks.sync().map_err(|e| format!("genesis : {e}"))?;
+    }
     let undos = UndoStore::open(&dir.join("undo")).map_err(|e| format!("undo/ : {e}"))?;
     let utxo = UtxoDb::open(&dir.join("utxo.redb")).map_err(|e| format!("utxo.redb : {e}"))?;
     Ok(LocalNode {
@@ -420,6 +426,28 @@ mod tests {
     use crate::message::{read_message, write_message};
     use crate::params;
     use std::net::TcpListener;
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("monnaie-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn genesis_stored_at_height_zero() {
+        let dir = temp_dir("genesis");
+        let mut n = open_node(&dir).unwrap();
+        let g = crate::genesis::genesis_block(params::chain());
+        assert_eq!(n.blocks.get(0).unwrap(), Some(g.serialize(true)));
+        assert_eq!(HeaderSink::height(&n.headers), 0);
+        assert_eq!(n.utxo.height(), 0);
+        assert_eq!(n.utxo.tip(), g.header.hash());
+        drop(n);
+        // Rouvrir ne réécrit rien et garde le même état.
+        let mut n = open_node(&dir).unwrap();
+        assert_eq!(n.blocks.get(0).unwrap(), Some(g.serialize(true)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn relay_block_announces_then_sends_on_getdata() {

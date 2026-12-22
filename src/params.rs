@@ -70,12 +70,12 @@ static REGTEST: ChainParams = ChainParams {
     bech32_hrp: "rmna",
     pow_limit_bits: 0x207fffff,
     start_bits: 0x207fffff,
-    genesis_time: 0,
+    genesis_time: 1_798_000_000,
     genesis_bits: 0x207fffff,
     genesis_nonce: 0,
     genesis_message: "regtest",
-    genesis_merkle_root: "0000000000000000000000000000000000000000000000000000000000000000",
-    genesis_hash: "",
+    genesis_merkle_root: "c2d12c0f3768d4a7c244d41d289ec6632eabee7490441a5fd03e78dc19d8cb4e",
+    genesis_hash: "06d10efa60accb9529e8713c3b50e40662bafa7604f3adc0ff1dd31fa4e46bc7",
 };
 
 static SELECTED: OnceLock<Network> = OnceLock::new();

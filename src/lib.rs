@@ -6,6 +6,7 @@ pub mod block;
 pub mod chain;
 pub mod consensus;
 pub mod fetch;
+pub mod genesis;
 pub mod header;
 pub mod ibd;
 pub mod mempool;
