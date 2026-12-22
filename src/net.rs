@@ -402,21 +402,13 @@ impl Shared {
         self.proto.lock().unwrap().on_disconnected(id);
     }
 
-    /// Une connexion sortante a échoué. Seul l'échec d'un pair compte : une coupure de notre
-    /// propre réseau ne doit pas vider le carnet d'adresses.
+    /// Une connexion sortante a échoué (voir `Protocol::on_connect_failed`).
     fn on_connect_error(&self, a: SocketAddr, e: &io::Error) {
         eprintln!("sortant {a} : {e}");
-        let ours = matches!(
-            e.kind(),
-            io::ErrorKind::NetworkUnreachable
-                | io::ErrorKind::HostUnreachable
-                | io::ErrorKind::NetworkDown
-                | io::ErrorKind::AddrNotAvailable
-                | io::ErrorKind::PermissionDenied
-        );
-        if !ours && !self.conns.lock().unwrap().is_empty() {
-            self.proto.lock().unwrap().book.mark_failed(a);
-        }
+        self.proto
+            .lock()
+            .unwrap()
+            .on_connect_failed(a, Instant::now());
     }
 
     fn read_loop(self: Arc<Self>, id: PeerId, stream: TcpStream) {
@@ -957,6 +949,32 @@ mod tests {
             src.get_block_template().is_ok()
         });
         ha.stop();
+        hb.stop();
+    }
+
+    #[test]
+    fn only_a_peer_of_the_same_network_proves_a_failure() {
+        let b = test_node("reach", 0);
+        let hb = start(cfg(&b, true, vec![]), Arc::clone(&b.node)).unwrap();
+        let _s = raw_peer(hb.local_addr().unwrap(), 7);
+        wait_until("poignée de main", Duration::from_secs(5), || {
+            hb.shared.proto.lock().unwrap().ready_count() == 1
+        });
+        let public: SocketAddr = "198.51.100.7:39735".parse().unwrap();
+        let local: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        for a in [public, local] {
+            hb.shared.proto.lock().unwrap().book.add(a);
+            for _ in 0..crate::addrbook::MAX_FAILURES {
+                let (x, y) = (io::ErrorKind::TimedOut, io::ErrorKind::HostUnreachable);
+                hb.shared
+                    .on_connect_error(a, &if a == public { x } else { y }.into());
+            }
+        }
+        // Le pair local répond : Internet peut être coupé, mais pas la boucle locale.
+        assert_eq!(
+            hb.shared.proto.lock().unwrap().book.candidates(10),
+            vec![public]
+        );
         hb.stop();
     }
 }

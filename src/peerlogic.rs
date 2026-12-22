@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::addrbook::{shuffle, AddrBook};
+use crate::addrbook::{same_network, shuffle, AddrBook};
 use crate::block::Block;
 use crate::chainstate::{self, BlockOutcome, BlockReject, MAX_MISSING};
 use crate::header::Hash256;
@@ -25,6 +25,8 @@ pub const BLOCKS_IN_FLIGHT_PER_PEER: usize = 16;
 pub const BLOCK_STALL: Duration = Duration::from_secs(60);
 /// Transactions demandées au plus pour un même `inv`.
 pub const MAX_TX_REQUEST: usize = 128;
+/// Transactions du mempool annoncées au plus à la fois.
+const MAX_ANNOUNCED: usize = 1_000;
 /// Au-delà de ce nombre de `block_stall`, un bloc promis est demandé à un autre pair, même si
 /// celui-ci en envoie d'autres au compte-gouttes.
 const MAX_STALLS: u32 = 5;
@@ -147,21 +149,14 @@ fn synced(n: &LocalNode) -> bool {
             .is_some_and(|h| h.time.saturating_add(RECENT_TIP) >= crate::consensus::now())
 }
 
-/// Transactions à annoncer : celles du portefeuille local, mêlées à d'autres du mempool pour ne
-/// pas les désigner comme parties d'ici. Pas plus qu'un pair n'en demande à la fois.
+/// Transactions à annoncer : le mempool, ou un échantillon au hasard s'il est trop grand. Celles
+/// du portefeuille local y sont, remises si besoin, sans y être plus souvent que les autres :
+/// rien ne montre qu'elles partent d'ici.
 fn known_txids(n: &mut LocalNode) -> Vec<Hash256> {
-    let mut out = n.local_txids();
+    n.local_txids();
+    let mut out = n.mempool.txids();
     shuffle(&mut out);
-    let mut others = n.mempool.txids();
-    others.retain(|h| !n.local_txs.contains_key(h));
-    shuffle(&mut others);
-    if others.len() + out.len() > MAX_TX_REQUEST {
-        // Toujours une moitié au moins de transactions venues d'ailleurs, s'il y en a.
-        out.truncate(MAX_TX_REQUEST - others.len().min(MAX_TX_REQUEST / 2));
-    }
-    out.extend(others);
-    out.truncate(MAX_TX_REQUEST);
-    shuffle(&mut out);
+    out.truncate(MAX_ANNOUNCED);
     out
 }
 
@@ -187,6 +182,11 @@ impl Protocol {
             timeouts: Timeouts::default(),
             last_reannounce: Instant::now(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ready_count(&self) -> usize {
+        self.peers.values().filter(|p| p.handshake_done).count()
     }
 
     /// Compteur des octets en attente d'envoi vers `id`, à tenir à jour par l'appelant.
@@ -478,8 +478,11 @@ impl Protocol {
         now: Instant,
     ) -> Vec<Action> {
         let mut n = node.lock().unwrap();
-        // Un pair a répondu : s'il connaît mieux, la garde du template prend le relais.
-        n.peer_wait = None;
+        // Un pair que nous avons appelé a répondu : s'il connaît mieux, la garde du template
+        // prend le relais. Un inconnu qui se connecte ici ne met pas fin à l'attente.
+        if self.peers.get(&id).is_some_and(|p| !p.inbound) {
+            n.peer_wait = None;
+        }
         if hs.is_empty() {
             return vec![];
         }
@@ -880,14 +883,10 @@ impl Protocol {
             if p.closing {
                 continue;
             }
-            let other = self
-                .peers
-                .iter()
-                .any(|(o, q)| *o != id && q.handshake_done && !q.closing);
-            let stalled = p.in_flight.values().any(|at| {
-                now.duration_since(p.last_block.max(*at)) > t.block_stall
-                    || (other && now.duration_since(*at) > t.block_stall * MAX_STALLS)
-            });
+            let stalled = p
+                .in_flight
+                .values()
+                .any(|at| now.duration_since(p.last_block.max(*at)) > t.block_stall);
             if (!p.handshake_done && now.duration_since(p.connected_at) > t.handshake)
                 || now.duration_since(p.last_recv) > t.silent
                 || stalled
@@ -917,8 +916,69 @@ impl Protocol {
                 });
             }
         }
+        acts.extend(self.reassign_late_blocks(&n, now));
         acts.extend(self.request_blocks(&n, now));
         acts
+    }
+
+    /// Demande les blocs promis depuis trop longtemps à un autre pair qui les a et qui a de la
+    /// place. Le pair en retard n'est pas coupé : il est peut-être seulement lent.
+    fn reassign_late_blocks(&mut self, n: &LocalNode, now: Instant) -> Vec<Action> {
+        let limit = self.timeouts.block_stall * MAX_STALLS;
+        let mut late: Vec<(PeerId, Hash256)> = Vec::new();
+        for (id, p) in &self.peers {
+            for (hash, at) in &p.in_flight {
+                if now.duration_since(*at) > limit {
+                    late.push((*id, *hash));
+                }
+            }
+        }
+        let mut acts = Vec::new();
+        for (id, hash) in late {
+            let Some(height) = n.tree.height_of(&hash) else {
+                continue;
+            };
+            let other = self
+                .peers
+                .iter()
+                .filter(|(o, q)| {
+                    **o != id
+                        && q.handshake_done
+                        && !q.closing
+                        && q.in_flight.len() < BLOCKS_IN_FLIGHT_PER_PEER
+                        && q.best_known
+                            .is_some_and(|b| n.tree.ancestor(&b, height) == Some(hash))
+                })
+                .min_by_key(|(o, q)| (q.in_flight.len(), **o))
+                .map(|(o, _)| *o);
+            if let Some(o) = other {
+                self.peers.get_mut(&id).unwrap().in_flight.remove(&hash);
+                self.peers.get_mut(&o).unwrap().in_flight.insert(hash, now);
+                acts.push(Action::Send(
+                    o,
+                    NetMsg::GetData(vec![Inv {
+                        kind: InvKind::Block,
+                        hash,
+                    }]),
+                ));
+            }
+        }
+        acts
+    }
+
+    /// Une connexion sortante vers `addr` a échoué. L'échec ne compte que si un pair joint par
+    /// le même réseau vient de répondre : sinon la panne est peut-être la nôtre, et elle ne
+    /// doit pas vider le carnet d'adresses.
+    pub fn on_connect_failed(&mut self, addr: SocketAddr, now: Instant) {
+        let fresh = self.timeouts.ping_every + self.timeouts.handshake;
+        let network_ok = self.peers.values().any(|p| {
+            p.handshake_done
+                && same_network(&p.addr.ip(), &addr.ip())
+                && now.duration_since(p.last_recv) <= fresh
+        });
+        if network_ok {
+            self.book.mark_failed(addr);
+        }
     }
 
     /// Annonce les blocs minés ici (Stratum, `generate`) en attente dans `pending_relay`,
@@ -1750,7 +1810,7 @@ mod tests {
     }
 
     #[test]
-    fn peer_dripping_blocks_loses_them_when_another_can_serve() {
+    fn withheld_block_is_asked_to_a_peer_that_has_it() {
         let mut a = side("drip", 0);
         let mut b = side("drip-b", 16);
         let t = Instant::now();
@@ -1762,22 +1822,72 @@ mod tests {
                 .collect()
         };
         b.proto.peers.clear();
-        let hs = blocks.iter().map(|b| b.header).collect();
-        a.proto.on_message(&a.node, 1, NetMsg::Headers(hs), t);
+        let hs: Vec<_> = blocks.iter().map(|b| b.header).collect();
+        a.proto
+            .on_message(&a.node, 1, NetMsg::Headers(hs.clone()), t);
         handshake(&mut a, 2, "198.51.100.5:5000", t);
-        // Il garde le premier bloc et envoie les autres un à un, juste avant le délai.
-        let mut cut = false;
-        for (i, blk) in blocks.iter().skip(1).enumerate() {
+        let want = NetMsg::GetData(vec![Inv {
+            kind: InvKind::Block,
+            hash: blocks[0].header.hash(),
+        }]);
+        // Il garde le premier bloc et envoie les autres un à un, juste avant le délai. L'autre
+        // pair n'a d'abord rien annoncé : personne n'est coupé pour autant.
+        let mut asked_at = None;
+        for (i, blk) in blocks.iter().skip(1).take(9).enumerate() {
             let now = t + Duration::from_secs(50 * (i as u64 + 1));
             a.proto
                 .on_message(&a.node, 1, NetMsg::Block(blk.clone()), now);
             a.proto.on_message(&a.node, 2, NetMsg::Ping(1), now);
-            cut |= a
-                .proto
-                .on_tick(&a.node, now)
-                .contains(&Action::Disconnect(1));
+            if i == 8 {
+                a.proto
+                    .on_message(&a.node, 2, NetMsg::Headers(hs.clone()), now);
+            }
+            let acts = a.proto.on_tick(&a.node, now);
+            assert!(!acts.iter().any(|x| matches!(x, Action::Disconnect(_))));
+            if sends(&acts, 2).contains(&want) {
+                asked_at = asked_at.or(Some(i));
+            }
         }
-        assert!(cut);
+        assert_eq!(asked_at, Some(8));
+    }
+
+    #[test]
+    fn silent_peers_prove_nothing_about_the_network() {
+        let mut a = side("deadlink", 0);
+        let t = Instant::now();
+        handshake(&mut a, 1, "203.0.113.5:5000", t);
+        let x = addr("198.51.100.7:39735");
+        a.proto.book.add(x);
+        // Coupure : la connexion a l'air ouverte mais plus rien n'arrive.
+        for i in 0..20 {
+            a.proto
+                .on_connect_failed(x, t + Duration::from_secs(200 + i));
+        }
+        assert_eq!(a.proto.book.candidates(10), vec![x]);
+        for _ in 0..crate::addrbook::MAX_FAILURES {
+            a.proto.on_connect_failed(x, t);
+        }
+        assert!(a.proto.book.candidates(10).is_empty());
+    }
+
+    #[test]
+    fn only_a_peer_we_called_ends_the_wait() {
+        let mut a = side("waitin", 0);
+        let t = Instant::now();
+        a.node.lock().unwrap().peer_wait = Some(None);
+        for (id, inbound) in [(1, true), (2, false)] {
+            a.proto.on_connected(
+                &a.node,
+                id,
+                addr(&format!("203.0.113.{id}:5000")),
+                inbound,
+                t,
+            );
+            a.proto.on_message(&a.node, id, version(id), t);
+            a.proto.on_message(&a.node, id, NetMsg::Verack, t);
+            a.proto.on_message(&a.node, id, NetMsg::Headers(vec![]), t);
+            assert_eq!(a.node.lock().unwrap().waiting_for_peers(), inbound);
+        }
     }
 
     #[test]

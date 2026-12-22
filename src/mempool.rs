@@ -453,7 +453,10 @@ impl Mempool {
     /// Taux minimum pour entrer, relevé par les évictions récentes.
     fn min_rate(&self) -> u64 {
         match self.floor {
-            Some((rate, at)) if self.total_weight >= MAX_MEMPOOL_WEIGHT / 2 => {
+            Some((rate, at))
+                if self.total_weight >= MAX_MEMPOOL_WEIGHT / 2
+                    || self.entries.len() >= MAX_MEMPOOL_TXS / 2 =>
+            {
                 let halvings = at.elapsed().as_secs() / FLOOR_HALF_LIFE.as_secs();
                 rate.checked_shr(halvings as u32).unwrap_or(0)
             }
@@ -1194,6 +1197,32 @@ mod tests {
         assert_eq!(
             m.accept_tx(child, &mut coins, 10, 0),
             Err("too-long-mempool-chain")
+        );
+    }
+
+    #[test]
+    fn entry_price_holds_when_full_by_count() {
+        let mut coins = open_coins(1);
+        let mut m = Mempool::new();
+        for i in 0..MAX_MEMPOOL_TXS as u32 / 2 + 1 {
+            let mut txid = [9u8; 32];
+            txid[..4].copy_from_slice(&i.to_le_bytes());
+            m.insert(MempoolEntry {
+                txid,
+                tx: open_tx(out0(txid), 1_000),
+                fee: 1_000,
+                weight: 400,
+                vsize: 100,
+                sigops_cost: 0,
+                time_added: 0,
+                depends: vec![],
+            });
+        }
+        assert!(m.total_weight < MAX_MEMPOOL_WEIGHT / 2);
+        m.floor = Some((1_000_000, Instant::now()));
+        assert_eq!(
+            m.accept_tx(open_tx(out0([1; 32]), 990_000), &mut coins, 10, 0),
+            Err("mempool-min-fee-not-met")
         );
     }
 }

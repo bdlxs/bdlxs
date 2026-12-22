@@ -80,6 +80,12 @@ fn usable(addr: &SocketAddr) -> bool {
         && ip != IpAddr::from([255, 255, 255, 255])
 }
 
+/// Les deux adresses se joignent par le même réseau : boucle locale, même bloc privé ou
+/// Internet. Un pair qui répond sur l'un ne prouve rien sur l'état des autres.
+pub fn same_network(a: &IpAddr, b: &IpAddr) -> bool {
+    is_loopback(a) == is_loopback(b) && private_block(a) == private_block(b)
+}
+
 /// `ip` a un sens pour `peer` : adresse locale seulement pour un pair local, adresse privée
 /// seulement pour un pair du même réseau privé.
 fn shareable(ip: &IpAddr, peer: &IpAddr) -> bool {
