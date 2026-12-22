@@ -200,9 +200,8 @@ impl AddrBook {
             .collect();
         if same_group.len() >= MAX_GOOD_PER_GROUP {
             // Le groupe est plein : sa plus ancienne adresse éprouvée est rétrogradée.
-            let mut old = self.entries.remove(*same_group.last().unwrap());
-            old.good = false;
-            self.entries.push(old);
+            let old = self.entries.remove(*same_group.last().unwrap());
+            self.demote(old);
         }
         if self.entries.len() >= MAX_ADDRS {
             self.make_room(true);
@@ -214,13 +213,27 @@ impl AddrBook {
     pub fn mark_failed(&mut self, addr: SocketAddr) {
         let addr = canon(&addr);
         if let Some(i) = self.position(&addr) {
-            if self.entries[i].good {
-                let mut e = self.entries.remove(i);
-                e.good = false;
-                self.entries.push(e);
-            } else {
-                self.entries.remove(i);
+            let e = self.entries.remove(i);
+            if e.good {
+                self.demote(e);
             }
+        }
+    }
+
+    /// Remet une adresse éprouvée parmi les non éprouvées, dans la limite de son groupe
+    /// (et sans doublon de la même machine) ; sinon elle est oubliée.
+    fn demote(&mut self, mut e: Entry) {
+        e.good = false;
+        let g = group(&e.addr.ip());
+        let ip = e.addr.ip();
+        self.entries.retain(|x| x.good || x.addr.ip() != ip);
+        let same_group = self
+            .entries
+            .iter()
+            .filter(|x| !x.good && group(&x.addr.ip()) == g)
+            .count();
+        if same_group < MAX_PER_GROUP {
+            self.entries.push(e);
         }
     }
 
@@ -632,6 +645,26 @@ mod tests {
         assert_eq!(book.good_len(), MAX_GOOD_PER_GROUP);
         // La plus ancienne éprouvée du groupe est rétrogradée, toujours dans le carnet.
         assert!(book.candidates(100).contains(&a("198.51.0.1:2")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn demotion_respects_group_cap() {
+        let dir = temp_dir("demotecap");
+        let mut book = AddrBook::load(&dir.join("peers.dat"));
+        for i in 0..600u32 {
+            let x = SocketAddr::from(([198, 51, (i / 250) as u8, (i % 250) as u8], 1 + i as u16));
+            book.mark_good(x);
+            if i % 3 == 0 {
+                book.mark_failed(x);
+            }
+        }
+        let in_group = book
+            .candidates(MAX_ADDRS)
+            .iter()
+            .filter(|x| matches!(x.ip(), std::net::IpAddr::V4(v) if v.octets()[..2] == [198, 51]))
+            .count();
+        assert!(in_group <= MAX_PER_GROUP + MAX_GOOD_PER_GROUP, "{in_group}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
