@@ -871,6 +871,12 @@ impl Protocol {
                 }]),
                 except: Some(id),
             }],
+            // Longue à vérifier et refusée à la fin : un nœud honnête, qui vérifie avant de
+            // relayer, n'en envoie jamais.
+            Err(crate::mempool::BAD_SCRIPT) => {
+                drop(n);
+                self.ban(id, "script-invalide")
+            }
             Err(_) => vec![],
         }
     }
@@ -1948,5 +1954,39 @@ mod tests {
         assert!(both(
             &a.proto.on_tick(&a.node, t + Duration::from_secs(660))
         ));
+    }
+
+    #[test]
+    fn invalid_signature_bans() {
+        let mut a = side("badsig", 101);
+        let t = Instant::now();
+        handshake(&mut a, 1, "203.0.113.5:5000", t);
+        let mut tx = {
+            let n = &mut *a.node.lock().unwrap();
+            let cb = Block::parse(&n.blocks.get(1).unwrap().unwrap()).unwrap();
+            Transaction {
+                version: 2,
+                inputs: vec![TxIn {
+                    prevout: OutPoint {
+                        txid: cb.txs[0].txid(),
+                        vout: 0,
+                    },
+                    script_sig: vec![],
+                    sequence: 0xffff_ffff,
+                }],
+                outputs: vec![TxOut {
+                    value: 49 * params::COIN,
+                    script_pubkey: crate::address::p2wpkh_script(&[5; 20]),
+                }],
+                witnesses: vec![],
+                lock_time: 0,
+            }
+        };
+        tx.inputs[0].script_sig = vec![1, 7]; // laisse un élément de trop sur la pile
+        let acts = a.proto.on_message(&a.node, 1, NetMsg::Tx(tx), t);
+        assert!(
+            acts.iter().any(|x| matches!(x, Action::Ban(1, _))),
+            "{acts:?}"
+        );
     }
 }

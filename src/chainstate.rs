@@ -263,6 +263,7 @@ pub fn retry(node: &mut LocalNode) -> Option<TipChange> {
         return None;
     }
     if node.tree.best_tip() == node.tree.active_tip() || !missing_blocks(node, 1).is_empty() {
+        node.retry_wait = None;
         return None;
     }
     match activate_best_chain(node) {
@@ -627,6 +628,7 @@ fn connect_tip(node: &mut LocalNode, block: &Block, flush: bool) -> Result<(), B
         mempool,
         tree,
         local_txs,
+        retry_wait,
         ..
     } = node;
     // L'en-tête est déjà dans l'arbre : sa date a été comparée à l'horloge à ce moment-là. La
@@ -666,6 +668,9 @@ fn connect_tip(node: &mut LocalNode, block: &Block, flush: bool) -> Result<(), B
             HeaderSink::rewind_to(headers, &block.header.prev_block);
         }
         return Err(BlockReject::Storage(e));
+    }
+    if flush {
+        *retry_wait = None; // le disque fonctionne
     }
     mempool.remove_for_block(block);
     if !local_txs.is_empty() {
@@ -1509,6 +1514,24 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(2_100));
         assert!(retry(&mut n).is_some());
         assert_consistent(&mut n, &b.header.hash(), 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retry_wait_starts_over_once_the_disk_works() {
+        let dir = temp_dir("retryreset");
+        let mut n = open_node(&dir).unwrap();
+        let a = grow(&mut n, g(), 3, 1);
+        // Longue panne passée, puis un bloc reçu normalement.
+        let past = std::time::Instant::now();
+        n.retry_wait = Some((9, past));
+        let b = block_on(&n, &a[2], vec![], 1);
+        add_block(&mut n, b).unwrap();
+        assert!(n.retry_wait.is_none());
+        // Ou une reprise qui n'a plus rien à faire.
+        n.retry_wait = Some((9, past));
+        retry(&mut n);
+        assert!(n.retry_wait.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

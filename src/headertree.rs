@@ -47,6 +47,9 @@ pub enum HeaderReject {
     TimeTooNew,
 }
 
+/// Les deux feuilles les plus faibles (hash, travail cumulé), la plus faible d'abord.
+type WeakestLeaves = [Option<(Hash256, U256)>; 2];
+
 struct Entry {
     header: BlockHeader,
     /// Ancêtre lointain (hauteur `skip_height`) : remontée en O(log n). Toujours présent :
@@ -83,8 +86,8 @@ pub struct HeaderTree {
     /// Racines invalides, de la plus ancienne à la plus récente (descendants retirés).
     invalid_order: VecDeque<Hash256>,
     max_invalid: usize,
-    /// Feuille évinçable la plus faible, mise en cache jusqu'à la prochaine modification.
-    weakest: Option<Option<(Hash256, U256)>>,
+    /// Feuilles évinçables les plus faibles, mises en cache jusqu'à la prochaine modification.
+    weakest: Option<WeakestLeaves>,
     leaf_scans: usize,
 }
 
@@ -228,49 +231,55 @@ impl HeaderTree {
         self.grants.values().any(|g| g.next == *hash)
     }
 
-    fn weakest_leaf(&mut self) -> Option<(Hash256, U256)> {
+    /// Les deux feuilles évinçables les plus faibles, lues dans le cache si l'arbre n'a pas
+    /// changé.
+    fn weakest_leaves(&mut self) -> WeakestLeaves {
         if let Some(cached) = self.weakest {
             return cached;
         }
-        let weakest = self.scan_weakest_leaf(None);
-        self.weakest = Some(weakest);
-        weakest
-    }
-
-    /// Parcourt l'arbre pour trouver la feuille évinçable la plus faible, `except` excepté.
-    fn scan_weakest_leaf(&mut self, except: Option<&Hash256>) -> Option<(Hash256, U256)> {
         self.leaf_scans += 1;
-        let mut weakest: Option<(Hash256, U256)> = None;
+        let mut found: WeakestLeaves = [None, None];
         for (hash, e) in &self.entries {
             let is_leaf = self.children.get(hash).is_none_or(|c| c.is_empty());
-            if !is_leaf || e.invalid || *hash == self.best || Some(hash) == except {
+            if !is_leaf || e.invalid || *hash == self.best {
                 continue;
             }
             if self.active.get(e.height as usize) == Some(hash) || self.is_pinned(hash) {
                 continue;
             }
-            if weakest.is_none_or(|(_, w)| e.work < w) {
-                weakest = Some((*hash, e.work));
+            let leaf = Some((*hash, e.work));
+            if found[0].is_none_or(|(_, w)| e.work < w) {
+                found = [leaf, found[0]];
+            } else if found[1].is_none_or(|(_, w)| e.work < w) {
+                found[1] = leaf;
             }
         }
-        weakest
+        self.weakest = Some(found);
+        found
     }
 
     /// Retire la feuille hors meilleure chaîne et hors chaîne active de plus faible travail, si
     /// ce travail est inférieur à `than` ; `keep` (le parent du nouvel en-tête) n'est jamais retiré.
-    /// Sans modification de l'arbre entre deux appels, la feuille est lue dans le cache.
     fn evict_weakest_leaf(&mut self, than: U256, keep: &Hash256) -> bool {
-        let mut candidate = self.weakest_leaf();
-        if candidate.is_some_and(|(hash, _)| hash == *keep) {
-            // Le nouvel en-tête prolonge la feuille la plus faible : chercher la suivante.
-            candidate = self.scan_weakest_leaf(Some(keep));
-        }
-        match candidate {
-            Some((hash, work)) if work < than => {
+        loop {
+            let candidate = self
+                .weakest_leaves()
+                .into_iter()
+                .flatten()
+                .find(|(hash, _)| hash != keep);
+            if let Some((hash, _)) = candidate.filter(|(_, work)| *work < than) {
                 self.remove_entry(&hash);
-                true
+                return true;
             }
-            _ => false,
+            // Branches livrées en entier mais dépassées depuis : plus rien ne les protège.
+            let best = self.best;
+            let before = self.grants.len();
+            self.grants
+                .retain(|_, g| g.delivered < g.count || g.next == best);
+            if self.grants.len() == before {
+                return false;
+            }
+            self.weakest = None;
         }
     }
 
@@ -368,10 +377,17 @@ impl HeaderTree {
             "time-too-new" => HeaderReject::TimeTooNew,
             e => HeaderReject::Invalid(e),
         })?;
+        // Suite de notre chaîne active (bloc miné ici, par exemple) : passe avant toute branche
+        // latérale, mais en prend la place, sans agrandir l'arbre.
+        let worth = if h.prev_block == self.active_tip() {
+            U256([u64::MAX; 4])
+        } else {
+            work
+        };
         if !granted
             && h.prev_block != self.best
             && self.side_count() >= self.max_side
-            && !self.evict_weakest_leaf(work, &h.prev_block)
+            && !self.evict_weakest_leaf(worth, &h.prev_block)
         {
             return Err(HeaderReject::TooManySideHeaders);
         }
@@ -1052,6 +1068,7 @@ mod tests {
         let mut tree = HeaderTree::new_genesis();
         tree.set_max_side(3);
         let a = extend(&mut tree, g(), 4, 1);
+        tree.set_active_tip(&a[0]);
         let b = extend(&mut tree, g(), 3, 2);
         let h = child(&tree, &g(), 60, 3);
         assert_eq!(
@@ -1100,7 +1117,7 @@ mod tests {
         extend(&mut tree, g(), 4, 1);
         let b = extend(&mut tree, g(), 1, 2);
         let c = extend(&mut tree, g(), 1, 3);
-        let (weakest, _) = tree.weakest_leaf().unwrap();
+        let (weakest, _) = tree.weakest_leaves()[0].unwrap();
         let other = if weakest == b[0] { c[0] } else { b[0] };
         let h = child(&tree, &weakest, 60, 4);
         assert_eq!(tree.accept_header(h, NOW), Ok(Accepted::New));
@@ -1112,7 +1129,8 @@ mod tests {
     fn repeated_rejection_does_not_rescan() {
         let mut tree = HeaderTree::new_genesis();
         tree.set_max_side(3);
-        extend(&mut tree, g(), 4, 1);
+        let a = extend(&mut tree, g(), 4, 1);
+        tree.set_active_tip(&a[3]);
         extend(&mut tree, g(), 3, 2);
         let h = child(&tree, &g(), 60, 3);
         for _ in 0..3 {
@@ -1207,6 +1225,7 @@ mod tests {
         let mut tree = HeaderTree::new_genesis();
         tree.set_max_side(3);
         let a = extend(&mut tree, g(), 6, 1);
+        tree.set_active_tip(&a[5]);
         let mut other = HeaderTree::new_genesis();
         let b = extend(&mut other, g(), 7, 2);
         let mut tag = 10;
@@ -1298,5 +1317,62 @@ mod tests {
         }
         tree.release(1);
         assert!(tree.side_count() <= 3, "{}", tree.side_count());
+    }
+
+    #[test]
+    fn delivered_branch_that_lost_does_not_fill_the_tree_forever() {
+        let mut tree = HeaderTree::new_genesis();
+        tree.set_max_side(3);
+        let a = extend(&mut tree, g(), 6, 1);
+        tree.set_active_tip(&a[5]);
+        let (b, probe) = probed(&tree, 9, 2);
+        assert!(tree.grant(1, &probe));
+        for h in &b {
+            tree.accept_header_from(1, *h, NOW).unwrap();
+        }
+        // Une troisième branche passe devant ; le pair reste connecté.
+        let (c, probe) = probed(&tree, 11, 3);
+        assert!(tree.grant(2, &probe));
+        for h in &c {
+            tree.accept_header_from(2, *h, NOW).unwrap();
+        }
+        assert_eq!(tree.best_tip(), c[10].hash());
+        // Le bloc miné ici, sur la chaîne active, entre toujours.
+        let mine = child(&tree, &a[5], 60, 9);
+        assert_eq!(tree.accept_header(mine, NOW), Ok(Accepted::New));
+        // Un en-tête ordinaire de plus de travail que la branche perdante aussi.
+        let h = child(&tree, &c[9].hash(), 60, 4);
+        assert_eq!(tree.accept_header(h, NOW), Ok(Accepted::New));
+    }
+
+    #[test]
+    fn child_of_the_weakest_leaf_does_not_rescan() {
+        let mut tree = HeaderTree::new_genesis();
+        tree.set_max_side(3);
+        extend(&mut tree, g(), 8, 1);
+        let weak = extend(&mut tree, g(), 1, 2);
+        extend(&mut tree, g(), 2, 3);
+        let h = child(&tree, &weak[0], 60, 4);
+        // Même travail que l'autre feuille : refusé, à chaque fois.
+        for _ in 0..5 {
+            assert_eq!(
+                tree.accept_header(h, NOW),
+                Err(HeaderReject::TooManySideHeaders)
+            );
+        }
+        assert_eq!(tree.leaf_scans(), 1);
+    }
+
+    #[test]
+    fn children_of_the_active_tip_stay_bounded() {
+        // Nœud neuf : la chaîne active est au genesis, où la preuve de travail est facile.
+        let mut tree = HeaderTree::new_genesis();
+        tree.set_max_side(3);
+        extend(&mut tree, g(), 4, 1);
+        for tag in 10..30 {
+            let h = child(&tree, &g(), 60, tag);
+            assert_eq!(tree.accept_header(h, NOW), Ok(Accepted::New));
+            assert!(tree.side_count() <= 3);
+        }
     }
 }

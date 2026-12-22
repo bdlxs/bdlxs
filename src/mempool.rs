@@ -26,6 +26,12 @@ pub const MAX_MEMPOOL_WEIGHT: usize = 10 * params::MAX_BLOCK_WEIGHT;
 pub const MAX_CHAIN: usize = 25;
 /// Et leur poids total au plus.
 pub const MAX_CHAIN_WEIGHT: usize = 404_000;
+/// Place prévue pour un envoi du portefeuille dans le calcul du prix d'entrée (plus de cent
+/// entrées).
+const TYPICAL_WEIGHT: usize = 40_000;
+/// Éléments de témoin au plus par entrée d'une transaction relayée (comme Bitcoin Core) : des
+/// milliers d'éléments vides tiennent en peu d'octets mais occupent beaucoup de mémoire.
+const MAX_WITNESS_ITEMS: usize = 100;
 /// Taux ajouté au prix d'entrée après chaque éviction, en unités par millier de vB.
 const INCREMENTAL_FEE: u64 = 1_000;
 /// Le prix d'entrée relevé par les évictions baisse de moitié à chaque période.
@@ -152,6 +158,9 @@ fn dust_threshold(spk: &[u8]) -> i64 {
     (total_size as i64 * 3 * DEFAULT_MIN_RELAY_FEE_PER_KB) / 1000
 }
 
+/// Refus d'une transaction dont une signature ou un script est faux.
+pub const BAD_SCRIPT: &str = "mandatory-script-verify-flag-failed";
+
 /// Politique de standardisation (`IsStandardTx`).
 pub fn is_standard_tx(tx: &Transaction) -> Result<(), &'static str> {
     if tx.version < 1 || tx.version > 2 {
@@ -159,6 +168,9 @@ pub fn is_standard_tx(tx: &Transaction) -> Result<(), &'static str> {
     }
     if tx.weight() > MAX_STANDARD_TX_WEIGHT {
         return Err("tx-size");
+    }
+    if tx.witnesses.iter().any(|w| w.len() > MAX_WITNESS_ITEMS) {
+        return Err("bad-witness-nonstandard");
     }
     for inp in &tx.inputs {
         if inp.script_sig.len() > 1650 {
@@ -374,7 +386,7 @@ impl Mempool {
 
         for (n, (spk, amount)) in prevs.iter().enumerate() {
             if script::verify_input(&tx, n, spk, *amount, STANDARD_SCRIPT_FLAGS).is_err() {
-                return Err("mandatory-script-verify-flag-failed");
+                return Err(BAD_SCRIPT);
             }
         }
 
@@ -468,10 +480,13 @@ impl Mempool {
     /// ou plus que la moins bonne transaction si le mempool est plein.
     pub fn entry_rate(&self) -> u64 {
         let mut rate = self.min_rate().max(self.min_relay_fee_per_kb as u64);
-        if !self.has_room(MAX_STANDARD_TX_WEIGHT) {
-            if let Some((worst, _)) = self.by_score.first() {
-                rate = rate.max(worst + INCREMENTAL_FEE);
-            }
+        if !self.has_room(TYPICAL_WEIGHT) {
+            // Mieux que la dernière des transactions à retirer pour lui faire de la place.
+            let last = match self.plan_eviction(TYPICAL_WEIGHT, u64::MAX, &HashSet::new()) {
+                Ok(plan) => plan.last().map(|(score, _)| *score),
+                Err(_) => self.by_score.last().map(|(score, _)| *score),
+            };
+            rate = rate.max(last.unwrap_or(0) + INCREMENTAL_FEE);
         }
         rate
     }
@@ -1250,8 +1265,38 @@ mod tests {
         m.total_weight = MAX_MEMPOOL_WEIGHT;
         let vsize = open_tx(out0([3; 32]), 0).vsize() as i64;
         let fee = (m.entry_rate() as i64 * vsize + 999) / 1000;
-        assert!(fee > 5_000 && fee < 9_000, "{fee}");
+        assert!(fee > 5_000, "{fee}");
         m.accept_tx(open_tx(out0([3; 32]), 1_000_000 - fee), &mut coins, 10, 0)
             .unwrap();
+    }
+
+    #[test]
+    fn advertised_rate_covers_several_evictions() {
+        // Une petite transaction bon marché ne doit pas cacher le vrai prix d'entrée.
+        let mut coins = open_coins(4);
+        let mut m = Mempool::new();
+        for (i, fee) in [(1u8, 200), (2, 9_000), (3, 9_000)] {
+            m.accept_tx(open_tx(out0([i; 32]), 1_000_000 - fee), &mut coins, 10, 0)
+                .unwrap();
+        }
+        m.total_weight = MAX_MEMPOOL_WEIGHT;
+        let mut tx = open_tx(out0([4; 32]), 0);
+        tx.outputs = vec![tx.outputs[0].clone(); 3];
+        let fee = (m.entry_rate() as i64 * tx.vsize() as i64 + 999) / 1000;
+        for o in &mut tx.outputs {
+            o.value = (1_000_000 - fee) / 3;
+        }
+        m.accept_tx(tx, &mut coins, 10, 0).unwrap();
+    }
+
+    #[test]
+    fn huge_witness_stacks_are_not_relayed() {
+        let mut coins = open_coins(1);
+        let mut tx = open_tx(out0([1; 32]), 900_000);
+        tx.witnesses = vec![vec![vec![]; 101]];
+        assert_eq!(
+            Mempool::new().accept_tx(tx, &mut coins, 10, 0),
+            Err("bad-witness-nonstandard")
+        );
     }
 }

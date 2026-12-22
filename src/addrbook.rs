@@ -55,12 +55,17 @@ fn private_block(ip: &IpAddr) -> Option<u8> {
     }
 }
 
+/// Adresse de cette machine ou d'un réseau privé.
+pub fn is_local(ip: &IpAddr) -> bool {
+    is_loopback(ip) || private_block(ip).is_some()
+}
+
 fn is_loopback(ip: &IpAddr) -> bool {
     ip.to_canonical().is_loopback()
 }
 
 /// Groupe de réseau : /16 en IPv4, /32 en IPv6.
-fn group(ip: &IpAddr) -> (bool, u32) {
+pub fn group(ip: &IpAddr) -> (bool, u32) {
     match ip.to_canonical() {
         IpAddr::V4(v4) => (false, u32::from(v4) >> 16),
         IpAddr::V6(v6) => (true, (u128::from(v6) >> 96) as u32),

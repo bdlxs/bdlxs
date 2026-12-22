@@ -213,6 +213,13 @@ struct ChunkedStore {
     cur: File,
     cur_len: u64,
     max_file: u64,
+    /// Hauteurs écrites depuis le dernier `sync` réussi.
+    pending: Vec<u32>,
+    /// Le dernier `sync` a échoué.
+    suspect: bool,
+    /// Fait échouer le prochain `sync` (tests).
+    #[cfg(test)]
+    fail_sync: bool,
 }
 
 fn chunk_path(dir: &Path, prefix: &str, no: u32) -> PathBuf {
@@ -251,6 +258,10 @@ impl ChunkedStore {
             cur,
             cur_len,
             max_file,
+            pending: Vec::new(),
+            suspect: false,
+            #[cfg(test)]
+            fail_sync: false,
         })
     }
 
@@ -260,9 +271,13 @@ impl ChunkedStore {
         if same_len && matches!(self.get(height), Ok(Some(old)) if old == raw) {
             return Ok(());
         }
-        let record = RECORD_HEADER + raw.len() as u64;
-        if self.cur_len > 0 && self.cur_len + record > self.max_file {
-            self.cur.sync_data()?;
+        let buf = record(raw);
+        let size = buf.len() as u64;
+        if self.cur_len > 0 && self.cur_len + size > self.max_file {
+            if let Err(e) = self.cur.sync_data() {
+                self.suspect = true;
+                return Err(e);
+            }
             self.cur = OpenOptions::new()
                 .read(true)
                 .append(true)
@@ -272,10 +287,6 @@ impl ChunkedStore {
             self.cur_len = 0;
         }
         let offset = self.cur_len;
-        let mut buf = Vec::with_capacity(record as usize);
-        buf.extend_from_slice(&params::chain().magic);
-        buf.extend_from_slice(&(raw.len() as u32).to_le_bytes());
-        buf.extend_from_slice(raw);
         // Reste d'une écriture ratée : retiré, sinon ce bloc ne serait pas où l'index le dit.
         if self.cur.metadata()?.len() != self.cur_len {
             self.cur.set_len(self.cur_len)?;
@@ -284,14 +295,13 @@ impl ChunkedStore {
             let _ = self.cur.set_len(self.cur_len);
             return Err(e);
         }
-        self.cur_len += record;
+        self.cur_len += size;
 
-        let mut e = [0u8; IDX_ENTRY as usize];
-        e[0..4].copy_from_slice(&self.cur_no.to_le_bytes());
-        e[4..12].copy_from_slice(&offset.to_le_bytes());
-        e[12..16].copy_from_slice(&(raw.len() as u32).to_le_bytes());
-        self.idx.seek(SeekFrom::Start(height as u64 * IDX_ENTRY))?;
-        self.idx.write_all(&e)
+        self.put_entry(height, self.cur_no, offset, raw.len() as u32)?;
+        if !self.pending.contains(&height) {
+            self.pending.push(height);
+        }
+        Ok(())
     }
 
     fn entry(&mut self, height: u32) -> io::Result<Option<(u32, u64, u32)>> {
@@ -336,9 +346,64 @@ impl ChunkedStore {
     }
 
     fn sync(&mut self) -> io::Result<()> {
+        if self.suspect {
+            self.rewrite_pending()?;
+        }
+        if let Err(e) = self.sync_files() {
+            self.suspect = true;
+            return Err(e);
+        }
+        self.pending.clear();
+        self.suspect = false;
+        Ok(())
+    }
+
+    fn sync_files(&mut self) -> io::Result<()> {
+        #[cfg(test)]
+        if std::mem::take(&mut self.fail_sync) {
+            return Err(io::Error::other("fsync raté"));
+        }
         self.cur.sync_data()?;
         self.idx.sync_data()
     }
+
+    /// Réécrit au même endroit ce qui a été écrit depuis le dernier `sync` réussi : après un
+    /// `sync` raté, le système peut croire ces données sur le disque alors qu'elles n'y sont pas.
+    fn rewrite_pending(&mut self) -> io::Result<()> {
+        for height in self.pending.clone() {
+            let (Some((no, offset, len)), Some(raw)) = (self.entry(height)?, self.get(height)?)
+            else {
+                return Err(bad("enregistrement à réécrire introuvable"));
+            };
+            let mut f =
+                OpenOptions::new()
+                    .write(true)
+                    .open(chunk_path(&self.dir, self.prefix, no))?;
+            f.seek(SeekFrom::Start(offset))?;
+            f.write_all(&record(&raw))?;
+            f.sync_data()?;
+            self.put_entry(height, no, offset, len)?;
+        }
+        Ok(())
+    }
+
+    fn put_entry(&mut self, height: u32, no: u32, offset: u64, len: u32) -> io::Result<()> {
+        let mut e = [0u8; IDX_ENTRY as usize];
+        e[0..4].copy_from_slice(&no.to_le_bytes());
+        e[4..12].copy_from_slice(&offset.to_le_bytes());
+        e[12..16].copy_from_slice(&len.to_le_bytes());
+        self.idx.seek(SeekFrom::Start(height as u64 * IDX_ENTRY))?;
+        self.idx.write_all(&e)
+    }
+}
+
+/// Enregistrement tel qu'écrit : magic, longueur, données.
+fn record(raw: &[u8]) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(RECORD_HEADER as usize + raw.len());
+    buf.extend_from_slice(&params::chain().magic);
+    buf.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+    buf.extend_from_slice(raw);
+    buf
 }
 
 pub struct BlockStore(ChunkedStore);
@@ -568,6 +633,44 @@ mod tests {
         assert_eq!(len(), before);
         s.put(1, &[2u8; 60]).unwrap();
         assert_eq!(s.get(1).unwrap().unwrap(), vec![2u8; 60]);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn records_are_written_again_after_a_failed_sync() {
+        // Après un fsync raté, le noyau peut oublier des données qu'il relit encore de sa
+        // mémoire : tout ce qui n'était pas confirmé doit être réécrit, au même endroit.
+        let dir = tmp("failsync");
+        let mut s = BlockStore::open_with(&dir, 200).unwrap();
+        s.put(1, &[1u8; 60]).unwrap();
+        s.sync().unwrap();
+        for h in 2..=5u8 {
+            s.put(h as u32, &[h; 60]).unwrap(); // sur plusieurs fichiers
+        }
+        s.0.fail_sync = true;
+        assert!(s.sync().is_err());
+        let files: Vec<PathBuf> = (0..3).map(|n| blk_path(&dir, n)).collect();
+        let state = || -> Vec<(std::time::SystemTime, u64)> {
+            files
+                .iter()
+                .map(|f| fs::metadata(f).unwrap())
+                .map(|m| (m.modified().unwrap(), m.len()))
+                .collect()
+        };
+        let before = state();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        s.put(5, &[5u8; 60]).unwrap();
+        s.sync().unwrap();
+        for (b, a) in before.iter().zip(state()) {
+            assert!(a.0 > b.0, "fichier non réécrit");
+            assert_eq!(a.1, b.1, "réécrit au même endroit");
+        }
+        for h in 1..=5u8 {
+            assert_eq!(s.get(h as u32).unwrap().unwrap(), vec![h; 60]);
+        }
+        let after = state();
+        s.sync().unwrap();
+        assert_eq!(state(), after, "une seule fois");
         fs::remove_dir_all(&dir).ok();
     }
 }

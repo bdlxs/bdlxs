@@ -30,6 +30,15 @@ pub fn write_message<W: Write>(
 }
 
 pub fn read_message<R: Read>(r: &mut R, magic: [u8; 4]) -> io::Result<(String, Vec<u8>)> {
+    read_message_max(r, magic, MAX_PAYLOAD)
+}
+
+/// Comme `read_message`, contenu limité à `max` octets : au-delà, refusé avant d'être lu.
+pub fn read_message_max<R: Read>(
+    r: &mut R,
+    magic: [u8; 4],
+    max: usize,
+) -> io::Result<(String, Vec<u8>)> {
     let mut h = [0u8; 24];
     r.read_exact(&mut h)?;
     if h[0..4] != magic {
@@ -38,7 +47,7 @@ pub fn read_message<R: Read>(r: &mut R, magic: [u8; 4]) -> io::Result<(String, V
     let end = h[4..16].iter().position(|b| *b == 0).unwrap_or(12);
     let command = String::from_utf8_lossy(&h[4..4 + end]).into_owned();
     let len = u32::from_le_bytes(h[16..20].try_into().unwrap()) as usize;
-    if len > MAX_PAYLOAD {
+    if len > max {
         return Err(bad("message trop gros"));
     }
     let mut payload = vec![0u8; len];

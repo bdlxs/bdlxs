@@ -11,9 +11,10 @@ use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::addrbook::{host, AddrBook, BanList};
+use crate::addrbook::{group, host, is_local, AddrBook, BanList};
+use crate::message::{read_message_max, MAX_PAYLOAD};
 use crate::mining::LocalNode;
-use crate::p2p::{read_net, write_net, NetMsg};
+use crate::p2p::{write_net, NetMsg};
 use crate::peerlogic::{Action, PeerId, Protocol, Timeouts};
 
 /// Connexions entrantes au plus depuis une même adresse IP.
@@ -25,6 +26,11 @@ const TICK: Duration = Duration::from_secs(1);
 const LOCAL_BLOCK_POLL: Duration = Duration::from_millis(200);
 /// Délai au plus avant d'enregistrer un carnet d'adresses modifié.
 const SAVE_EVERY: Duration = Duration::from_secs(60);
+/// Taille au plus d'un message avant la fin de la poignée de main.
+const MAX_GREETING: usize = 1_024;
+/// Au-delà de cette taille, les messages sont décodés un par un, tous pairs confondus : une fois
+/// décodé, un message peut occuper bien plus de mémoire que ses octets.
+const DECODE_ALONE: usize = 64 * 1024;
 /// Octets en attente d'envoi au plus par pair ; au-delà, le pair est coupé. Laisse passer un
 /// bloc plein après `SERVE_AHEAD`, et les petites réponses.
 pub const MAX_QUEUE_BYTES: usize = 12 * 1024 * 1024;
@@ -90,6 +96,8 @@ struct Shared {
     listen: Option<SocketAddr>,
     max_inbound: usize,
     max_outbound: usize,
+    /// Tenu pendant le décodage et le traitement d'un gros message (pris avant `proto`).
+    decoding: Mutex<()>,
     /// Fait échouer la création du thread de lecture (tests).
     #[cfg(test)]
     fail_spawn: AtomicBool,
@@ -140,6 +148,7 @@ pub fn start(cfg: NetConfig, node: Arc<Mutex<LocalNode>>) -> io::Result<NetHandl
         listen: local,
         max_inbound: cfg.max_inbound,
         max_outbound: cfg.max_outbound,
+        decoding: Mutex::new(()),
         #[cfg(test)]
         fail_spawn: AtomicBool::new(false),
     });
@@ -282,7 +291,8 @@ impl Shared {
         }
     }
 
-    /// Refuse une connexion entrante : IP bannie, trop d'entrants, ou trop depuis cette IP.
+    /// Refuse une connexion entrante : IP bannie, trop depuis cette IP, ou plus de place. Quand
+    /// tout est pris, le réseau (/16, /32 en IPv6) qui occupe le plus de places en rend une.
     fn admit(&self, addr: &SocketAddr) -> Result<(), &'static str> {
         if self
             .bans
@@ -294,13 +304,29 @@ impl Shared {
         }
         let conns = self.conns.lock().unwrap();
         let inbound: Vec<&Conn> = conns.values().filter(|c| c.inbound).collect();
-        if inbound.len() >= self.max_inbound {
-            return Err("trop de pairs entrants");
-        }
         let ip = host(addr.ip());
         if inbound.iter().filter(|c| host(c.addr.ip()) == ip).count() >= MAX_PER_IP {
             return Err("trop de connexions depuis cette adresse");
         }
+        if inbound.len() < self.max_inbound {
+            return Ok(());
+        }
+        let mut groups: HashMap<(bool, u32), Vec<PeerId>> = HashMap::new();
+        for (id, c) in conns.iter().filter(|(_, c)| c.inbound) {
+            if !is_local(&c.addr.ip()) {
+                groups.entry(group(&c.addr.ip())).or_default().push(*id);
+            }
+        }
+        let own = groups.get(&group(&addr.ip())).map_or(0, Vec::len);
+        let Some(largest) = groups.values().max_by_key(|ids| ids.len()) else {
+            return Err("trop de pairs entrants");
+        };
+        if !is_local(&addr.ip()) && largest.len() < own + 2 {
+            return Err("trop de pairs entrants");
+        }
+        let newest = *largest.iter().max().unwrap();
+        drop(conns);
+        self.forget(newest);
         Ok(())
     }
 
@@ -413,9 +439,25 @@ impl Shared {
 
     fn read_loop(self: Arc<Self>, id: PeerId, stream: TcpStream) {
         let mut r = BufReader::new(stream);
+        let magic = crate::params::chain().magic;
+        let (mut version, mut verack) = (false, false);
         loop {
-            match read_net(&mut r) {
+            let max = if version && verack {
+                MAX_PAYLOAD
+            } else {
+                MAX_GREETING
+            };
+            let read = read_message_max(&mut r, magic, max);
+            let _alone = match &read {
+                Ok((_, payload)) if payload.len() > DECODE_ALONE => {
+                    Some(self.decoding.lock().unwrap())
+                }
+                _ => None,
+            };
+            match read.map(|(command, payload)| NetMsg::decode(&command, &payload)) {
                 Ok(Ok(msg)) => {
+                    version |= matches!(msg, NetMsg::Version(_));
+                    verack |= matches!(msg, NetMsg::Verack);
                     let mut proto = self.proto.lock().unwrap();
                     let acts = proto.on_message(&self.node, id, msg, Instant::now());
                     self.execute(&proto, acts);
@@ -975,6 +1017,51 @@ mod tests {
             hb.shared.proto.lock().unwrap().book.candidates(10),
             vec![public]
         );
+        hb.stop();
+    }
+
+    #[test]
+    fn full_node_makes_room_for_another_network() {
+        let b = test_node("evictin", 0);
+        let mut c = cfg(&b, true, vec![]);
+        c.max_inbound = 4;
+        let hb = start(c, Arc::clone(&b.node)).unwrap();
+        let _s: Vec<TcpStream> = (0..4)
+            .map(|i| raw_peer(hb.local_addr().unwrap(), 100 + i))
+            .collect();
+        wait_until("connexions", Duration::from_secs(5), || {
+            hb.peer_count() == 4
+        });
+        // Quatre machines du même hébergeur, dont une du réseau local.
+        pretend(&hb, |i| {
+            if i == 0 {
+                "192.168.1.73".parse().unwrap()
+            } else {
+                std::net::Ipv4Addr::new(203, 0, 113, i as u8).into()
+            }
+        });
+        let same: SocketAddr = "203.0.113.200:9".parse().unwrap();
+        let other: SocketAddr = "198.51.100.1:9".parse().unwrap();
+        assert!(hb.shared.admit(&same).is_err());
+        assert!(hb.shared.admit(&other).is_ok());
+        assert_eq!(hb.peer_count(), 3, "une place libérée");
+        let lan = |c: &Conn| c.addr.ip().to_string() == "192.168.1.73";
+        assert!(hb.shared.conns.lock().unwrap().values().any(lan));
+        hb.stop();
+    }
+
+    #[test]
+    fn big_message_before_the_handshake_is_refused_at_once() {
+        let b = test_node("bigfirst", 0);
+        let hb = start(cfg(&b, true, vec![]), Arc::clone(&b.node)).unwrap();
+        let mut s = TcpStream::connect(hb.local_addr().unwrap()).unwrap();
+        // En-tête seul d'un message `tx` de 3 Mo : refusé avant de recevoir la suite.
+        let mut head = crate::params::chain().magic.to_vec();
+        head.extend_from_slice(b"tx\0\0\0\0\0\0\0\0\0\0");
+        head.extend_from_slice(&3_000_000u32.to_le_bytes());
+        head.extend_from_slice(&[0; 4]);
+        std::io::Write::write_all(&mut s, &head).unwrap();
+        assert!(closed_within(&mut s, Duration::from_secs(2)));
         hb.stop();
     }
 }
