@@ -3,12 +3,12 @@
 //! actions sont exécutées par l'appelant (`net`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::addrbook::{same_network, shuffle, AddrBook};
+use crate::addrbook::{host, same_network, shuffle, AddrBook};
 use crate::block::Block;
 use crate::chainstate::{self, BlockOutcome, BlockReject, MAX_MISSING};
 use crate::header::Hash256;
@@ -37,9 +37,11 @@ pub const MAX_GETDATA: usize = MAX_BLOCKS_SERVED + MAX_TX_REQUEST;
 /// Octets en attente d'envoi à un pair au-delà desquels plus aucun bloc n'est lu pour lui : la
 /// suite part quand il a lu (`serve_pending`).
 pub const SERVE_AHEAD: usize = 4 * 1024 * 1024;
-/// Transactions refusées par nos seules règles de relais, tolérées d'affilée par pair ; une de
+/// Transactions refusées par nos seules règles de relais, tolérées d'affilée par adresse ; une de
 /// plus par minute.
 const MAX_ODD_TXS: u32 = 20;
+/// Adresses suivies au plus pour ce compte.
+const MAX_ODD_HOSTS: usize = 4_096;
 /// Adresses acceptées au plus d'un même pair pendant sa connexion.
 pub const MAX_ADDR_PER_PEER: usize = 1_000;
 /// En-têtes annoncés au plus dans une annonce de nouveau bloc.
@@ -117,9 +119,6 @@ pub struct PeerInfo {
     serving: VecDeque<Hash256>,
     /// Octets en attente d'envoi vers lui (tenu par `net`).
     queued: Arc<AtomicUsize>,
-    /// Transactions refusées par nos seules règles de relais (une de moins par minute), et
-    /// heure de la dernière.
-    odd_txs: (u32, Instant),
     /// Il nous a déjà appris un bloc ou une transaction valable.
     useful: bool,
     /// Branche trop longue pour l'arbre, en cours de vérification.
@@ -127,6 +126,9 @@ pub struct PeerInfo {
 }
 
 pub struct Protocol {
+    /// Par adresse, transactions refusées par nos seules règles de relais, et depuis quand ce
+    /// nombre est à jour (une de moins par minute). Survit à une reconnexion.
+    odd_txs: HashMap<IpAddr, (u32, Instant)>,
     peers: HashMap<PeerId, PeerInfo>,
     pub book: AddrBook,
     listen: Option<SocketAddr>,
@@ -183,6 +185,7 @@ fn tx_inv(txids: &[Hash256]) -> NetMsg {
 impl Protocol {
     pub fn new(book: AddrBook, listen: Option<SocketAddr>) -> Protocol {
         Protocol {
+            odd_txs: HashMap::new(),
             peers: HashMap::new(),
             book,
             listen,
@@ -295,7 +298,6 @@ impl Protocol {
                 last_block: now,
                 serving: VecDeque::new(),
                 queued: Arc::new(AtomicUsize::new(0)),
-                odd_txs: (0, now),
                 useful: false,
                 probe: None,
             },
@@ -941,11 +943,7 @@ impl Protocol {
             // relais différentes : quelques-unes sont tolérées.
             Err(crate::mempool::ODD_SCRIPT) => {
                 drop(n);
-                let p = self.peers.get_mut(&id).unwrap();
-                let (count, last) = p.odd_txs;
-                let minutes = (now.saturating_duration_since(last).as_secs() / 60) as u32;
-                let count = count.saturating_sub(minutes) + 1;
-                p.odd_txs = (count, now);
+                let count = self.count_odd_tx(host(self.peers[&id].addr.ip()), now);
                 if count > MAX_ODD_TXS {
                     return self.ban(id, "transactions-non-standard");
                 }
@@ -953,6 +951,21 @@ impl Protocol {
             }
             Err(_) => vec![],
         }
+    }
+
+    fn count_odd_tx(&mut self, ip: IpAddr, now: Instant) -> u32 {
+        let minutes = |since: Instant| (now.saturating_duration_since(since).as_secs() / 60) as u32;
+        if self.odd_txs.len() >= MAX_ODD_HOSTS {
+            self.odd_txs.retain(|_, (n, since)| *n > minutes(*since));
+            if self.odd_txs.len() >= MAX_ODD_HOSTS {
+                self.odd_txs.clear();
+            }
+        }
+        let (count, since) = self.odd_txs.entry(ip).or_insert((0, now));
+        let gone = minutes(*since);
+        *count = count.saturating_sub(gone) + 1;
+        *since += Duration::from_secs(60 * gone as u64);
+        *count
     }
 
     /// Tenue périodique : délais de poignée de main, silence, ping, blocs en retard
@@ -2071,6 +2084,9 @@ mod tests {
             assert!(!banned(&acts), "{acts:?}");
         }
         let at = t + Duration::from_secs(60 * 49);
+        // Se reconnecter n'efface rien.
+        a.proto.on_disconnected(&a.node, 1);
+        handshake(&mut a, 1, "203.0.113.5:6000", at);
         let acts = a.proto.on_message(&a.node, 1, NetMsg::Tx(tx.clone()), at);
         assert!(banned(&acts), "{acts:?}");
 
