@@ -17,11 +17,16 @@ Soit `A` la hauteur d'activation. Les blocs avant `A` suivent LWMA-1. Pour un bl
 3. **ASERT** : `cible = Ta × 2^(r / 3600)`, calculée en entiers comme aserti3-2d de Bitcoin Cash
    (exposant sur 16 bits après la virgule, arrondi vers zéro, polynôme du 3e degré), bornée entre
    1 et la limite du réseau, puis arrondie au format compact.
-4. **Secours** : `e = t - tp`. Si `e > 1200`, la cible compacte est multipliée par
+4. **Hausse limitée** : la cible est au moins `Tp div 6 × 5`, où `Tp` est la cible du parent, secours
+   compris. La difficulté monte donc d'au plus 20 % d'un bloc au suivant. Bornée à la limite,
+   puis arrondie au format compact.
+5. **Secours** : `e = t - tp`. Si `e > 1200`, cette cible est multipliée par
    `2^(1 + (e - 1200) div 600)`, bornée à la limite, puis arrondie au format compact.
+6. **Dates** : `t > tp`, en plus de la médiane des 11 précédents, et `t` au plus 120 s après
+   l'horloge du nœud (600 s avant l'activation).
 
-L'en-tête doit porter exactement cette valeur. Les règles d'horodatage ne changent pas : plus
-tard que la médiane des 11 précédents, au plus 600 s dans le futur.
+L'en-tête doit porter exactement la cible obtenue. L'horloge de chaque nœud et de chaque serveur de
+minage doit être juste à moins de 2 min.
 
 ## Conséquences pour le minage
 
@@ -30,44 +35,32 @@ d'heures (`mintime` et `maxtime` dans `getblocktemplate`). Le serveur Stratum en
 travail à chaque palier (contrôle toutes les 2 s) et refuse une part datée hors de la plage. Rien
 ne change pour les mineurs : en-tête de 80 octets, Stratum V1, version rolling.
 
-## Faiblesse connue : remplacer un bloc de secours
+## Pourquoi limiter la hausse et serrer les dates
 
-Relecture indépendante du 23/12/2026. Un bloc trouvé grâce au secours a peu de travail. Le remplacer
-par un voisin daté d'un palier plus tôt coûte moins cher que miner à sa suite, et le voisin gagne car
-il a plus de travail. Un tricheur peut aussi dater son bloc 600 s dans le futur pour avancer d'un
-palier. Pendant le retour à la normale après le départ d'une grosse ferme (simulation simplifiée du
-relecteur, 40 tirages) :
+La première version (ASERT et secours seuls) avait une faiblesse, trouvée par une relecture
+indépendante le 23/12/2026. Un bloc trouvé grâce au secours a peu de travail. Le remplacer par un
+voisin daté d'un palier plus tôt coûtait moins cher que miner à sa suite, et le voisin gagnait car il
+avait plus de travail. `research/sim/rescue.py` compare dix variantes avec des blocs concurrents
+([rescue.md](../research/sim/rescue.md)). Part des blocs d'un tricheur pendant les 12 h après le
+départ d'une ferme de 20 PH/s (120 tirages) :
 
-| Part de puissance du tricheur | Part des blocs, honnête | Part des blocs, en trichant |
+| Part de puissance du tricheur | Première version | Règle retenue |
 |---:|---:|---:|
-| 9 % | 8 % | 16 % |
-| 20 % | 18 % | 31 % |
-| 33 % | 30 % | 45 % |
-
-Hors de cette période, le gain est faible (33 % : 30 % puis 32 % des blocs ; 50 % : 53 %). En
-attendant mieux : ne pas se fier à un paiement récent pendant une remise en route. **Des variantes du
-secours sont à comparer avant toute activation** ; en choisir une change la règle et demande
-l'accord du propriétaire.
-
-### Variante conseillée (pas encore programmée)
-
-`research/sim/rescue.py` compare dix variantes avec des blocs concurrents
-([rescue.md](../research/sim/rescue.md)). La meilleure garde ASERT et le secours, et ajoute :
-
-1. la difficulté d'un bloc, avant secours, dépasse d'au plus 20 % celle de son parent ;
-2. chaque bloc est daté après son parent ;
-3. un bloc est daté au plus 2 min dans le futur (10 min aujourd'hui).
-
-| Part de puissance du tricheur | Règle actuelle de la branche | Variante |
-|---:|---:|---:|
-| 10 % | 14,6 % des blocs | 10,3 % |
+| 10 % | 14,6 % | 10,3 % |
 | 20 % | 26,8 % | 21,0 % |
 | 45 % | 52,3 % | 46,8 % |
 
-(120 tirages, 12 h après le départ de la ferme.) Plus aucun bloc n'est remplacé, et la reprise est
-plus rapide : 63 blocs en 12 h au lieu de 37. Les trois points vont ensemble : le premier sans le
-deuxième laisse un mineur seul créer plus de 100 fois trop de blocs. Prix à payer : l'horloge de
-chaque nœud doit être juste à moins de 2 min. Non simulés : délais du réseau, minage égoïste.
+Avec la règle retenue, plus aucun bloc n'est remplacé, et la reprise est plus rapide : 63 blocs en
+12 h au lieu de 37. Les points 4 et 6 vont ensemble : sans dates croissantes, limiter la hausse
+laisse un mineur seul créer plus de 100 fois trop de blocs.
+
+Limites connues :
+
+- une ferme de passage prend environ 850 blocs en une heure ;
+- le calcul ignore les délais du réseau et le minage égoïste ;
+- si le bloc `A - 1` est daté dans le futur, le bloc `A` peut devoir attendre jusqu'à 8 min ;
+- en regtest, `generate` échoue après environ 120 blocs d'un coup : chaque bloc avance d'une
+  seconde, et les dates finissent par dépasser l'horloge de 2 min.
 
 ## Vérifications
 
@@ -77,5 +70,5 @@ chaque nœud doit être juste à moins de 2 min. Non simulés : délais du rése
 - `MONNAIE_ASERT=50 python3 tests/e2e_regtest.py` et `e2e_p2p.py` : essais sur de vrais nœuds, avec
   activation au bloc 50.
 
-Reste à faire avant toute activation : variantes du secours, retour automatique sur la bonne chaîne
+Reste à faire avant toute activation : nouvelle relecture indépendante, retour automatique sur la bonne chaîne
 d'un nœud mis à jour trop tard, essai avec un Bitaxe, réseau de test privé, puis accord du propriétaire sur la hauteur.

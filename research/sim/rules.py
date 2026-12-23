@@ -69,6 +69,11 @@ class Asert:
         return min(self.limit, rounded(t >> 16))
 
 
+def capped(target, parent, limit=LIMIT):
+    """Hausse limitée : la difficulté dépasse d'au plus 20 % celle du parent."""
+    return rounded(max(target, min(limit, parent // 6 * 5)))
+
+
 class Rescue:
     """Secours : si l'en-tête est daté de plus de `start` s après le dernier bloc du même
     algorithme, sa cible double, puis double encore toutes les `step` s."""

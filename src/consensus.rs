@@ -74,6 +74,14 @@ fn aserti3_2d(bits: u32, late: i64, half_life: u32, limit_bits: u32) -> u32 {
     }
 }
 
+/// Hausse limitée : avant secours, la difficulté dépasse d'au plus 20 % celle du parent (secours
+/// compris). Remplacer un bloc de secours ne coûte alors pas moins cher que miner à sa suite.
+fn capped_bits(bits: u32, parent_bits: u32, limit_bits: u32) -> u32 {
+    let floor = U256::from_compact(parent_bits).div_u64(6).mul_u64(5);
+    let floor = floor.min(U256::from_compact(limit_bits));
+    U256::from_compact(bits).max(floor).to_compact()
+}
+
 /// Nombre de doublements de la cible, `elapsed` secondes après le bloc précédent.
 fn rescue_doublings(elapsed: u32) -> u32 {
     match elapsed.checked_sub(params::RESCUE_START) {
@@ -117,6 +125,7 @@ pub fn required_bits_until<H: HeaderHistory>(
         return (0, 0, u32::MAX);
     };
     let base = asert_bits(&anchor, prev_height, prev.time, limit);
+    let base = capped_bits(base, prev.bits, limit);
     let elapsed = time.saturating_sub(prev.time);
     let bits = rescue_bits(base, elapsed, limit);
     let at = |n: u32| {
@@ -176,6 +185,17 @@ fn lwma_bits<H: HeaderHistory>(history: &mut H, prev_height: u32) -> Option<u32>
     })
 }
 
+/// Heure la plus ancienne permise au bloc qui suit `prev_height` : après la médiane des 11
+/// derniers ; avec ASERT, après son parent aussi.
+pub fn min_time<H: HeaderHistory>(history: &mut H, prev_height: u32) -> u32 {
+    let mtp = history.median_time_past(prev_height);
+    let parent = params::asert_height()
+        .filter(|a| prev_height + 1 >= *a)
+        .and_then(|_| history.header_at(prev_height))
+        .map_or(0, |p| p.time);
+    mtp.max(parent).saturating_add(1)
+}
+
 /// Contrôles de l'en-tête du bloc `height` dans son contexte (`now` = heure locale, Unix).
 pub fn check_header_contextual<H: HeaderHistory>(
     header: &BlockHeader,
@@ -197,10 +217,14 @@ pub fn check_header_contextual<H: HeaderHistory>(
     if !header.check_pow() {
         return Err("high-hash");
     }
-    if header.time <= history.median_time_past(prev) {
+    if header.time < min_time(history, prev) {
         return Err("time-too-old");
     }
-    if header.time > now.saturating_add(MAX_FUTURE_BLOCK_TIME) {
+    let future = match params::asert_height() {
+        Some(a) if height >= a => params::ASERT_MAX_FUTURE,
+        _ => MAX_FUTURE_BLOCK_TIME,
+    };
+    if header.time > now.saturating_add(future) {
         return Err("time-too-new");
     }
     Ok(())
@@ -543,10 +567,12 @@ mod tests {
             let time = (1_800_000_000 + 60 * r[2] + r[3]) as u32;
             let base = asert_bits(&anchor, 500 + r[2] as u32, time, r[0] as u32);
             assert_eq!(base, r[4] as u32, "{r:?}");
-            let elapsed = r[5].max(0) as u32;
+            let base = capped_bits(base, r[5] as u32, r[0] as u32);
+            assert_eq!(base, r[6] as u32, "{r:?}");
+            let elapsed = r[7].max(0) as u32;
             assert_eq!(
                 rescue_bits(base, elapsed, r[0] as u32),
-                r[6] as u32,
+                r[8] as u32,
                 "{r:?}"
             );
         }
@@ -588,7 +614,7 @@ mod tests {
     #[test]
     fn failed_read_gives_no_anchor_and_accuses_nobody() {
         params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(151)));
-        let mut ok = history(200, 31, 0x1f00_ffff);
+        let mut ok = history(200, 55, 0x1f00_ffff);
         let time = ok.0[150].time + 60;
         let want = next_bits(&mut ok, 150);
         let good = next_header(&mut VecHistory(ok.0[..=150].to_vec()), time, 0x2000_0000);
@@ -609,21 +635,57 @@ mod tests {
     #[test]
     fn asert_starts_at_its_height_only() {
         let bits = 0x1e00_ffff;
-        let mut hist = history(200, 30, bits); // deux fois trop vite
+        let mut hist = history(200, 55, bits); // un peu trop vite
         let lwma: Vec<u32> = (100..=200).map(|h| next_bits(&mut hist, h)).collect();
         params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(151)));
-        let time = |h: u32| T0 + h * 30 + 60;
+        let time = |h: u32| T0 + h * 55 + 60;
         for h in 100..150 {
             assert_eq!(required_bits(&mut hist, h, time(h)), lwma[h as usize - 100]);
         }
         // Premier bloc ASERT : même difficulté que LWMA, puis elle suit l'horaire.
         assert_eq!(required_bits(&mut hist, 150, time(150)), lwma[50]);
         let (a, b) = (lwma[50], required_bits(&mut hist, 200, time(200)));
-        assert!(target(b) < target(a), "25 min d'avance : plus dur");
+        assert!(target(b) < target(a), "4 min d'avance : plus dur");
         assert!(target(b) > target(a).div_u64(2));
         // Hors du test, rien n'est actif.
         params::TEST_ASERT_HEIGHT.with(|c| c.set(None));
         assert_eq!(required_bits(&mut hist, 200, time(200)), lwma[100]);
+    }
+
+    #[test]
+    fn difficulty_rises_at_most_a_fifth_above_the_parent() {
+        params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(101)));
+        // 200 blocs en avance de plus de 3 h : ASERT seul demanderait 8 fois plus.
+        let mut hist = history(300, 1, 0x1f00_ffff);
+        let parent = target(hist.0[300].bits);
+        let t = hist.0[300].time + 60;
+        let got = target(required_bits(&mut hist, 300, t));
+        assert_eq!(got, target(parent.div_u64(6).mul_u64(5).to_compact()));
+        // Un parent trouvé par le secours laisse son successeur facile lui aussi.
+        hist.0[300].bits = 0x2000_ffff;
+        let eased = target(required_bits(&mut hist, 300, t));
+        let want = target(0x2000_ffff).div_u64(6).mul_u64(5);
+        assert_eq!(eased, target(want.to_compact()));
+        // Un voisin du bloc de secours, daté d'un palier plus tôt, coûte plus que cette suite.
+        assert!(target(0x2000_ffff).div_u64(2) < eased);
+    }
+
+    #[test]
+    fn asert_timestamp_rules() {
+        params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(101)));
+        let mut hist = history(120, TARGET_SPACING, 0x1f00_ffff);
+        let last = hist.0[120].time;
+        let mut check = |time: u32, now: u32| {
+            let h = next_header(&mut hist, time, 0x2000_0000);
+            check_header_contextual(&h, 121, &mut hist, now)
+        };
+        assert_eq!(check(last, last), Err("time-too-old"));
+        assert_eq!(check(last + 1, last), Ok(()));
+        assert_eq!(check(last + 120, last), Ok(()));
+        assert_eq!(check(last + 121, last), Err("time-too-new"));
+        assert_eq!(min_time(&mut hist, 120), last + 1);
+        // Avant l'activation : règles d'origine.
+        assert_eq!(min_time(&mut hist, 90), hist.0[85].time + 1);
     }
 
     #[test]

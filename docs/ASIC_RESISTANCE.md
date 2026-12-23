@@ -116,8 +116,8 @@ double encore toutes les 10 min.
   tard et les autres au plus tôt : le secours se déclenche en boucle et la difficulté s'effondre.
   C'est le type de faille qui a touché Verge.
 - **ASERT résiste** car il suit un horaire absolu : ce qui est pris en avance est rendu ensuite.
-- Le secours a une faiblesse, absente de ce simulateur : voir
-  [DIFFICULTY_ALGORITHM.md](DIFFICULTY_ALGORITHM.md).
+- Le secours seul avait une faiblesse, absente de ce simulateur. Elle est corrigée en limitant la
+  hausse et les dates : voir [DIFFICULTY_ALGORITHM.md](DIFFICULTY_ALGORITHM.md).
 - Prix à payer : une ferme de passage prend 854 blocs au lieu de 205 avec la règle actuelle.
 - Aucune règle de l'option A ne change la réussite d'une chaîne privée : à 1,2 fois la puissance
   honnête, elle réussit toujours en 6 h.

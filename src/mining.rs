@@ -236,12 +236,12 @@ impl TemplateSource for LocalTemplateSource {
             ));
         }
         let height = prev_h + 1;
-        let mtp = HeaderHistory::median_time_past(&mut n.headers, prev_h);
+        let min_time = crate::consensus::min_time(&mut n.headers, prev_h);
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as u32)
-            .unwrap_or(mtp + 1);
-        let curtime = now.max(mtp + 1);
+            .unwrap_or(min_time);
+        let curtime = now.max(min_time);
 
         let version = params::VERSION_TOP_BITS as i32;
         // Avec le secours (ASERT), `bits` ne vaut que pour une plage d'heures.
@@ -279,7 +279,7 @@ impl TemplateSource for LocalTemplateSource {
             previousblockhash: prev_hash,
             height,
             curtime,
-            mintime: from.max(mtp + 1),
+            mintime: from.max(min_time),
             maxtime: until,
             bits,
             target,

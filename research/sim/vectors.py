@@ -3,7 +3,7 @@
 import json
 import random
 
-from rules import LIMIT, Asert, Rescue, from_compact, to_compact
+from rules import LIMIT, Asert, Rescue, capped, from_compact, to_compact
 
 REGTEST = from_compact(0x207FFFFF)
 
@@ -25,9 +25,11 @@ def main():
         if not 0 < a.times[0] < 2**32:
             continue
         base = Asert(60, 3600, limit).target(a)
+        parent = to_compact(max(1, min(limit, base * r.randrange(1, 64) // r.randrange(1, 64))))
+        cap = capped(base, from_compact(parent), limit)
         elapsed = r.choice([-50, 0, 1200, 1201, 1799, 1800, 1801, 2400, r.randrange(0, 200_000)])
-        eased = min(limit, base << min(255, Rescue(1200, 600).doublings(elapsed)))
-        out.append([to_compact(limit), anchor, count, late, to_compact(base), elapsed, to_compact(eased)])
+        eased = min(limit, cap << min(255, Rescue(1200, 600).doublings(elapsed)))
+        out.append([to_compact(limit), anchor, count, late, to_compact(base), parent, to_compact(cap), elapsed, to_compact(eased)])
     print("[\n" + ",\n".join(json.dumps(v) for v in out) + "\n]")
 
 

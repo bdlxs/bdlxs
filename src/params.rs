@@ -145,6 +145,8 @@ pub const TARGET_SPACING: u32 = 60;
 pub const LWMA_WINDOW: u32 = 60;
 /// ASERT : retard sur l'horaire (secondes) qui double la cible.
 pub const ASERT_HALF_LIFE: u32 = 3_600;
+/// Avec ASERT, avance permise à l'heure d'un bloc sur l'horloge locale.
+pub const ASERT_MAX_FUTURE: u32 = 120;
 /// Secours : au-delà de ce temps depuis le bloc précédent, la cible double…
 pub const RESCUE_START: u32 = 1_200;
 /// … puis double encore à chaque fois que ce temps s'écoule.
