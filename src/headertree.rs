@@ -3,6 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::io;
+use std::time::{Duration, Instant};
 
 use crate::consensus::{check_header_contextual, find_anchor, Anchor};
 use crate::header::{BlockHeader, Hash256};
@@ -90,6 +91,19 @@ pub struct HeaderTree {
     /// Feuilles évinçables les plus faibles, mises en cache jusqu'à la prochaine modification.
     weakest: Option<WeakestLeaves>,
     leaf_scans: usize,
+    /// Bloc que la meilleure chaîne doit contenir (voir `finality`).
+    last_final: Option<Hash256>,
+    /// Dernier avertissement sur une branche refusée.
+    refusal_warned: Option<Instant>,
+}
+
+/// Bout d'une branche connue.
+pub struct ChainTip {
+    pub hash: Hash256,
+    pub height: u32,
+    /// Dernier bloc commun avec la chaîne active.
+    pub fork_height: u32,
+    pub work: U256,
 }
 
 impl HeaderTree {
@@ -122,6 +136,8 @@ impl HeaderTree {
             max_invalid: MAX_INVALID_HEADERS,
             weakest: None,
             leaf_scans: 0,
+            last_final: None,
+            refusal_warned: None,
         }
     }
 
@@ -174,6 +190,10 @@ impl HeaderTree {
             .or_default()
             .push(hash);
         if work > self.entries[&self.best].work {
+            if !self.is_allowed(&hash) {
+                self.warn_refused(height);
+                return hash;
+            }
             let extends = header.prev_block == self.best;
             self.best = hash;
             if extends {
@@ -183,6 +203,72 @@ impl HeaderTree {
             }
         }
         hash
+    }
+
+    pub fn final_block(&self) -> Option<Hash256> {
+        self.last_final
+    }
+
+    /// `hash` est sur la chaîne active.
+    pub fn is_active(&self, hash: &Hash256) -> bool {
+        self.height_of(hash)
+            .is_some_and(|h| self.active_hash_at(h) == Some(*hash))
+    }
+
+    /// La branche qui finit à `hash` contient le bloc définitif, s'il y en a un.
+    pub fn is_allowed(&self, hash: &Hash256) -> bool {
+        let Some(last) = self.last_final else {
+            return true;
+        };
+        self.height_of(&last)
+            .is_some_and(|h| self.ancestor(hash, h) == Some(last))
+    }
+
+    /// La meilleure chaîne devra contenir `hash` (connu et valide).
+    pub fn set_final(&mut self, hash: &Hash256) -> bool {
+        if self.entries.get(hash).is_none_or(|e| e.invalid) {
+            return false;
+        }
+        self.last_final = Some(*hash);
+        self.choose_best();
+        true
+    }
+
+    /// Bouts des branches connues, la chaîne active puis les autres, par travail décroissant.
+    pub fn tips(&self, max: usize) -> Vec<ChainTip> {
+        let active = self.active_tip();
+        let mut leaves: Vec<(&Hash256, &Entry)> = self
+            .entries
+            .iter()
+            .filter(|(h, e)| {
+                let leaf = self.children.get(*h).is_none_or(|c| c.is_empty());
+                **h != active && leaf && !e.invalid
+            })
+            .collect();
+        leaves.sort_unstable_by_key(|(_, e)| Reverse(e.work));
+        let tip = |hash: &Hash256, e: &Entry| ChainTip {
+            hash: *hash,
+            height: e.height,
+            fork_height: self.common_with_active(hash).unwrap_or(0),
+            work: e.work,
+        };
+        std::iter::once((&active, &self.entries[&active]))
+            .chain(leaves)
+            .take(max)
+            .map(|(h, e)| tip(h, e))
+            .collect()
+    }
+
+    fn warn_refused(&mut self, height: u32) {
+        let recent = |t: Instant| t.elapsed() < Duration::from_secs(600);
+        if !self.refusal_warned.is_some_and(recent) {
+            self.refusal_warned = Some(Instant::now());
+            eprintln!(
+                "ATTENTION : une autre chaîne (hauteur {height}) a plus de travail, mais arrive \
+                 trop tard : refusée. Attaque, ou réseau coupé en deux trop longtemps. Voir \
+                 getchains et choosechain"
+            );
+        }
     }
 
     #[cfg(test)]
@@ -422,7 +508,8 @@ impl HeaderTree {
     /// que pour cette branche : un pair ne peut ni y mettre d'autres en-têtes, faciles à
     /// produire, ni gêner la branche accordée à un autre.
     pub fn grant(&mut self, peer: u64, probe: &HeaderProbe) -> bool {
-        let better = probe.work > self.entries[&self.best].work;
+        // Une branche refusée se sépare avant le bloc définitif : son point de départ aussi.
+        let better = probe.work > self.entries[&self.best].work && self.is_allowed(&probe.start);
         if better && self.entries.contains_key(&probe.start) {
             let mut checkpoints = probe.checkpoints.clone();
             checkpoints.push(probe.tip);
@@ -543,13 +630,27 @@ impl HeaderTree {
             let old = self.invalid_order.pop_front().unwrap();
             self.remove_entry(&old);
         }
+        let gone = |h: &Hash256| self.entries.get(h).is_none_or(|e| e.invalid);
+        if self.last_final.as_ref().is_some_and(gone) {
+            self.last_final = None; // chaîne choisie à la main, mais invalide
+        }
+        self.choose_best();
+    }
+
+    /// Recalcule la meilleure pointe parmi les branches permises ; à travail égal, la chaîne
+    /// active, sinon la première connue.
+    fn choose_best(&mut self) {
         self.weakest = None;
         let active = self.active_tip();
-        let mut best = active;
+        let start = match self.last_final {
+            Some(last) if !self.is_allowed(&active) => last,
+            _ => active,
+        };
+        let mut best = start;
         for (h, e) in &self.entries {
             let b = &self.entries[&best];
             let first = best != active && e.work == b.work && e.seq < b.seq;
-            if !e.invalid && (e.work > b.work || first) {
+            if !e.invalid && (e.work > b.work || first) && self.is_allowed(h) {
                 best = *h;
             }
         }
@@ -563,7 +664,10 @@ impl HeaderTree {
             follow(&self.entries, &mut self.active, *tip);
             self.weakest = None;
             // À travail égal, la chaîne connectée l'emporte sur des en-têtes sans blocs.
-            if *tip != self.best && self.entries[tip].work == self.entries[&self.best].work {
+            if *tip != self.best
+                && self.entries[tip].work == self.entries[&self.best].work
+                && self.is_allowed(tip)
+            {
                 self.best = *tip;
                 follow(&self.entries, &mut self.best_chain, *tip);
             }

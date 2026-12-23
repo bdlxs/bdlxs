@@ -6,6 +6,7 @@ pub mod address;
 pub mod block;
 pub mod chainstate;
 pub mod consensus;
+pub mod finality;
 pub mod genesis;
 pub mod header;
 pub mod headertree;

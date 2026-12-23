@@ -54,9 +54,9 @@ Avec la règle retenue, plus aucun bloc n'est remplacé, et la reprise est plus 
 12 h au lieu de 37. Les points 4 et 6 vont ensemble : sans dates croissantes, limiter la hausse
 laisse un mineur seul créer plus de 100 fois trop de blocs.
 
-## Défaut ouvert : le bloc caché
+## Le bloc caché
 
-**Cette règle ne doit pas être activée sur le réseau principal tant que ce défaut n'est pas réglé.**
+**Cette règle ne doit pas être activée sur le réseau principal sans la protection ci-dessous.**
 Deuxième relecture indépendante du 23/12/2026, reproduit sur un vrai nœud de test.
 
 Une ferme fait monter la difficulté pendant une heure, mine un bloc de plus, le garde secret et s'en
@@ -71,32 +71,40 @@ de travail que tous ceux-là : publié plus tard, il les efface.
 
 Le bloc secret coûte environ 28 s de travail à la ferme, et le danger dure environ 6 jours. Une ferme
 900 fois plus forte que le réseau ou moins n'efface rien après 12 h. Le défaut vient du secours
-lui-même, pas de la hausse limitée. La correction changerait le choix entre deux chaînes : à
-simuler, puis accord du propriétaire. En attendant, compter les confirmations en travail et non en
-nombre de blocs.
+lui-même, pas de la hausse limitée.
 
-### Protection conseillée (simulée, pas programmée)
+### Protection programmée (regtest seulement)
 
-`research/sim/hidden.py` compare huit protections ([hidden.md](../research/sim/hidden.md)). La
-meilleure ne change pas la validité des blocs, seulement le choix entre deux chaînes :
+`src/finality.rs`. Elle ne change pas la validité des blocs, seulement le choix entre deux chaînes :
 
-> Un nœud refuse de quitter sa chaîne pour une branche qui s'en est séparée depuis plus de 2 h,
-> comptées depuis l'arrivée chez lui de son propre premier bloc après la séparation. Exception : il
-> n'avait aucun pair pendant ce temps (panne d'Internet).
+> Un bloc que le nœud a depuis plus de 2 h devient définitif. Le nœud refuse toute chaîne qui ne le
+> contient pas, quel que soit son travail. Seul compte le temps passé avec au moins un pair
+> connecté : un nœud isolé ne fige rien, et rejoint les autres à son retour.
+
+- Le bloc définitif est gardé dans le fichier `final` du dossier de données. Après un redémarrage,
+  l'attente des blocs plus récents recommence à zéro.
+- `--max-split SECONDES` change le délai, pour les essais. Refusé sur le réseau principal.
+- `getchains` montre les chaînes connues. `choosechain HASH` passe sur la chaîne qui contient ce
+  bloc, même si elle a moins de travail. Le journal avertit quand une chaîne plus lourde est refusée.
+- `python3 tests/e2e_split.py` : attaque, redémarrage, nœud isolé et choix manuel sur cinq nœuds.
+
+`research/sim/hidden.py` avait comparé huit protections ([hidden.md](../research/sim/hidden.md)) :
 
 - Se fier à la **date** écrite dans la branche ne suffit pas : une ferme qui date ses blocs de
   maintenant efface encore 6 h de chaîne.
-- Le bloc caché n'efface plus que 2 blocs en moyenne, et une ferme qui revient 2 h au plus, environ
-  115 blocs. Sans protection, elle refait 48 h (2 900 blocs) en 10 s de travail. **C'est déjà vrai
-  avec la règle LWMA du réseau principal.**
+- Le bloc caché n'efface plus que 2 à 4 blocs en moyenne au pire moment simulé, et une ferme qui
+  revient 2 h au plus, environ 115 blocs. Sans protection, elle refait 48 h (2 900 blocs) en 10 s
+  de travail. **C'est déjà vrai avec la règle LWMA du réseau principal.**
 
 Prix à payer :
 
 - deux groupes de nœuds coupés l'un de l'autre plus de 2 h restent séparés : il faut choisir une
-  chaîne à la main. Il faut donc une commande pour le faire ;
+  chaîne à la main sur chaque nœud ;
+- deux nœuds d'une même maison restent connectés entre eux pendant une panne d'Internet : ils ne se
+  croient pas isolés, et figent leur chaîne après 2 h ;
 - un attaquant peut viser la limite des 2 h pour séparer les nœuds ;
 - un nœud neuf n'a rien vu en direct : il choisirait la chaîne au bloc secret pendant 6 jours environ ;
-- l'heure d'arrivée des blocs doit survivre à un redémarrage du nœud.
+- redémarrer un nœud plus souvent que toutes les 2 h l'empêche de rien figer de nouveau.
 
 Attendre plus de 2 h avant de considérer un paiement comme sûr.
 
@@ -122,5 +130,5 @@ Attendre plus de 2 h avant de considérer un paiement comme sûr.
 - `MONNAIE_ASERT=50 python3 tests/e2e_regtest.py` et `e2e_p2p.py` : essais sur de vrais nœuds, avec
   activation au bloc 50.
 
-Reste à faire avant toute activation : règle contre le bloc caché, retour automatique sur la bonne chaîne
+Reste à faire avant toute activation : relecture de la protection contre le bloc caché, retour automatique sur la bonne chaîne
 d'un nœud mis à jour trop tard, essai avec un Bitaxe, réseau de test privé, puis accord du propriétaire sur la hauteur.

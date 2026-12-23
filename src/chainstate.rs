@@ -341,8 +341,14 @@ pub fn activate_best_chain(node: &mut LocalNode) -> Result<TipChange, BlockRejec
         path.push(hash);
     }
     let active_h = node.utxo.height();
-    let worth_it = !path.is_empty()
-        && (fork_h == active_h || node.tree.work(path.last().unwrap()) > node.tree.work(&old_tip));
+    let worth_it = path.last().is_some_and(|last| {
+        if node.tree.is_allowed(&old_tip) {
+            fork_h == active_h || node.tree.work(last) > node.tree.work(&old_tip)
+        } else {
+            // Chaîne choisie à la main : y passer dès que le bloc choisi est là, travail ou non.
+            node.tree.is_allowed(last)
+        }
+    });
     if !worth_it {
         return Err(BlockReject::Missing(missing_blocks(node, MAX_MISSING)));
     }
@@ -362,7 +368,7 @@ fn activate_available_branch(node: &mut LocalNode) -> Result<Option<TipChange>, 
     let mut work = node.tree.work(&old_tip);
     let mut found = None;
     for tip in node.side_blocks.map.keys() {
-        if node.tree.work(tip) > work {
+        if node.tree.work(tip) > work && node.tree.is_allowed(tip) {
             if let Some(branch) = available_branch(node, tip) {
                 work = node.tree.work(tip);
                 found = Some(branch);
@@ -409,7 +415,10 @@ pub fn missing_on_branch(node: &LocalNode, tip: &Hash256, max: usize) -> Vec<Has
     let Some(height) = tree.height_of(tip) else {
         return vec![];
     };
-    if tree.best_hash_at(height) == Some(*tip) || tree.work(tip) <= active_work {
+    if tree.best_hash_at(height) == Some(*tip)
+        || tree.work(tip) <= active_work
+        || !tree.is_allowed(tip)
+    {
         return vec![];
     }
     let Some(fork) = tree.common_with_active(tip) else {

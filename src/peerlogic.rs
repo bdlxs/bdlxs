@@ -1056,6 +1056,9 @@ impl Protocol {
             }
         }
         let mut n = node.lock().unwrap();
+        let connected = self.peers.values().any(|p| p.handshake_done && !p.closing);
+        let LocalNode { finality, tree, .. } = &mut *n;
+        finality.tick(tree, now, connected);
         for (id, p) in self.peers.iter_mut() {
             let due = |at: Instant| now.saturating_duration_since(at) >= TOO_NEW_RETRY;
             if p.handshake_done && !p.closing && p.too_new.is_some_and(due) {

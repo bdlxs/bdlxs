@@ -63,6 +63,8 @@ pub struct LocalNode {
     pub mempool: Mempool,
     /// Tous les en-têtes connus (toutes branches) ; choisit la meilleure chaîne.
     pub tree: crate::headertree::HeaderTree,
+    /// Blocs devenus définitifs pour ce nœud.
+    pub finality: crate::finality::Finality,
     /// Blocs reçus hors de la chaîne active (en attente de parent, branches concurrentes).
     pub side_blocks: crate::chainstate::BlockCache,
     /// Blocs acceptés localement (minés ici) qu'il reste à diffuser aux pairs.
@@ -552,6 +554,40 @@ pub(crate) fn dispatch_rpc(
         "getbestblockhash" => {
             let n = node.lock().unwrap();
             Ok(json!(internal_to_hex(&n.utxo.tip())))
+        }
+        // Chaînes connues : celle du nœud, et les autres avec le point de séparation.
+        "getchains" => {
+            let n = node.lock().unwrap();
+            let last = n.tree.final_block();
+            Ok(json!({
+                "final": last.map(|h| internal_to_hex(&h)),
+                "chains": n.tree.tips(10).into_iter().map(|t| json!({
+                    "hash": internal_to_hex(&t.hash),
+                    "height": t.height,
+                    "fork_height": t.fork_height,
+                    "work": to_hex(&t.work.to_be_bytes()),
+                    "active": t.hash == n.tree.active_tip(),
+                    "refused": !n.tree.is_allowed(&t.hash),
+                })).collect::<Vec<_>>(),
+            }))
+        }
+        // Choix manuel : le nœud passe sur la chaîne qui contient ce bloc.
+        "choosechain" => {
+            if params::max_split().is_none() {
+                return Err("choosechain : réservé au regtest".into());
+            }
+            let hash = params_val[0].as_str().and_then(crate::finality::parse_hash);
+            let hash = hash.ok_or("hash de bloc attendu")?;
+            let mut n = node.lock().unwrap();
+            let LocalNode { finality, tree, .. } = &mut *n;
+            if !finality.choose(tree, &hash) {
+                return Err("bloc inconnu ou invalide".into());
+            }
+            crate::chainstate::retry(&mut n);
+            Ok(json!({
+                "tip": internal_to_hex(&n.tree.active_tip()),
+                "done": n.tree.is_active(&hash),
+            }))
         }
         "getconnectioncount" => {
             let view = node.lock().unwrap().peer_view.clone();

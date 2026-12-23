@@ -67,9 +67,11 @@ pub fn open_node(dir: &Path) -> Result<LocalNode, String> {
     let mut headers = headers;
     reconcile_headers(&mut headers, &mut blocks, &utxo)?;
     check_asert_history(&mut headers)?;
-    let tree = crate::headertree::HeaderTree::from_store(&mut headers)
+    let mut tree = crate::headertree::HeaderTree::from_store(&mut headers)
         .map_err(|e| format!("headers.dat : {e}"))?;
+    let finality = crate::finality::Finality::open(dir, &mut tree);
     Ok(LocalNode {
+        finality,
         headers,
         blocks,
         undos,

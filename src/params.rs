@@ -130,6 +130,26 @@ pub fn set_asert_height(height: u32) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Un bloc que ce nœud a depuis ce temps (secondes) devient définitif (voir `finality`). `None` :
+/// jamais. À l'essai : regtest seulement.
+pub fn max_split() -> Option<u32> {
+    match chain().network {
+        Network::Main => None,
+        Network::Regtest => Some(REGTEST_MAX_SPLIT.get().copied().unwrap_or(7_200)),
+    }
+}
+
+static REGTEST_MAX_SPLIT: OnceLock<u32> = OnceLock::new();
+
+/// Change ce délai en regtest. Refusé ailleurs.
+pub fn set_max_split(seconds: u32) -> Result<(), &'static str> {
+    if chain().network != Network::Regtest {
+        return Err("--max-split n'existe qu'en --regtest");
+    }
+    let _ = REGTEST_MAX_SPLIT.set(seconds);
+    Ok(())
+}
+
 #[cfg(test)]
 thread_local! {
     /// Activation propre à un test (chaque test a son fil).
