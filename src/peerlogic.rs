@@ -37,6 +37,9 @@ pub const MAX_GETDATA: usize = MAX_BLOCKS_SERVED + MAX_TX_REQUEST;
 /// Octets en attente d'envoi à un pair au-delà desquels plus aucun bloc n'est lu pour lui : la
 /// suite part quand il a lu (`serve_pending`).
 pub const SERVE_AHEAD: usize = 4 * 1024 * 1024;
+/// Transactions refusées par nos seules règles de relais, tolérées d'affilée par pair ; une de
+/// plus par minute.
+const MAX_ODD_TXS: u32 = 20;
 /// Adresses acceptées au plus d'un même pair pendant sa connexion.
 pub const MAX_ADDR_PER_PEER: usize = 1_000;
 /// En-têtes annoncés au plus dans une annonce de nouveau bloc.
@@ -114,6 +117,9 @@ pub struct PeerInfo {
     serving: VecDeque<Hash256>,
     /// Octets en attente d'envoi vers lui (tenu par `net`).
     queued: Arc<AtomicUsize>,
+    /// Transactions refusées par nos seules règles de relais (une de moins par minute), et
+    /// heure de la dernière.
+    odd_txs: (u32, Instant),
     /// Il nous a déjà appris un bloc ou une transaction valable.
     useful: bool,
     /// Branche trop longue pour l'arbre, en cours de vérification.
@@ -186,6 +192,18 @@ impl Protocol {
         }
     }
 
+    /// Le plus ancien pair de `ids` qui, après deux secondes, ne s'est toujours pas présenté.
+    pub fn silent(&self, ids: &[PeerId], now: Instant) -> Option<PeerId> {
+        let late = |p: &PeerInfo| {
+            !p.handshake_done
+                && now.saturating_duration_since(p.connected_at) > Duration::from_secs(2)
+        };
+        ids.iter()
+            .copied()
+            .filter(|id| self.peers.get(id).is_some_and(late))
+            .min()
+    }
+
     /// Pair à écarter parmi `ids` s'il faut une place : d'abord ceux qui n'ont pas fini de se
     /// présenter, puis ceux qui n'ont rien apporté, les plus récents en premier.
     pub fn least_useful(&self, ids: &[PeerId]) -> Option<PeerId> {
@@ -197,6 +215,11 @@ impl Protocol {
                 std::cmp::Reverse(*id),
             )
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn age(&mut self, id: PeerId, by: Duration) {
+        self.peers.get_mut(&id).unwrap().connected_at -= by;
     }
 
     #[cfg(test)]
@@ -272,6 +295,7 @@ impl Protocol {
                 last_block: now,
                 serving: VecDeque::new(),
                 queued: Arc::new(AtomicUsize::new(0)),
+                odd_txs: (0, now),
                 useful: false,
                 probe: None,
             },
@@ -394,7 +418,7 @@ impl Protocol {
             NetMsg::Headers(hs) => self.on_headers(node, id, hs, now),
             NetMsg::Block(b) => self.on_block(node, id, b, now),
             NetMsg::Inv(invs) => self.on_inv(node, id, invs),
-            NetMsg::Tx(tx) => self.on_tx(node, id, tx),
+            NetMsg::Tx(tx) => self.on_tx(node, id, tx, now),
         }
     }
 
@@ -673,7 +697,7 @@ impl Protocol {
             .accept_header_from(id, b.header, crate::consensus::now())
             == Err(HeaderReject::TooManySideHeaders);
         if full {
-            return vec![];
+            return self.request_blocks(&n, now);
         }
         let mut acts = Vec::new();
         match chainstate::add_block(&mut n, b) {
@@ -878,6 +902,7 @@ impl Protocol {
         node: &Mutex<LocalNode>,
         id: PeerId,
         tx: crate::tx::Transaction,
+        now: Instant,
     ) -> Vec<Action> {
         if crate::utxo::check_transaction(&tx).is_err() {
             return self.ban(id, "transaction-invalide");
@@ -911,6 +936,20 @@ impl Protocol {
             Err(crate::mempool::BAD_SCRIPT) => {
                 drop(n);
                 self.ban(id, "script-invalide")
+            }
+            // Tout aussi longue à vérifier, mais peut venir d'un nœud honnête aux règles de
+            // relais différentes : quelques-unes sont tolérées.
+            Err(crate::mempool::ODD_SCRIPT) => {
+                drop(n);
+                let p = self.peers.get_mut(&id).unwrap();
+                let (count, last) = p.odd_txs;
+                let minutes = (now.saturating_duration_since(last).as_secs() / 60) as u32;
+                let count = count.saturating_sub(minutes) + 1;
+                p.odd_txs = (count, now);
+                if count > MAX_ODD_TXS {
+                    return self.ban(id, "transactions-non-standard");
+                }
+                vec![]
             }
             Err(_) => vec![],
         }
@@ -2017,12 +2056,43 @@ mod tests {
                 lock_time: 0,
             }
         };
-        tx.inputs[0].script_sig = vec![1, 7]; // laisse un élément de trop sur la pile
+        // Fausse seulement pour nos règles de relais (7 écrit en deux octets) : un autre
+        // logiciel pourrait l'envoyer de bonne foi. Seule la répétition est punie.
+        tx.inputs[0].script_sig = vec![1, 7];
+        let banned = |acts: &[Action]| acts.iter().any(|x| matches!(x, Action::Ban(1, _)));
+        for _ in 0..MAX_ODD_TXS {
+            let acts = a.proto.on_message(&a.node, 1, NetMsg::Tx(tx.clone()), t);
+            assert!(!banned(&acts), "{acts:?}");
+        }
+        // Une par minute : toujours accepté.
+        for i in 1..50 {
+            let at = t + Duration::from_secs(60 * i);
+            let acts = a.proto.on_message(&a.node, 1, NetMsg::Tx(tx.clone()), at);
+            assert!(!banned(&acts), "{acts:?}");
+        }
+        let at = t + Duration::from_secs(60 * 49);
+        let acts = a.proto.on_message(&a.node, 1, NetMsg::Tx(tx.clone()), at);
+        assert!(banned(&acts), "{acts:?}");
+
+        // Fausse pour tout le monde : bannie dès la première.
+        let mut a = side("badsig2", 101);
+        handshake(&mut a, 1, "203.0.113.5:5000", t);
+        tx.inputs[0].script_sig = vec![];
+        let paid = tx.txid();
+        {
+            let n = &mut *a.node.lock().unwrap();
+            let tip = n.tree.best_tip();
+            let b = block_on(n, &tip, vec![tx.clone()], 1);
+            chainstate::add_block(n, b).unwrap();
+        }
+        tx.inputs[0].prevout = OutPoint {
+            txid: paid,
+            vout: 0,
+        };
+        tx.outputs[0].value -= params::COIN;
+        tx.witnesses = vec![vec![vec![1; 71], vec![2; 33]]]; // mauvaise clé
         let acts = a.proto.on_message(&a.node, 1, NetMsg::Tx(tx), t);
-        assert!(
-            acts.iter().any(|x| matches!(x, Action::Ban(1, _))),
-            "{acts:?}"
-        );
+        assert!(banned(&acts), "{acts:?}");
     }
 
     #[test]

@@ -205,6 +205,17 @@ const IDX_ENTRY: u64 = 16;
 const RECORD_HEADER: u64 = 8;
 const DEFAULT_MAX_FILE: u64 = 128 * 1024 * 1024;
 
+/// Octets gardés au plus en attente d'un `sync` : au-delà, `put` le fait lui-même.
+const MAX_PENDING: usize = 32 * 1024 * 1024;
+
+/// Enregistrement écrit, pas encore confirmé sur le disque.
+struct Pending {
+    height: u32,
+    no: u32,
+    offset: u64,
+    raw: Vec<u8>,
+}
+
 struct ChunkedStore {
     dir: PathBuf,
     prefix: &'static str,
@@ -213,8 +224,8 @@ struct ChunkedStore {
     cur: File,
     cur_len: u64,
     max_file: u64,
-    /// Hauteurs écrites depuis le dernier `sync` réussi.
-    pending: Vec<u32>,
+    /// Écrit depuis le dernier `sync` réussi.
+    pending: Vec<Pending>,
     /// Le dernier `sync` a échoué.
     suspect: bool,
     /// Fait échouer le prochain `sync` (tests).
@@ -267,9 +278,19 @@ impl ChunkedStore {
 
     fn put(&mut self, height: u32, raw: &[u8]) -> io::Result<()> {
         // Déjà écrit (nouvel essai après une erreur de disque) : ne pas remplir le disque.
-        let same_len = matches!(self.entry(height), Ok(Some((_, _, l))) if l as usize == raw.len());
-        if same_len && matches!(self.get(height), Ok(Some(old)) if old == raw) {
-            return Ok(());
+        let entry = self.entry(height).ok().flatten();
+        if let Some((no, offset, _)) = entry.filter(|(_, _, l)| *l as usize == raw.len()) {
+            if matches!(self.get(height), Ok(Some(old)) if old == raw) {
+                if !self.pending.iter().any(|w| w.height == height) {
+                    // Écrit avant un arrêt, peut-être jamais confirmé : à réécrire.
+                    self.keep(height, no, offset, raw);
+                    self.suspect = true;
+                }
+                return Ok(());
+            }
+        }
+        if self.pending.iter().map(|w| w.raw.len()).sum::<usize>() > MAX_PENDING {
+            self.sync()?;
         }
         let buf = record(raw);
         let size = buf.len() as u64;
@@ -298,9 +319,7 @@ impl ChunkedStore {
         self.cur_len += size;
 
         self.put_entry(height, self.cur_no, offset, raw.len() as u32)?;
-        if !self.pending.contains(&height) {
-            self.pending.push(height);
-        }
+        self.keep(height, self.cur_no, offset, raw);
         Ok(())
     }
 
@@ -368,23 +387,44 @@ impl ChunkedStore {
     }
 
     /// Réécrit au même endroit ce qui a été écrit depuis le dernier `sync` réussi : après un
-    /// `sync` raté, le système peut croire ces données sur le disque alors qu'elles n'y sont pas.
+    /// `sync` raté, le système peut croire ces données sur le disque alors qu'elles n'y sont
+    /// pas, ou les avoir déjà oubliées. D'où la copie gardée en mémoire.
     fn rewrite_pending(&mut self) -> io::Result<()> {
-        for height in self.pending.clone() {
-            let (Some((no, offset, len)), Some(raw)) = (self.entry(height)?, self.get(height)?)
-            else {
-                return Err(bad("enregistrement à réécrire introuvable"));
-            };
-            let mut f =
-                OpenOptions::new()
-                    .write(true)
-                    .open(chunk_path(&self.dir, self.prefix, no))?;
-            f.seek(SeekFrom::Start(offset))?;
-            f.write_all(&record(&raw))?;
-            f.sync_data()?;
-            self.put_entry(height, no, offset, len)?;
+        let pending = std::mem::take(&mut self.pending);
+        let res = pending.iter().try_for_each(|w| self.rewrite(w));
+        let mut files: Vec<u32> = pending.iter().map(|w| w.no).collect();
+        self.pending = pending;
+        res?;
+        files.sort_unstable();
+        files.dedup();
+        for no in files {
+            self.open_chunk(no)?.sync_data()?;
         }
         Ok(())
+    }
+
+    fn rewrite(&mut self, w: &Pending) -> io::Result<()> {
+        let mut f = self.open_chunk(w.no)?;
+        f.seek(SeekFrom::Start(w.offset))?;
+        f.write_all(&record(&w.raw))?;
+        self.put_entry(w.height, w.no, w.offset, w.raw.len() as u32)
+    }
+
+    fn open_chunk(&self, no: u32) -> io::Result<File> {
+        OpenOptions::new()
+            .write(true)
+            .open(chunk_path(&self.dir, self.prefix, no))
+    }
+
+    /// Retient un enregistrement jusqu'au prochain `sync` réussi.
+    fn keep(&mut self, height: u32, no: u32, offset: u64, raw: &[u8]) {
+        self.pending.retain(|w| w.height != height);
+        self.pending.push(Pending {
+            height,
+            no,
+            offset,
+            raw: raw.to_vec(),
+        });
     }
 
     fn put_entry(&mut self, height: u32, no: u32, offset: u64, len: u32) -> io::Result<()> {
@@ -671,6 +711,53 @@ mod tests {
         let after = state();
         s.sync().unwrap();
         assert_eq!(state(), after, "une seule fois");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn data_lost_by_a_failed_sync_is_restored() {
+        // Le système a oublié ce qu'il n'a pas pu écrire : relire le fichier ne suffit pas.
+        let dir = tmp("lostsync");
+        let mut s = BlockStore::open(&dir).unwrap();
+        for h in 1..=3u8 {
+            s.put(h as u32, &[h; 60]).unwrap();
+        }
+        s.0.fail_sync = true;
+        assert!(s.sync().is_err());
+        let len = fs::metadata(blk_path(&dir, 0)).unwrap().len();
+        let f = OpenOptions::new()
+            .write(true)
+            .open(blk_path(&dir, 0))
+            .unwrap();
+        f.set_len(8).unwrap(); // en-tête du premier seul conservé
+        f.set_len(len).unwrap();
+        s.sync().unwrap();
+        for h in 1..=3u8 {
+            assert_eq!(s.get(h as u32).unwrap().unwrap(), vec![h; 60]);
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn records_found_after_a_restart_are_written_again() {
+        // `sync` raté puis programme relancé : le contenu relu n'est peut-être qu'en mémoire.
+        let dir = tmp("restartsync");
+        let mut s = BlockStore::open(&dir).unwrap();
+        s.put(1, &[1; 60]).unwrap();
+        s.0.fail_sync = true;
+        assert!(s.sync().is_err());
+        drop(s);
+        let state = || {
+            let m = fs::metadata(blk_path(&dir, 0)).unwrap();
+            (m.modified().unwrap(), m.len())
+        };
+        let before = state();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let mut s = BlockStore::open(&dir).unwrap();
+        s.put(1, &[1; 60]).unwrap();
+        s.sync().unwrap();
+        assert!(state().0 > before.0, "non réécrit");
+        assert_eq!(state().1, before.1);
         fs::remove_dir_all(&dir).ok();
     }
 }

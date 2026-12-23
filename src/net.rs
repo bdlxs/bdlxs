@@ -292,7 +292,7 @@ impl Shared {
     }
 
     /// Refuse une connexion entrante : IP bannie, trop depuis cette IP, ou plus de place. Quand
-    /// tout est pris, le réseau (/16, /32 en IPv6) qui occupe le plus de places en rend une.
+    /// tout est pris, une connexion muette laisse la sienne ; sinon, le réseau (/16, /32 en IPv6) qui occupe le plus de places en rend une.
     fn admit(&self, addr: &SocketAddr) -> Result<(), &'static str> {
         if self
             .bans
@@ -317,6 +317,14 @@ impl Shared {
             if !is_local(&c.addr.ip()) {
                 groups.entry(group(&c.addr.ip())).or_default().push(*id);
             }
+        }
+        // Les connexions muettes d'abord, d'où qu'elles viennent.
+        let public: Vec<PeerId> = groups.values().flatten().copied().collect();
+        if let Some(out) = proto.silent(&public, Instant::now()) {
+            drop(conns);
+            drop(proto);
+            self.forget(out);
+            return Ok(());
         }
         let own = groups.get(&group(&addr.ip())).map_or(0, Vec::len);
         let Some(largest) = groups.values().max_by_key(|ids| ids.len()) else {
@@ -1077,6 +1085,43 @@ mod tests {
         head.extend_from_slice(&[0; 4]);
         std::io::Write::write_all(&mut s, &head).unwrap();
         assert!(closed_within(&mut s, Duration::from_secs(2)));
+        hb.stop();
+    }
+
+    #[test]
+    fn silent_connections_leave_before_real_peers() {
+        let b = test_node("evictmute", 0);
+        let mut c = cfg(&b, true, vec![]);
+        c.max_inbound = 4;
+        let hb = start(c, Arc::clone(&b.node)).unwrap();
+        let _s: Vec<TcpStream> = (0..4)
+            .map(|i| raw_peer(hb.local_addr().unwrap(), 200 + i))
+            .collect();
+        wait_until("connexions", Duration::from_secs(5), || {
+            hb.peer_count() == 4
+        });
+        // Trois vrais pairs du même réseau, une connexion muette d'un autre.
+        pretend(&hb, |i| {
+            if i == 0 {
+                std::net::Ipv4Addr::new(192, 0, 2, 1).into()
+            } else {
+                std::net::Ipv4Addr::new(203, 0, 113, i as u8).into()
+            }
+        });
+        let mute = {
+            let conns = hb.shared.conns.lock().unwrap();
+            let is_mute = |c: &Conn| c.addr.ip().to_string() == "192.0.2.1";
+            *conns.iter().find(|(_, c)| is_mute(c)).unwrap().0
+        };
+        {
+            let mut proto = hb.shared.proto.lock().unwrap();
+            proto.set_greeted(mute, false);
+            proto.age(mute, Duration::from_secs(3));
+        }
+        let other: SocketAddr = "198.51.100.1:9".parse().unwrap();
+        assert!(hb.shared.admit(&other).is_ok());
+        assert_eq!(hb.peer_count(), 3);
+        assert!(!hb.shared.conns.lock().unwrap().contains_key(&mute));
         hb.stop();
     }
 }

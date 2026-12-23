@@ -280,6 +280,11 @@ impl HeaderTree {
                 return false;
             }
             self.weakest = None;
+            let before = self.entries.len();
+            self.evict_side();
+            if self.entries.len() < before {
+                return self.entries.contains_key(keep);
+            }
         }
     }
 
@@ -1372,5 +1377,27 @@ mod tests {
             assert_eq!(tree.accept_header(h, NOW), Ok(Accepted::New));
             assert!(tree.side_count() <= 3);
         }
+    }
+
+    #[test]
+    fn side_headers_bounded_again_after_a_finished_grant() {
+        let mut tree = HeaderTree::new_genesis();
+        tree.set_max_side(3);
+        let a = extend(&mut tree, g(), 6, 1);
+        tree.set_active_tip(&a[5]);
+        for (peer, count) in [(1u64, 9), (2, 11)] {
+            let (b, probe) = probed(&tree, count, 1 + peer as u8);
+            assert!(tree.grant(peer, &probe));
+            for h in &b {
+                tree.accept_header_from(peer, *h, NOW).unwrap();
+            }
+        }
+        // La branche du pair 1 est dépassée ; un en-tête latéral de plus la fait lâcher.
+        let best = tree.best_tip();
+        let parent = tree.get(&best).unwrap().prev_block;
+        let h = child(&tree, &parent, 60, 7);
+        assert_eq!(tree.accept_header(h, NOW), Ok(Accepted::New));
+        // Notre chaîne active (6), dépassée elle aussi, reste ; de la branche 1, plus rien.
+        assert!(tree.side_count() <= 6 + 3, "{}", tree.side_count());
     }
 }

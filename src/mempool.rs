@@ -161,6 +161,9 @@ fn dust_threshold(spk: &[u8]) -> i64 {
 /// Refus d'une transaction dont une signature ou un script est faux.
 pub const BAD_SCRIPT: &str = "mandatory-script-verify-flag-failed";
 
+/// Refus d'une transaction valable dans un bloc, mais que nos règles de relais écartent.
+pub const ODD_SCRIPT: &str = "non-mandatory-script-verify-flag";
+
 /// Politique de standardisation (`IsStandardTx`).
 pub fn is_standard_tx(tx: &Transaction) -> Result<(), &'static str> {
     if tx.version < 1 || tx.version > 2 {
@@ -386,7 +389,9 @@ impl Mempool {
 
         for (n, (spk, amount)) in prevs.iter().enumerate() {
             if script::verify_input(&tx, n, spk, *amount, STANDARD_SCRIPT_FLAGS).is_err() {
-                return Err(BAD_SCRIPT);
+                // Permis dans un bloc mais pas par nos règles de relais ?
+                let ok = script::verify_input(&tx, n, spk, *amount, CONSENSUS_FLAGS).is_ok();
+                return Err(if ok { ODD_SCRIPT } else { BAD_SCRIPT });
             }
         }
 
