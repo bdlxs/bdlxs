@@ -78,6 +78,10 @@ impl Lock {
         Ok(key)
     }
 
+    pub fn salt(&self) -> &[u8; 16] {
+        &self.salt
+    }
+
     pub fn is_open(&self) -> bool {
         self.key.is_some()
     }

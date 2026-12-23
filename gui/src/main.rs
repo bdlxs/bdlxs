@@ -83,7 +83,11 @@ fn start(config: Config) -> Result<(), String> {
             let ctx = cc.egui_ctx.clone();
             let (shared, conf) = (Arc::clone(&view), config.clone());
             std::thread::spawn(move || {
-                Engine::new(conf, Box::new(rpc), shared).run(commands, || ctx.request_repaint())
+                engine::supervise(&shared, || {
+                    let engine = Engine::new(conf, Box::new(rpc), Arc::clone(&shared));
+                    engine.run(commands, || ctx.request_repaint())
+                });
+                ctx.request_repaint();
             });
             Ok(Box::new(app::App::new(config, view, sender)))
         }),

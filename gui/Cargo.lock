@@ -110,6 +110,7 @@ dependencies = [
  "blake2",
  "cpufeatures 0.3.2",
  "password-hash",
+ "zeroize",
 ]
 
 [[package]]

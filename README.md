@@ -92,6 +92,10 @@ même machine.
   minez sur une nouvelle adresse.
 - Les clés privées sont chiffrées par XChaCha20-Poly1305, avec une clé tirée du mot de passe par
   Argon2id (256 Mio). Un programme espion présent au moment où il est tapé peut le voler.
+- Les clés publiques et les adresses restent lisibles, et une modification du fichier n'est vue qu'au
+  prochain mot de passe tapé. Qui peut déjà écrire dans ce dossier pourrait donc y glisser son
+  adresse : avant de recevoir une grosse somme, tapez votre mot de passe une fois (petit envoi).
+- Effacer un ancien `wallet.json` ne garantit pas qu'il disparaisse du disque.
 - Une version du programme d'avant le mot de passe ne sait pas lire ce fichier, et n'y touche pas.
 
 ### Portefeuille graphique
@@ -108,8 +112,12 @@ cd gui && cargo build --release
 - Elle parle à un nœud lancé sur la même machine (`--rpc IP:PORT` pour un autre port).
 - Elle utilise le même `wallet.json` que la ligne de commande. Son journal des envois est dans
   `wallet-gui.json`, à côté.
+- Les deux peuvent servir en même temps : si l'autre a modifié le portefeuille entre-temps, rien n'est
+  écrasé et l'opération est à recommencer.
+- Un envoi prend au plus 1 470 pièces environ (récompenses de minage, par exemple). Au-delà, le
+  programme donne le montant possible en une fois.
 - Les frais sont montrés avant l'envoi, et rien ne part sans confirmation.
-- Un mot de passe peut protéger `wallet.json` et ses sauvegardes (voir ci-dessous).
+- Un mot de passe peut protéger `wallet.json` et ses sauvegardes (voir ci-dessus).
 - Le nœud ne garde pas l'historique : la fenêtre montre les pièces présentes et les envois faits
   depuis elle, pas les anciens mouvements.
 

@@ -1,6 +1,8 @@
 //! Travail du portefeuille, sans affichage : état montré par la fenêtre, commandes, et journal des
 //! envois. Tourne dans son propre fil, pour que la fenêtre ne se fige jamais.
 
+use std::collections::HashSet;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -9,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use monnaie::header::internal_to_hex;
 use monnaie::mining::{from_hex, to_hex};
 use monnaie::tx::{OutPoint, Transaction};
-use monnaie::wallet::{broadcast, create_wallet, write_private, Draft, NodeRpc, Wallet};
+use monnaie::wallet::{broadcast, create_wallet, write_private, Draft, NodeRpc, Wallet, REFUSED};
 use monnaie::walletlock::{check_new_password, Password, WRONG_PASSWORD};
 use serde_json::{json, Value};
 
@@ -143,6 +145,8 @@ pub struct View {
     /// Dernier résultat : réussite ou non, texte.
     pub notice: Option<(bool, String)>,
     pub busy: bool,
+    /// Le dernier envoi confirmé n'est pas parti : le formulaire reste rempli.
+    pub unsent: bool,
 }
 
 pub struct Engine {
@@ -152,8 +156,9 @@ pub struct Engine {
     wallet: Option<Wallet>,
     draft: Option<(Draft, String)>,
     sent: Vec<Sent>,
-    /// Clés couvertes par la dernière sauvegarde.
-    backed_up: usize,
+    /// Clés couvertes par la dernière sauvegarde : combien, et leur empreinte
+    /// (`Wallet::fingerprint`), qui change avec le portefeuille ou le mot de passe.
+    backed_up: (usize, String),
     /// Bloc pour lequel les pièces ont été lues ; vide : à relire.
     coins_at: String,
 }
@@ -173,7 +178,7 @@ impl Engine {
             wallet: None,
             draft: None,
             sent: Vec::new(),
-            backed_up: 0,
+            backed_up: (0, String::new()),
             coins_at: String::new(),
         };
         if let Err(err) = e.load_log() {
@@ -220,7 +225,13 @@ impl Engine {
             } => self
                 .prepare(&dest, amount, fee_rate)
                 .map(|()| String::new()),
-            Command::Confirm(password) => self.confirm(&password),
+            Command::Confirm(password) => {
+                let before = self.sent.len();
+                let done = self.confirm(&password);
+                let unsent = self.sent.len() == before;
+                self.set(|v| v.unsent = unsent);
+                done
+            }
             Command::Cancel => {
                 self.drop_draft();
                 Ok(String::new())
@@ -258,7 +269,8 @@ impl Engine {
                     self.set(|v| v.addresses = addresses);
                     self.coins_at.clear();
                 }
-                let backup_needed = used >= self.backed_up;
+                let (count, keys) = &self.backed_up;
+                let backup_needed = used >= *count || w.fingerprint(*count) != *keys;
                 let (has_password, pool_empty) = (w.has_password(), w.keypool_empty());
                 self.set(|v| {
                     (v.has_password, v.pool_empty) = (has_password, pool_empty);
@@ -360,20 +372,21 @@ impl Engine {
             .collect()
     }
 
-    /// Un envoi est confirmé quand ses pièces ont quitté la chaîne.
+    /// Un envoi est confirmé quand une de ses sorties revient au portefeuille ; il ne l'est plus si
+    /// ses pièces réapparaissent (blocs remplacés par d'autres).
     fn update_sent(&mut self, coins: &[monnaie::wallet::Coin]) {
         let mut changed = false;
+        let unspent: HashSet<&OutPoint> = coins.iter().map(|c| &c.outpoint).collect();
+        let txids: HashSet<String> = coins
+            .iter()
+            .map(|c| internal_to_hex(&c.outpoint.txid))
+            .collect();
         for s in &mut self.sent {
-            if s.state == SendState::Confirmed {
-                continue;
-            }
-            let waiting = coins.iter().any(|c| s.inputs.contains(&c.outpoint));
-            let returned = coins
-                .iter()
-                .any(|c| internal_to_hex(&c.outpoint.txid) == s.txid);
-            let state = match (returned, waiting) {
+            let waiting = s.inputs.iter().any(|i| unspent.contains(i));
+            let state = match (txids.contains(&s.txid), waiting) {
                 (true, _) => SendState::Confirmed,
                 (false, true) => SendState::Waiting,
+                (false, false) if s.state == SendState::Confirmed => SendState::Confirmed,
                 (false, false) => SendState::Likely,
             };
             changed |= state != s.state;
@@ -407,12 +420,19 @@ impl Engine {
         check_new_password(&new.0)?;
         self.drop_draft();
         let mut w = self.fresh_wallet()?;
+        let first = !w.has_password();
         w.unlock(&old.0)?;
         w.set_password(&self.config.wallet_path(), &new.0)?;
-        // Les sauvegardes d'avant n'ont ni les nouvelles clés, ni le nouveau mot de passe.
-        self.backed_up = 0;
-        self.save_log()?;
-        Ok("Mot de passe enregistré. Faites tout de suite une nouvelle sauvegarde.".into())
+        // Désormais seul le nouveau marche : plus rien ici ne doit ressembler à un échec.
+        Ok(if first {
+            "Mot de passe enregistré. Faites tout de suite une nouvelle sauvegarde. Les anciennes \
+             ne sont pas protégées : envoyez-vous vos pièces à une nouvelle adresse, et minez \
+             dessus."
+        } else {
+            "Le nouveau mot de passe est enregistré, l'ancien ne marche plus. Faites tout de suite \
+             une nouvelle sauvegarde : les précédentes gardent l'ancien."
+        }
+        .into())
     }
 
     fn prepare(&mut self, dest: &str, amount: i64, fee_rate: Option<i64>) -> Result<(), String> {
@@ -452,7 +472,10 @@ impl Engine {
         match wallet.unlock(&password.0) {
             // Faute de frappe : l'envoi préparé reste là.
             Err(e) if e == WRONG_PASSWORD => {
-                self.set(|v| v.draft_error = "Mot de passe incorrect.".into());
+                self.set(|v| {
+                    v.draft_error =
+                        "Mot de passe incorrect (ou fichier du portefeuille modifié).".into()
+                });
                 return Ok(String::new());
             }
             r => r?,
@@ -482,11 +505,15 @@ impl Engine {
             Ok(_) => Ok("Envoi transmis au réseau. Il sera confirmé dans un prochain bloc.".into()),
             Err(e) if e.contains(REFUSED) => {
                 self.sent.pop();
-                self.save_log()?;
-                Err(format!("rien n'a été envoyé : {e}"))
+                let log = self.save_log().err().map(|l| format!(" ; {l}"));
+                Err(format!(
+                    "rien n'a été envoyé : {e}{}",
+                    log.unwrap_or_default()
+                ))
             }
             Err(e) => Err(format!(
-                "réponse du nœud perdue, l'envoi est peut-être parti : voir Transactions ({e})"
+                "réponse du nœud perdue, l'envoi est peut-être parti : ne le refaites pas, suivez-le \
+                 dans Transactions ({e})"
             )),
         }
     }
@@ -495,8 +522,13 @@ impl Engine {
         let s = self.sent.iter().find(|s| s.txid == txid);
         let raw = &s.ok_or("envoi inconnu")?.raw;
         let tx = from_hex(raw).and_then(|b| Transaction::from_bytes(&b).ok());
-        broadcast(&*self.rpc, &tx.ok_or("envoi illisible dans le journal")?)?;
-        Ok("Envoi transmis de nouveau au réseau.".into())
+        broadcast(&*self.rpc, &tx.ok_or("envoi illisible dans le journal")?).map_err(|e| {
+            format!(
+                "Le nœud n'a pas repris cet envoi. Il est peut-être déjà confirmé : attendez le \
+                 prochain bloc avant d'en refaire un ({e})"
+            )
+        })?;
+        Ok("Le nœud a bien cet envoi. Il sera confirmé dans un prochain bloc.".into())
     }
 
     fn backup(&mut self, to: &Path) -> Result<String, String> {
@@ -510,9 +542,19 @@ impl Engine {
         }
         write_private(to, &content, true)?;
         let copy = Wallet::load(to, self.config.network)?;
-        self.backed_up = copy.key_counts().1;
+        let count = copy.key_counts().1;
+        self.backed_up = (count, copy.fingerprint(count));
         self.save_log()?;
-        Ok(format!("Sauvegarde faite et vérifiée : {}", to.display()))
+        let device = |p: &Path| std::fs::metadata(p).map(|m| m.dev()).ok();
+        let advice = if device(to) == device(&self.config.wallet_path()) {
+            ". Elle est sur le même disque que le portefeuille : copiez-la sur une clé USB."
+        } else {
+            ""
+        };
+        Ok(format!(
+            "Sauvegarde faite et vérifiée : {}{advice}",
+            to.display()
+        ))
     }
 
     fn log_path(&self) -> PathBuf {
@@ -534,7 +576,7 @@ impl Engine {
             })
             .collect();
         let content = json!({"version": 1, "network": self.config.network,
-            "backed_up": self.backed_up, "sent": sent});
+            "backed_up": self.backed_up.0, "backed_up_keys": self.backed_up.1, "sent": sent});
         write_private(&self.log_path(), content.to_string().as_bytes(), false)
     }
 
@@ -550,14 +592,19 @@ impl Engine {
         if v["version"] != 1 || v["network"] != self.config.network {
             return Err(bad("autre version ou autre réseau".into()));
         }
-        self.backed_up = v["backed_up"].as_u64().unwrap_or(0) as usize;
+        // Un journal plus ancien n'a pas l'empreinte : la sauvegarde sera redemandée une fois.
+        self.backed_up = (
+            v["backed_up"].as_u64().unwrap_or(0) as usize,
+            v["backed_up_keys"].as_str().unwrap_or("").into(),
+        );
         let sent = v["sent"].as_array().and_then(|l| {
             l.iter()
                 .map(|s| {
                     let inputs = s["inputs"].as_array()?.iter().map(|o| {
                         Some(OutPoint {
                             txid: monnaie::header::hex_to_internal(
-                                o[0].as_str().filter(|t| t.len() == 64)?,
+                                o[0].as_str()
+                                    .filter(|t| t.len() == 64 && from_hex(t).is_some())?,
                             ),
                             vout: o[1].as_u64()? as u32,
                         })
@@ -587,8 +634,21 @@ impl Engine {
     }
 }
 
-/// Refus net du nœud (`sendrawtransaction`), par opposition à une réponse perdue.
-const REFUSED: &str = "transaction refusée";
+/// Fait tourner `work`. S'il s'arrête sur une erreur imprévue, la fenêtre le dit au lieu de garder
+/// d'anciens montants.
+pub fn supervise(view: &Mutex<View>, work: impl FnOnce()) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
+        view.clear_poison();
+        let mut v = view.lock().unwrap();
+        v.busy = false;
+        v.draft = None;
+        v.wallet = WalletState::Error(
+            "Le portefeuille s'est arrêté sur une erreur imprévue. Fermez cette fenêtre et \
+             rouvrez-la ; avant de refaire un envoi, regardez dans Transactions."
+                .into(),
+        );
+    }
+}
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -601,7 +661,7 @@ pub(crate) mod tests {
     pub fn node(dir: &Path) -> String {
         static PORT: AtomicU32 = AtomicU32::new(0);
         monnaie::params::select(monnaie::params::Network::Regtest);
-        let port = 21_000 + std::process::id() % 20_000 + PORT.fetch_add(1, Ordering::Relaxed);
+        let port = 21_000 + std::process::id() % 10_000 + PORT.fetch_add(1, Ordering::Relaxed);
         let addr = format!("127.0.0.1:{port}");
         let node = Arc::new(Mutex::new(monnaie::node::open_node(dir).unwrap()));
         let listen = addr.clone();
@@ -773,7 +833,7 @@ pub(crate) mod tests {
         let mut w = Wallet::load(&path, "regtest").unwrap();
         w.new_address(&path).unwrap();
         let s = step(&mut e, &v, Command::Confirm(Secret::default()));
-        assert!(s.notice.unwrap().1.contains("changé") && s.sent.is_empty());
+        assert!(s.notice.unwrap().1.contains("autre programme") && s.sent.is_empty() && s.unsent);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -790,6 +850,109 @@ pub(crate) mod tests {
         e.refresh();
         assert!(v.lock().unwrap().node_error.contains("regtest"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Nœud qui reçoit l'envoi, mais dont la première réponse se perd.
+    struct Deaf(RpcClient, std::cell::Cell<bool>);
+
+    impl NodeRpc for Deaf {
+        fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+            let answer = self.0.call(method, params);
+            if method == "sendrawtransaction" && !self.1.replace(true) {
+                return Err("délai dépassé".into());
+            }
+            answer
+        }
+    }
+
+    #[test]
+    fn send_again_after_a_lost_answer_then_a_reorg() {
+        let dir = temp_dir("renvoi");
+        let addr = node(&dir.join("noeud"));
+        let elsewhere = monnaie::address::p2wpkh_address(&ELSEWHERE);
+        let (mut e, v) = engine(&dir, &addr);
+        step(&mut e, &v, Command::CreateWallet);
+        let mine = step(&mut e, &v, Command::NewAddress(pass(""))).addresses[0].clone();
+        for (n, to) in [(1, &mine), (100, &elsewhere)] {
+            client(&addr).call("generate", json!([n, to])).unwrap();
+        }
+        e.rpc = Box::new(Deaf(client(&addr), false.into()));
+        step(&mut e, &v, pay(&elsewhere, COIN));
+        let s = step(&mut e, &v, Command::Confirm(pass("")));
+        assert!(!s.notice.unwrap().0 && !s.unsent);
+        let s = step(&mut e, &v, Command::Resend(s.sent[0].txid.clone()));
+        assert!(s.notice.as_ref().unwrap().0, "{:?}", s.notice);
+
+        let before = e.wallet.as_ref().unwrap().coins(&*e.rpc).unwrap();
+        client(&addr)
+            .call("generate", json!([1, elsewhere]))
+            .unwrap();
+        e.refresh();
+        assert_eq!(e.sent[0].state, SendState::Confirmed);
+        // Monnaie dépensée depuis : toujours confirmé. Pièces d'origine revenues : plus confirmé.
+        e.update_sent(&[]);
+        assert_eq!(e.sent[0].state, SendState::Confirmed);
+        e.update_sent(&before);
+        assert_eq!(e.sent[0].state, SendState::Waiting);
+        e.update_sent(&[]);
+        assert_eq!(e.sent[0].state, SendState::Likely);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn password_change_never_looks_failed_and_backups_are_recognised() {
+        let dir = temp_dir("empreinte");
+        let (mut e, v) = engine(&dir, "127.0.0.1:1");
+        step(&mut e, &v, Command::CreateWallet);
+        let first = dir.join("a.json");
+        assert!(!step(&mut e, &v, Command::Backup(first.clone())).backup_needed);
+        // Le journal ne peut plus être écrit.
+        std::fs::remove_file(e.log_path()).unwrap();
+        std::fs::create_dir(e.log_path()).unwrap();
+        let set = Command::SetPassword {
+            old: pass(""),
+            new: pass("un bon mot de passe"),
+        };
+        let s = step(&mut e, &v, set);
+        assert!(
+            s.notice.as_ref().unwrap().0 && s.backup_needed,
+            "{:?}",
+            s.notice
+        );
+        let mut w = e.fresh_wallet().unwrap();
+        w.unlock("un bon mot de passe").unwrap();
+        std::fs::remove_dir(e.log_path()).unwrap();
+        assert!(!step(&mut e, &v, Command::Backup(dir.join("b.json"))).backup_needed);
+
+        // Mot de passe changé par la ligne de commande.
+        let path = dir.join("wallet.json");
+        w.set_password(&path, "encore un autre").unwrap();
+        e.reload_wallet();
+        assert!(v.lock().unwrap().backup_needed);
+        assert!(!step(&mut e, &v, Command::Backup(dir.join("c.json"))).backup_needed);
+        // Ancienne sauvegarde remise en place, puis portefeuille neuf, dans le même dossier.
+        std::fs::copy(&first, &path).unwrap();
+        e.reload_wallet();
+        assert!(v.lock().unwrap().backup_needed);
+        assert!(!step(&mut e, &v, Command::Backup(dir.join("d.json"))).backup_needed);
+        std::fs::remove_file(&path).unwrap();
+        let (mut e, v) = engine(&dir, "127.0.0.1:1");
+        assert!(step(&mut e, &v, Command::CreateWallet).backup_needed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unexpected_stop_is_shown() {
+        let v = Mutex::new(View {
+            busy: true,
+            ..Default::default()
+        });
+        supervise(&v, || {
+            let _held = v.lock().unwrap();
+            panic!("essai");
+        });
+        let v = v.lock().unwrap();
+        assert!(!v.busy && matches!(v.wallet, WalletState::Error(_)));
     }
 
     fn pass(s: &str) -> Secret {

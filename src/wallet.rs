@@ -3,7 +3,7 @@
 
 use crate::address::{p2wpkh_address, p2wpkh_script, script_from_address};
 use crate::header::{hex_to_internal, internal_to_hex};
-use crate::mempool::DEFAULT_MIN_RELAY_FEE_PER_KB;
+use crate::mempool::{dust_threshold, DEFAULT_MIN_RELAY_FEE_PER_KB, MAX_STANDARD_TX_WEIGHT};
 use crate::mining::to_hex;
 use crate::params::{self, COIN};
 use crate::rpc_client::RpcClient;
@@ -29,6 +29,14 @@ const SIGHASH_ALL: u32 = 1;
 pub const KEYPOOL_SIZE: usize = 100;
 /// Avec un mot de passe, la réserve est complétée lors d'un envoi s'il en reste moins.
 const REFILL_BELOW: usize = 20;
+
+/// Refus net du nœud (`sendrawtransaction`), par opposition à une réponse perdue.
+pub const REFUSED: &str = "transaction refusée";
+const CHANGED: &str =
+    "un autre programme a modifié le portefeuille entre-temps : rien n'a été enregistré, recommencez";
+const NEW_KEYS: &str =
+    "attention : de nouvelles clés ont été ajoutées, vos sauvegardes ne les ont \
+                        pas. Refaites une sauvegarde de wallet.json\n";
 
 /// Accès au RPC du nœud (réel ou simulé en test).
 pub trait NodeRpc {
@@ -57,6 +65,9 @@ pub struct Wallet {
     /// Fichier de la version 2 : `retired` et `sealed_used` n'y étaient pas protégés.
     unbound: bool,
     lock: Option<Lock>,
+    /// Empreinte du fichier lu ou écrit en dernier (aucune : pas de fichier) : une version que ce
+    /// programme n'a pas lue n'est jamais écrasée.
+    on_disk: Option<[u8; 32]>,
 }
 
 /// N'affiche jamais les clés privées.
@@ -100,7 +111,7 @@ pub struct Draft {
     /// Monnaie rendue au portefeuille.
     pub change: i64,
     /// Clés du portefeuille quand l'envoi a été préparé, puis une fois envoyé.
-    base: (usize, usize),
+    base: (usize, String),
     after: Wallet,
 }
 
@@ -146,8 +157,37 @@ fn random_key() -> Result<SecretKey, String> {
     }
 }
 
+fn sha256(data: &[u8]) -> [u8; 32] {
+    Sha256::digest(data).into()
+}
+
 fn hash160(data: &[u8]) -> [u8; 20] {
     Ripemd160::digest(Sha256::digest(data)).into()
+}
+
+/// Réserve le portefeuille à ce programme (fenêtre ou ligne de commande), le temps d'une écriture.
+fn lock_file(path: &Path) -> Result<std::fs::File, String> {
+    let path = path.with_extension("json.lock");
+    let err = |e: std::io::Error| format!("{} : {e}", path.display());
+    let f = std::fs::File::create(&path).map_err(err)?;
+    for _ in 0..100 {
+        match f.try_lock() {
+            Ok(()) => return Ok(f),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(50))
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(err(e)),
+        }
+    }
+    Err("portefeuille occupé par un autre programme : réessayez".into())
+}
+
+/// Inscrit un nom de fichier neuf ou remplacé sur le disque, en cas de coupure de courant. Le
+/// fichier est déjà en place : un échec ne doit pas passer pour une écriture manquée.
+fn sync_dir(path: &Path) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+    }
 }
 
 /// Écrit `content` dans `path` en mode 600, par un fichier temporaire renommé (jamais à moitié écrit).
@@ -170,9 +210,12 @@ pub fn write_private(path: &Path, content: &[u8], create_new: bool) -> Result<()
             }
             _ => format!("{} : {e}", path.display()),
         })?;
-        f.write_all(content)
-            .and_then(|_| f.sync_all())
-            .map_err(|e| format!("{} : {e}", path.display()))?;
+        if let Err(e) = f.write_all(content).and_then(|_| f.sync_all()) {
+            // Créé à l'instant : coupé, il passerait pour un portefeuille.
+            let _ = std::fs::remove_file(path);
+            return Err(format!("{} : {e}", path.display()));
+        }
+        sync_dir(path);
         return Ok(());
     }
     let tmp = path.with_extension("json.tmp");
@@ -186,7 +229,9 @@ pub fn write_private(path: &Path, content: &[u8], create_new: bool) -> Result<()
     f.write_all(content)
         .and_then(|_| f.sync_all())
         .map_err(|e| format!("{} : {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{} : {e}", path.display()))
+    std::fs::rename(&tmp, path).map_err(|e| format!("{} : {e}", path.display()))?;
+    sync_dir(path);
+    Ok(())
 }
 
 /// `wallet new` : crée un portefeuille vide ; refuse d'écraser un fichier existant.
@@ -216,6 +261,7 @@ impl Wallet {
             sealed_used: 0,
             unbound: false,
             lock: None,
+            on_disk: None,
         };
         w.add_keys(keys);
         Ok(w)
@@ -230,7 +276,7 @@ impl Wallet {
 
     pub fn load(path: &Path, network: &str) -> Result<Wallet, String> {
         let raw = match std::fs::read(path) {
-            Ok(r) => r,
+            Ok(r) => Zeroizing::new(r),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Err(format!(
                     "aucun portefeuille, lancez wallet new ({})",
@@ -241,7 +287,9 @@ impl Wallet {
         };
         let v: Value = serde_json::from_slice(&raw)
             .map_err(|e| format!("{} illisible : {e}", path.display()))?;
-        Self::parse(&v, network).map_err(|e| format!("{} : {e}", path.display()))
+        let mut w = Self::parse(&v, network).map_err(|e| format!("{} : {e}", path.display()))?;
+        w.on_disk = Some(sha256(&raw));
+        Ok(w)
     }
 
     fn parse(v: &Value, network: &str) -> Result<Wallet, String> {
@@ -280,6 +328,7 @@ impl Wallet {
                 sealed_used,
                 unbound,
                 lock: Some(Lock::from_json(&v["lock"]).ok_or("protection illisible")?),
+                on_disk: None,
             });
         }
         let mut secrets = Vec::new();
@@ -372,7 +421,7 @@ impl Wallet {
         if check.keys != next.keys || !self.keys.iter().all(|k| check.keys.contains(k)) {
             return Err("vérification échouée : portefeuille inchangé".into());
         }
-        write_private(path, content.as_bytes(), false)?;
+        next.write(path, &content)?;
         *self = next;
         Ok(())
     }
@@ -411,6 +460,17 @@ impl Wallet {
         (self.used, self.public.len())
     }
 
+    /// Identifie les `n` premières clés et le mot de passe qui les protège (sans rien en révéler).
+    /// Vide s'il n'y a pas autant de clés.
+    pub fn fingerprint(&self, n: usize) -> String {
+        let Some(keys) = self.public.get(..n) else {
+            return String::new();
+        };
+        let mut data = self.lock.as_ref().map_or(vec![], |l| l.salt().to_vec());
+        data.extend(keys.iter().flat_map(|k| k.serialize()));
+        to_hex(&sha256(&data))
+    }
+
     /// Clés des adresses à montrer : données, sans l'ancienne réserve.
     pub fn given(&self) -> std::ops::Range<usize> {
         self.retired..self.used
@@ -418,7 +478,22 @@ impl Wallet {
 
     fn save(&mut self, path: &Path) -> Result<(), String> {
         let content = self.to_text()?;
-        write_private(path, content.as_bytes(), false)
+        self.write(path, &content)
+    }
+
+    fn write(&mut self, path: &Path, content: &str) -> Result<(), String> {
+        let _lock = lock_file(path)?;
+        let current = match std::fs::read(path) {
+            Ok(raw) => Some(sha256(&Zeroizing::new(raw))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("{} : {e}", path.display())),
+        };
+        if current != self.on_disk {
+            return Err(CHANGED.into());
+        }
+        write_private(path, content.as_bytes(), false)?;
+        self.on_disk = Some(sha256(content.as_bytes()));
+        Ok(())
     }
 
     /// Contenu du fichier ; les clés privées sont chiffrées de nouveau si elles sont connues.
@@ -486,7 +561,9 @@ impl Wallet {
         for chunk in hexes.chunks(crate::mining::MAX_LISTUNSPENT_SCRIPTS) {
             let list = rpc.call("listunspent", json!([chunk]))?;
             for c in list.as_array().ok_or("réponse listunspent invalide")? {
-                let value = c["value"].as_i64().ok_or("montant invalide")?;
+                let value = c["value"].as_i64();
+                let value = value.filter(|v| (0..=params::MAX_MONEY).contains(v));
+                let value = value.ok_or("réponse du nœud : montant invalide")?;
                 let script = c["script"]
                     .as_str()
                     .and_then(crate::mining::from_hex)
@@ -496,8 +573,8 @@ impl Wallet {
                 };
                 let txid = c["txid"]
                     .as_str()
-                    .filter(|t| t.len() == 64)
-                    .ok_or("txid invalide")?;
+                    .filter(|t| t.len() == 64 && crate::mining::from_hex(t).is_some())
+                    .ok_or("réponse du nœud : txid invalide")?;
                 coins.push(Coin {
                     outpoint: OutPoint {
                         txid: hex_to_internal(txid),
@@ -584,7 +661,14 @@ impl Wallet {
     ) -> Result<String, String> {
         let mut draft = self.prepare(rpc, dest, amount, fee_rate, &|_| false)?;
         self.finish(path, &mut draft)?;
-        broadcast(rpc, &draft.tx)
+        broadcast(rpc, &draft.tx).map_err(|e| match e.contains(REFUSED) {
+            true => format!("rien n'a été envoyé : {e}"),
+            false => format!(
+                "réponse du nœud perdue, l'envoi {} est peut-être parti : vérifiez le solde après \
+                 le prochain bloc avant de recommencer ({e})",
+                internal_to_hex(&draft.tx.txid())
+            ),
+        })
     }
 
     /// Prépare un envoi sans rien signer, enregistrer ni envoyer, et sans les pièces `reserved` (déjà
@@ -598,6 +682,13 @@ impl Wallet {
         reserved: &dyn Fn(&OutPoint) -> bool,
     ) -> Result<Draft, String> {
         let dest_script = script_from_address(dest)?;
+        let least = dust_threshold(&dest_script);
+        if amount < least {
+            return Err(format!(
+                "montant trop petit : au moins {}",
+                format_amount(least)
+            ));
+        }
         let rate = Self::fee_rate(rpc, fee_rate)?;
         let (mut coins, immature): (Vec<Coin>, Vec<Coin>) =
             self.coins(rpc)?.into_iter().partition(|c| c.spendable);
@@ -637,14 +728,32 @@ impl Wallet {
                 lock_time: 0,
             }
         };
-        let fee_for = |tx: &Transaction| ((tx.vsize() as i64) * rate + 999) / 1000;
+        // Toutes les entrées pèsent pareil : poids de `n` entrées sans refaire la transaction.
+        let weights = coins.first().map_or((0, 0), |c| {
+            let one = build(&[c], Some(0)).weight();
+            (one, build(&[c, c], Some(0)).weight() - one)
+        });
+        let weight = |n: usize| {
+            let longer_count = if n >= 0xfd { 8 } else { 0 };
+            weights.0 + (n - 1) * weights.1 + longer_count
+        };
+        let fee_for = |n: usize| ((weight(n).div_ceil(4) as i64) * rate + 999) / 1000;
+        let available: i64 = coins.iter().map(|c| c.value).sum();
         let mut chosen: Vec<&Coin> = Vec::new();
         let mut total = 0;
         let mut plan = None;
         for c in &coins {
+            let n = chosen.len() + 1;
+            if weight(n) > MAX_STANDARD_TX_WEIGHT && amount < available {
+                return Err(format!(
+                    "trop de petites pièces pour un seul envoi : au plus {} en une fois. Faites \
+                     plusieurs envois",
+                    format_amount(total - fee_for(n - 1))
+                ));
+            }
             chosen.push(c);
             total += c.value;
-            let fee = fee_for(&build(&chosen, Some(0)));
+            let fee = fee_for(n);
             if total >= amount + fee {
                 let change = total - amount - fee;
                 plan = Some(if change >= DUST { Some(change) } else { None });
@@ -652,7 +761,6 @@ impl Wallet {
             }
         }
         let Some(change) = plan else {
-            let available: i64 = coins.iter().map(|c| c.value).sum();
             let mut msg = format!(
                 "fonds insuffisants : {} disponible(s) pour {} plus les frais",
                 format_amount(available),
@@ -673,7 +781,7 @@ impl Wallet {
             amount,
             fee: total - amount - change.unwrap_or(0),
             change: change.unwrap_or(0),
-            base: self.key_counts(),
+            base: self.version(),
             after: if change.is_some() {
                 after
             } else {
@@ -682,12 +790,16 @@ impl Wallet {
         })
     }
 
+    fn version(&self) -> (usize, String) {
+        (self.used, self.fingerprint(self.public.len()))
+    }
+
     /// Signe l'envoi et enregistre la clé de la monnaie rendue : à faire avant `broadcast`. Refusé
     /// si le portefeuille a changé depuis `prepare` : cette clé a pu servir, ou une autre être
     /// ajoutée.
     pub fn finish(&mut self, path: &Path, draft: &mut Draft) -> Result<(), String> {
-        if self.key_counts() != draft.base {
-            return Err("le portefeuille a changé entre-temps : recommencez l'envoi".into());
+        if self.version() != draft.base {
+            return Err(CHANGED.into());
         }
         if self.is_locked() {
             return Err("portefeuille verrouillé : mot de passe attendu".into());
@@ -711,8 +823,12 @@ impl Wallet {
 
 /// Donne la transaction au nœud, qui la transmet aux autres ; renvoie son txid.
 pub fn broadcast(rpc: &dyn NodeRpc, tx: &Transaction) -> Result<String, String> {
-    let txid = rpc.call("sendrawtransaction", json!([to_hex(&tx.serialize(true))]))?;
     let expected = internal_to_hex(&tx.txid());
+    let txid = match rpc.call("sendrawtransaction", json!([to_hex(&tx.serialize(true))])) {
+        // Reçu une première fois, réponse perdue.
+        Err(e) if e.contains("txn-already-in-mempool") => return Ok(expected),
+        r => r?,
+    };
     match txid.as_str() {
         Some(t) if t == expected => Ok(expected),
         _ => Err(format!("réponse inattendue du nœud : {txid}")),
@@ -764,11 +880,10 @@ fn run_command_asking(
             if w.keypool_empty() {
                 unlock(&mut w)?;
             }
-            let addr = w.new_address(path)?;
-            let mut out = format!("{addr}\n");
-            if w.keypool_empty() {
-                out +=
-                    "attention : réserve de clés épuisée, refaites une sauvegarde de wallet.json\n";
+            let total = w.key_counts().1;
+            let mut out = format!("{}\n", w.new_address(path)?);
+            if w.key_counts().1 > total {
+                out += NEW_KEYS;
             }
             Ok(out)
         }
@@ -822,10 +937,19 @@ fn run_command_asking(
             };
             let mut w = Wallet::load(path, network)?;
             unlock(&mut w)?;
-            Ok(format!(
-                "envoyé, txid {}\n",
-                w.send(path, need_rpc()?, dest, amount, fee_rate)?
-            ))
+            let total = w.key_counts().1;
+            let sent = w.send(path, need_rpc()?, dest, amount, fee_rate);
+            // Même si l'envoi échoue ensuite : les clés, elles, sont enregistrées.
+            let warning = if w.key_counts().1 > total {
+                NEW_KEYS
+            } else {
+                ""
+            };
+            match sent {
+                Ok(txid) => Ok(format!("envoyé, txid {txid}\n{warning}")),
+                Err(e) if warning.is_empty() => Err(e),
+                Err(e) => Err(format!("{e}\n{warning}")),
+            }
         }
         _ => Err(USAGE.into()),
     }
@@ -1203,9 +1327,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Vider une adresse de minage : plus de mille récompenses dans un envoi que le nœud accepte.
+    /// Vider une adresse de minage : plus de mille récompenses dans un envoi que le nœud accepte ;
+    /// au-delà de la limite, le montant proposé passe.
     #[test]
-    fn a_thousand_rewards_fit_in_one_send() {
+    fn too_many_rewards_for_one_send_gives_the_largest_amount() {
         let dir = temp_dir("sweep");
         let path = dir.join("wallet.json");
         create_wallet(&path, "regtest").unwrap();
@@ -1213,7 +1338,7 @@ mod tests {
         w.new_address(&path).unwrap();
         w.set_password(&path, PASS).unwrap();
         let script = w.script(w.given().start);
-        let count = 1_400;
+        let count = 1_600;
         let mut coins = std::collections::HashMap::new();
         let list: Vec<Value> = (0..count)
             .map(|i| {
@@ -1235,20 +1360,24 @@ mod tests {
             sent: RefCell::new(vec![]),
         };
         let dest = w.new_address(&path).unwrap();
-        let amount = 50 * COIN * count as i64 - COIN / 100;
-        let mut d = w.prepare(&mock, &dest, amount, None, &|_| false).unwrap();
+        let ask = |amount| w.prepare(&mock, &dest, amount, None, &|_| false);
+        let all = 50 * COIN * count as i64;
+        let err = ask(all).err().unwrap();
+        assert!(err.contains("fonds insuffisants"), "{err}");
+        let err = ask(all - COIN / 100).err().unwrap();
+        let most = err.split("au plus ").nth(1).expect(&err);
+        let most = parse_amount(most.split(' ').next().unwrap()).unwrap();
+        assert!(ask(most + 1).is_err());
+        // Poids calculé et poids réel : mêmes frais, avant et après 253 entrées.
+        for n in [1, 2, 252, 253, 1_000] {
+            let d = ask(50 * COIN * n - COIN).unwrap();
+            assert_eq!((d.tx.inputs.len() as i64, d.fee), (n, d.tx.vsize() as i64));
+        }
+        let mut d = ask(most).unwrap();
+        assert!(d.tx.inputs.len() > 1_400 && d.tx.weight() <= MAX_STANDARD_TX_WEIGHT);
         w.finish(&path, &mut d).unwrap();
-        assert_eq!(d.tx.inputs.len(), count);
-        assert!(d.fee < COIN / 100, "{}", d.fee);
         let mut pool = crate::mempool::Mempool::new();
-        let start = std::time::Instant::now();
         pool.accept_tx(d.tx.clone(), &mut coins, 2_000, 0).unwrap();
-        println!(
-            "frais {} poids {} accepté en {:?}",
-            d.fee,
-            d.tx.weight(),
-            start.elapsed()
-        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1490,6 +1619,173 @@ mod tests {
             .unwrap()
             .unlock(PASS)
             .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// La fenêtre écrit pendant que la ligne de commande attend un mot de passe au clavier : rien
+    /// de ce qu'elle a enregistré n'est écrasé.
+    #[test]
+    fn two_programs_never_overwrite_each_other() {
+        let dir = temp_dir("deux");
+        let path = dir.join("wallet.json");
+        create_wallet(&path, "regtest").unwrap();
+        let other = |change: &dyn Fn(&mut Wallet)| {
+            let mut w = Wallet::load(&path, "regtest").unwrap();
+            change(&mut w);
+            std::fs::read(&path).unwrap()
+        };
+        let after = RefCell::new(vec![]);
+        let ask = |answer: &str, change: &dyn Fn(&mut Wallet)| {
+            if after.borrow().is_empty() {
+                *after.borrow_mut() = other(change);
+            }
+            Ok(Password::new(answer.into()))
+        };
+        // Premier mot de passe des deux côtés.
+        let set = |w: &mut Wallet| w.set_password(&path, PASS).unwrap();
+        let command = |args: &[&str], rpc, ask: &dyn Fn(&str) -> Result<Password, String>| {
+            run_command_asking(args, &path, "regtest", rpc, ask).unwrap_err()
+        };
+        let err = command(&["password"], None, &|_| ask("un autre mot de passe", &set));
+        assert_eq!(err, CHANGED);
+        assert_eq!(std::fs::read(&path).unwrap(), *after.borrow());
+
+        // Mot de passe changé pendant un envoi : l'ancien ne revient pas, rien n'est envoyé.
+        let mut w = Wallet::load(&path, "regtest").unwrap();
+        w.new_address(&path).unwrap();
+        let mock = MockNode {
+            unspent: json!([coin(&w, w.given().start, 5 * COIN, false, 3)]),
+            sent: RefCell::new(vec![]),
+        };
+        after.borrow_mut().clear();
+        let change = |w: &mut Wallet| {
+            w.unlock(PASS).unwrap();
+            w.set_password(&path, "encore un autre").unwrap();
+        };
+        let dest = crate::address::p2wpkh_address(&[9u8; 20]);
+        let err = command(&["send", &dest, "1"], Some(&mock), &|_| ask(PASS, &change));
+        assert_eq!(err, CHANGED);
+        assert_eq!(std::fs::read(&path).unwrap(), *after.borrow());
+        assert!(mock.sent.borrow().is_empty());
+
+        // Portefeuille retiré entre-temps : pas recréé en douce.
+        let mut w = Wallet::load(&path, "regtest").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(w.new_address(&path).is_err() && !path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn addresses_given_at_the_same_time_all_keep_their_key() {
+        let dir = temp_dir("meme-temps");
+        let path = dir.join("wallet.json");
+        create_wallet(&path, "regtest").unwrap();
+        let give = || -> Vec<String> {
+            let one = |_| run_command(&["address"], &path, "regtest", None).ok();
+            (0..80).filter_map(one).collect()
+        };
+        let given = std::thread::scope(|s| {
+            let threads = [s.spawn(give), s.spawn(give), s.spawn(give)];
+            threads.map(|t| t.join().unwrap()).concat()
+        });
+        let w = Wallet::load(&path, "regtest").unwrap();
+        let mut kept: Vec<String> = w.given().map(|i| w.address(i)).collect();
+        let mut given: Vec<&str> = given.iter().map(|a| a.lines().next().unwrap()).collect();
+        assert!(given.len() > KEYPOOL_SIZE.min(80));
+        (given.sort(), kept.sort());
+        assert_eq!(given, kept, "chaque adresse une seule fois, avec sa clé");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Dès que des clés hors des sauvegardes sont ajoutées, la ligne de commande le dit.
+    #[test]
+    fn command_line_tells_when_a_backup_is_outdated() {
+        let (dir, path, _) = protected("perimee");
+        let ask = |_: &str| Ok(Password::new(PASS.into()));
+        let w = Wallet::load(&path, "regtest").unwrap();
+        let mock = MockNode {
+            unspent: json!([coin(&w, 0, 5 * COIN, false, 3)]),
+            sent: RefCell::new(vec![]),
+        };
+        let dest = crate::address::p2wpkh_address(&[9u8; 20]);
+        let mut total = w.key_counts().1;
+        let mut warned = [0, 0];
+        for i in 0..230 {
+            let send = i < 130;
+            let args: &[&str] = if send {
+                &["send", &dest, "1"]
+            } else {
+                &["address"]
+            };
+            let out = run_command_asking(args, &path, "regtest", Some(&mock), &ask).unwrap();
+            let now = Wallet::load(&path, "regtest").unwrap().key_counts().1;
+            assert_eq!(out.contains(NEW_KEYS), now > total, "{i}");
+            warned[send as usize] += (now > total) as usize;
+            total = now;
+        }
+        assert!(warned[0] > 0 && warned[1] > 0, "{warned:?}");
+
+        // Le nœud refuse l'envoi qui a complété la réserve : l'avertissement reste.
+        let mut w = Wallet::load(&path, "regtest").unwrap();
+        while w.public.len() - w.used >= REFILL_BELOW {
+            w.new_address(&path).unwrap();
+        }
+        let node = Refusing(mock, "transaction refusée : essai");
+        let send = ["send", &dest, "1"];
+        let err = run_command_asking(&send, &path, "regtest", Some(&node), &ask).unwrap_err();
+        assert!(
+            err.contains("rien n'a été envoyé") && err.contains(NEW_KEYS),
+            "{err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Nœud qui répond une erreur à `sendrawtransaction`.
+    struct Refusing(MockNode, &'static str);
+
+    impl NodeRpc for Refusing {
+        fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+            match method {
+                "sendrawtransaction" => Err(self.1.into()),
+                _ => self.0.call(method, params),
+            }
+        }
+    }
+
+    #[test]
+    fn lost_answer_dust_and_absurd_answers_are_explained() {
+        let dir = temp_dir("reponses");
+        let path = dir.join("wallet.json");
+        create_wallet(&path, "regtest").unwrap();
+        let mut w = Wallet::load(&path, "regtest").unwrap();
+        w.new_address(&path).unwrap();
+        let good = coin(&w, 0, 5 * COIN, false, 3);
+        let node = |c: &Value, error| {
+            let mock = MockNode {
+                unspent: json!([c]),
+                sent: RefCell::new(vec![]),
+            };
+            Refusing(mock, error)
+        };
+        let dest = crate::address::p2wpkh_address(&[9u8; 20]);
+        let mut send = |n: &Refusing, v| w.send(&path, n, &dest, v, None);
+        let already = "transaction refusée : txn-already-in-mempool";
+        assert!(send(&node(&good, already), COIN).is_ok());
+        let err = send(&node(&good, "délai dépassé"), COIN).unwrap_err();
+        assert!(err.contains("peut-être parti"), "{err}");
+        let err = send(&node(&good, ""), DUST - 1).unwrap_err();
+        assert!(err.contains("trop petit"), "{err}");
+        for (field, bad) in [
+            ("txid", json!("\u{e9}".repeat(32))),
+            ("txid", json!("zz".repeat(32))),
+            ("value", json!(-1)),
+            ("value", json!(i64::MAX)),
+        ] {
+            let mut c = good.clone();
+            c[field] = bad;
+            let err = send(&node(&c, ""), COIN).unwrap_err();
+            assert!(err.contains("réponse du nœud"), "{err}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -148,7 +148,7 @@ fn is_standard_spk(spk: &[u8]) -> bool {
     false
 }
 
-fn dust_threshold(spk: &[u8]) -> i64 {
+pub(crate) fn dust_threshold(spk: &[u8]) -> i64 {
     if spk.first() == Some(&0x6a) {
         return 0;
     }

@@ -485,8 +485,8 @@ impl App {
 
     fn confirm_window(&mut self, ui: &mut egui::Ui, view: &View) {
         let Some(d) = &view.draft else {
-            // Parti, et non refusé pour une faute de frappe : le formulaire peut être vidé.
-            if std::mem::take(&mut self.confirmed) {
+            // Parti (ou peut-être parti) : le formulaire est vidé, pour ne pas payer deux fois.
+            if !view.busy && std::mem::take(&mut self.confirmed) && !view.unsent {
                 self.dest.clear();
                 self.amount.clear();
                 self.tab = Tab::History;
@@ -642,9 +642,15 @@ impl App {
                 let (color, text) = match s.state {
                     SendState::Waiting => (WARN, "En attente"),
                     SendState::Confirmed => (GOOD, "Confirmé"),
-                    SendState::Likely => (GOOD, "Probablement confirmé"),
+                    SendState::Likely => (WARN, "À vérifier"),
                 };
-                ui.colored_label(color, text);
+                let label = ui.colored_label(color, text);
+                if s.state == SendState::Likely {
+                    label.on_hover_text(
+                        "Ses pièces sont dépensées, sans doute par cet envoi, mais rien ne le \
+                         prouve d'ici. Demandez au destinataire avant de le refaire.",
+                    );
+                }
                 ui.label(RichText::new(format!("−{}", coins(s.amount))).strong());
                 ui.label("vers");
                 ui.monospace(short(&s.dest)).on_hover_text(&s.dest);
@@ -672,6 +678,7 @@ impl App {
             ui.set_width(560.0);
             ui.heading("Sauvegarder le portefeuille");
             ui.label("Copiez-le sur une clé USB, gardée ailleurs que près de l'ordinateur.");
+            muted(ui, "Sur le même disque que le portefeuille, une panne détruirait les deux.");
             if view.has_password {
                 ui.label("Le même mot de passe la protège : sans lui, elle ne sert à rien.");
             } else {
@@ -806,6 +813,32 @@ mod tests {
             h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
             h.step();
             assert!(h.state().0.is_empty(), "mot de passe revenu");
+        }
+    }
+
+    /// Le formulaire reste rempli si rien n'est parti, et se vide sinon.
+    #[test]
+    fn form_is_kept_only_when_nothing_was_sent() {
+        for unsent in [true, false] {
+            let view = Arc::new(Mutex::new(View {
+                wallet: WalletState::Ready,
+                busy: true,
+                ..Default::default()
+            }));
+            let conf = config(std::path::Path::new("/nulle-part"), "127.0.0.1:1");
+            let mut app = App::new(conf, view.clone(), std::sync::mpsc::channel().0);
+            (app.tab, app.confirmed) = (Tab::Send, true);
+            app.amount = "2,5".into();
+            let mut h = Harness::builder().build_ui_state(|ui, app: &mut App| app.draw(ui), app);
+            h.step();
+            assert_eq!(h.state().amount, "2,5", "réponse pas encore connue");
+            {
+                let mut v = view.lock().unwrap();
+                (v.busy, v.unsent) = (false, unsent);
+            }
+            h.step();
+            assert_eq!(h.state().amount.is_empty(), !unsent);
+            assert!((h.state().tab == Tab::History) != unsent);
         }
     }
 

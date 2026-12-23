@@ -95,7 +95,7 @@ fn usage() -> ! {
          [--stratum IP:PORT --payout ADRESSE --diff N --min-diff N]\n\
          \x20              [--listen IP:PORT] [--max-inbound N] [--peer IP:PORT]...\n\
          \x20       monnaie --mine-genesis --main|--regtest --time UNIX --message TEXTE\n\
-         \x20       monnaie wallet new|address|balance|send ADRESSE MONTANT [--fee-rate N] [--regtest] [--datadir D] [--rpc IP:PORT]"
+         \x20       monnaie wallet new|address|balance|password|send ADRESSE MONTANT [--fee-rate N] [--regtest] [--datadir D] [--rpc IP:PORT]"
     );
     std::process::exit(2)
 }
