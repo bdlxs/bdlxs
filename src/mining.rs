@@ -749,11 +749,35 @@ pub fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Chiffres hexadécimaux → octets. `None` pour tout le reste : le texte vient du réseau, et couper
+/// un caractère accentué en deux arrêterait le nœud.
 pub fn from_hex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if s.len() % 2 != 0 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     (0..s.len() / 2)
         .map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::from_hex;
+
+    #[test]
+    fn from_hex_refuses_anything_but_digit_pairs() {
+        assert_eq!(from_hex("00fFa1"), Some(vec![0, 0xff, 0xa1]));
+        assert_eq!(from_hex(""), Some(vec![]));
+        for bad in [
+            "a\u{e9}a",
+            "\u{e9}\u{e9}",
+            "\u{1f600}",
+            "+f",
+            "zz",
+            "0",
+            " 00 ",
+        ] {
+            assert_eq!(from_hex(bad), None, "{bad}");
+        }
+    }
 }
