@@ -451,7 +451,8 @@ fn generate(
         while !block.header.check_pow() {
             block.header.nonce = block.header.nonce.wrapping_add(1);
             if block.header.nonce == 0 {
-                block.header.time += 1;
+                // Tous les nonces essayés : heure et difficulté à jour.
+                block = block_from_template(&src.get_block_template()?, script);
             }
         }
         src.submit_block(&block)?;

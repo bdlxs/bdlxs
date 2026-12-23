@@ -66,6 +66,7 @@ pub fn open_node(dir: &Path) -> Result<LocalNode, String> {
     let utxo = UtxoDb::open(&dir.join("utxo.redb")).map_err(|e| format!("utxo.redb : {e}"))?;
     let mut headers = headers;
     reconcile_headers(&mut headers, &mut blocks, &utxo)?;
+    check_asert_history(&mut headers)?;
     let tree = crate::headertree::HeaderTree::from_store(&mut headers)
         .map_err(|e| format!("headers.dat : {e}"))?;
     Ok(LocalNode {
@@ -85,6 +86,27 @@ pub fn open_node(dir: &Path) -> Result<LocalNode, String> {
         peer_view: None,
         solo: true,
     })
+}
+
+/// Refuse une chaîne construite avec d'autres règles de difficulté (nœud mis à jour après
+/// l'activation, ou autre `--asert-height`) : il minerait à l'écart des autres.
+fn check_asert_history(headers: &mut HeaderStore) -> Result<(), String> {
+    use crate::pow::HeaderHistory;
+    let Some(activation) = crate::params::asert_height() else {
+        return Ok(());
+    };
+    for h in activation..=HeaderSink::height(headers) {
+        let header = HeaderHistory::header_at(headers, h);
+        let header = header.ok_or_else(|| format!("en-tête {h} illisible"))?;
+        if crate::consensus::required_bits(headers, h - 1, header.time) != header.bits {
+            return Err(format!(
+                "le bloc {h} ne suit pas la difficulté ASERT activée au bloc {activation} : \
+                 ces données viennent d'autres règles, repartir d'un dossier neuf \
+                 (garder wallet.json)"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Remet les en-têtes au niveau de l'UTXO après un arrêt brutal : en-têtes perdus (pas encore
@@ -315,6 +337,28 @@ mod tests {
         assert_eq!(tpl.bits, params::chain().start_bits);
         assert_eq!(tpl.version, 0x2000_0000);
         assert_eq!(tpl.coinbasevalue, 50 * params::COIN);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn data_built_with_other_difficulty_rules_is_refused() {
+        use crate::chainstate::{add_block, testutil::block_after};
+        let dir = temp_dir("otherrules");
+        {
+            let mut n = open_node(&dir).unwrap();
+            let mut tip = n.tree.active_tip();
+            for _ in 0..130 {
+                let b = block_after(&n, &tip, vec![], 1, 30);
+                tip = b.header.hash();
+                add_block(&mut n, b).unwrap();
+            }
+        }
+        params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(100)));
+        let err = open_node(&dir).err().expect("données refusées");
+        assert!(err.contains("bloc 101"), "{err}");
+        // Une activation encore à venir ne gêne pas.
+        params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(131)));
+        assert!(open_node(&dir).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -449,8 +449,8 @@ impl PoolState {
             .map(|cur| {
                 cur.previousblockhash != tpl.previousblockhash
                     || cur.height != tpl.height
-                    // Palier du secours : la même pointe demande une autre difficulté.
-                    || cur.bits != tpl.bits
+                    // Palier du secours : autre difficulté, ou au moins autre plage d'heures.
+                    || (cur.bits, cur.maxtime) != (tpl.bits, tpl.maxtime)
             })
             .unwrap_or(true);
         let refresh = new_tip || self.last_job_at.elapsed() >= refresh_every;
@@ -931,13 +931,13 @@ mod tests {
     #[test]
     fn rescue_step_sends_a_new_job_and_shares_stay_in_their_window() {
         use std::sync::atomic::{AtomicU32, Ordering};
-        struct Stepped(Arc<AtomicU32>);
+        struct Stepped(Arc<AtomicU32>, Arc<AtomicU32>);
         impl TemplateSource for Stepped {
             fn get_block_template(&mut self) -> Result<BlockTemplate, String> {
                 let mut tpl = test_tpl(1);
                 tpl.bits = self.0.load(Ordering::SeqCst);
                 tpl.target = compact_to_target(tpl.bits).unwrap();
-                tpl.maxtime = tpl.curtime + 10;
+                tpl.maxtime = tpl.curtime + self.1.load(Ordering::SeqCst);
                 Ok(tpl)
             }
             fn submit_block(&mut self, _: &Block) -> Result<(), String> {
@@ -945,7 +945,11 @@ mod tests {
             }
         }
         let bits = Arc::new(AtomicU32::new(0x1f00_ffff));
-        let mut pool = PoolState::new(test_cfg(1e-9, 1e-9), Box::new(Stepped(Arc::clone(&bits))));
+        let window = Arc::new(AtomicU32::new(5));
+        let mut pool = PoolState::new(
+            test_cfg(1e-9, 1e-9),
+            Box::new(Stepped(Arc::clone(&bits), Arc::clone(&window))),
+        );
         pool.refresh_job().unwrap();
         let hour = Duration::from_secs(3600);
         assert!(pool.poll_job(hour).unwrap().is_none());
@@ -953,6 +957,9 @@ mod tests {
         let (job, clean) = pool.poll_job(hour).unwrap().expect("nouveau palier");
         assert!(clean);
         assert_eq!(job.template.bits, 0x1f01_fffe);
+        // Cible déjà à la limite : mêmes bits, mais une nouvelle plage d'heures.
+        window.store(10, Ordering::SeqCst);
+        assert!(pool.poll_job(hour).unwrap().is_some());
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();

@@ -687,12 +687,23 @@ impl Protocol {
         now: Instant,
     ) -> Vec<Action> {
         let hash = b.header.hash();
+        let mut requested = false;
         for (pid, p) in self.peers.iter_mut() {
-            if p.in_flight.remove(&hash).is_some() && *pid == id {
-                p.last_block = now;
+            if p.in_flight.remove(&hash).is_some() {
+                requested = true;
+                if *pid == id {
+                    p.last_block = now;
+                }
             }
         }
         let mut n = node.lock().unwrap();
+        // Bloc jamais demandé, sur une branche plus faible que la nôtre : avec le secours, il a pu
+        // ne presque rien coûter. Si sa branche devient la meilleure, il sera demandé.
+        let work = n.tree.work(&b.header.prev_block);
+        let work = work.map(|w| w.add(crate::headertree::block_work(b.header.bits)));
+        if !requested && work.is_some_and(|w| Some(w) < n.tree.work(&n.tree.active_tip())) {
+            return self.request_blocks(&n, now);
+        }
         // Pas de priorité pour l'en-tête d'un bloc reçu, contrairement à un bloc miné ici.
         let full = n
             .tree
@@ -2144,5 +2155,36 @@ mod tests {
         }
         let n = a.node.lock().unwrap();
         assert!(n.tree.get(&good[2]).is_some() && n.tree.get(&best[4]).is_some());
+    }
+
+    #[test]
+    fn unrequested_block_of_a_weaker_branch_is_not_kept() {
+        let mut a = side("weakblock", 20);
+        let t = Instant::now();
+        handshake(&mut a, 1, "203.0.113.5:5000", t);
+        let (old, tip) = {
+            let n = a.node.lock().unwrap();
+            (
+                n.tree.active_hash_at(10).unwrap(),
+                n.tree.active_hash_at(19).unwrap(),
+            )
+        };
+        let (weak, rival) = {
+            let n = a.node.lock().unwrap();
+            (block_on(&n, &old, vec![], 7), block_on(&n, &tip, vec![], 7))
+        };
+        a.proto
+            .on_message(&a.node, 1, NetMsg::Block(weak.clone()), t);
+        a.proto
+            .on_message(&a.node, 1, NetMsg::Block(rival.clone()), t);
+        let n = a.node.lock().unwrap();
+        assert!(
+            !n.side_blocks.contains(&weak.header.hash()),
+            "jamais demandé, trop faible"
+        );
+        assert!(
+            n.side_blocks.contains(&rival.header.hash()),
+            "aussi fort que la pointe"
+        );
     }
 }

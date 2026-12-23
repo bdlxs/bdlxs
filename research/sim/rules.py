@@ -57,7 +57,7 @@ class Asert:
 
     def target(self, a):
         late = a.times[-1] - a.anchor_time - self.t * a.count
-        exp = (late << 16) // self.half
+        exp = abs(late << 16) // self.half * (1 if late >= 0 else -1)  # vers zéro
         shifts, frac = exp >> 16, exp & 0xFFFF
         factor = 65536 + (
             (195766423245049 * frac + 971821376 * frac**2 + 5127 * frac**3 + (1 << 47)) >> 48

@@ -12,6 +12,9 @@ pub fn block_reward(height: u32, fees: i64) -> i64 {
     params::block_subsidy(height) + fees
 }
 
+/// Un en-tête déjà accepté n'a pas pu être relu : erreur de disque, pas une faute du bloc.
+pub const UNREADABLE: &str = "header-unreadable";
+
 /// Point de départ de l'horaire ASERT : le dernier bloc avant l'activation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Anchor {
@@ -37,7 +40,7 @@ pub fn find_anchor<H: HeaderHistory>(history: &mut H, activation: u32) -> Option
     let anchor = Anchor {
         height,
         time: header.time,
-        bits: next_bits(history, height),
+        bits: lwma_bits(history, height)?, // rien n'est retenu après une lecture ratée
     };
     *LAST.lock().unwrap() = Some((hash, anchor));
     Some(anchor)
@@ -49,8 +52,13 @@ pub fn find_anchor<H: HeaderHistory>(history: &mut H, activation: u32) -> Option
 pub fn asert_bits(anchor: &Anchor, prev_height: u32, prev_time: u32, limit_bits: u32) -> u32 {
     let count = (prev_height - anchor.height) as i64;
     let late = prev_time as i64 - anchor.time as i64 - TARGET_SPACING as i64 * count;
-    // Exposant en virgule fixe (16 bits après la virgule), arrondi vers le bas.
-    let exp = (late << 16).div_euclid(params::ASERT_HALF_LIFE as i64);
+    aserti3_2d(anchor.bits, late, params::ASERT_HALF_LIFE, limit_bits)
+}
+
+/// Calcul d'aserti3-2d : `bits` × 2^(`late` / `half_life`), borné entre 1 et la limite.
+fn aserti3_2d(bits: u32, late: i64, half_life: u32, limit_bits: u32) -> u32 {
+    // Exposant en virgule fixe (16 bits après la virgule), arrondi vers zéro comme la référence.
+    let exp = (late << 16) / half_life as i64;
     let (shifts, frac) = (exp >> 16, (exp & 0xffff) as u128);
     // 65536 × 2^frac, par le polynôme d'aserti3-2d.
     let factor = 65_536
@@ -60,7 +68,7 @@ pub fn asert_bits(anchor: &Anchor, prev_height: u32, prev_time: u32, limit_bits:
             + (1 << 47))
             >> 48);
     let limit = U256::from_compact(limit_bits);
-    match U256::from_compact(anchor.bits).mul_shift(factor as u64, shifts - 16) {
+    match U256::from_compact(bits).mul_shift(factor as u64, shifts - 16) {
         Some(t) if t <= limit => t.max(U256([1, 0, 0, 0])).to_compact(),
         _ => limit_bits,
     }
@@ -105,7 +113,7 @@ pub fn required_bits_until<H: HeaderHistory>(
         .asert_anchor(activation)
         .zip(history.header_at(prev_height))
     else {
-        // En-tête illisible : cible nulle, qu'aucun bloc n'atteint, plutôt qu'une autre règle.
+        // En-tête illisible : cible nulle, qu'aucun bloc n'atteint (voir `UNREADABLE`).
         return (0, 0, u32::MAX);
     };
     let base = asert_bits(&anchor, prev_height, prev.time, limit);
@@ -126,25 +134,26 @@ pub fn required_bits_until<H: HeaderHistory>(
 /// intervalles, chacun plafonné à 6 × `TARGET_SPACING`. `start_bits` tant que la fenêtre
 /// n'est pas remplie ; jamais plus facile que `pow_limit_bits`.
 pub fn next_bits<H: HeaderHistory>(history: &mut H, prev_height: u32) -> u32 {
+    lwma_bits(history, prev_height).unwrap_or(params::chain().start_bits)
+}
+
+/// `None` si un en-tête de la fenêtre est illisible.
+fn lwma_bits<H: HeaderHistory>(history: &mut H, prev_height: u32) -> Option<u32> {
     let p = params::chain();
     let n = LWMA_WINDOW;
     if prev_height < n {
-        return p.start_bits;
+        return Some(p.start_bits);
     }
     let limit = U256::from_compact(p.pow_limit_bits);
     let t = TARGET_SPACING as i64;
     let k = (n as i64) * (n as i64 + 1) * t / 2;
     let first = prev_height - n;
-    let Some(start) = history.header_at(first) else {
-        return p.start_bits;
-    };
+    let start = history.header_at(first)?;
     let mut prev_time = start.time as i64;
     let mut weighted: i64 = 0;
     let mut avg_target = U256::ZERO;
     for (j, h) in (first + 1..=prev_height).enumerate() {
-        let Some(hdr) = history.header_at(h) else {
-            return p.start_bits;
-        };
+        let hdr = history.header_at(h)?;
         // Horodatages rendus croissants, pour qu'un bloc daté dans le passé ne compte pas
         // comme un intervalle négatif.
         let this_time = (hdr.time as i64).max(prev_time + 1);
@@ -157,14 +166,14 @@ pub fn next_bits<H: HeaderHistory>(history: &mut H, prev_height: u32) -> u32 {
     // next = avg × weighted / k, sans débordement : au-delà de la limite, on rend la limite.
     let scaled = avg_target.div_u64(k as u64);
     if scaled > limit.div_u64(weighted) {
-        return p.pow_limit_bits;
+        return Some(p.pow_limit_bits);
     }
     let next = scaled.mul_u64(weighted);
-    if next > limit {
+    Some(if next > limit {
         p.pow_limit_bits
     } else {
         next.to_compact()
-    }
+    })
 }
 
 /// Contrôles de l'en-tête du bloc `height` dans son contexte (`now` = heure locale, Unix).
@@ -178,7 +187,11 @@ pub fn check_header_contextual<H: HeaderHistory>(
         return Err("bad-version");
     }
     let prev = height.checked_sub(1).ok_or("bad-genesis")?;
-    if header.bits != required_bits(history, prev, header.time) {
+    let bits = required_bits(history, prev, header.time);
+    if bits == 0 {
+        return Err(UNREADABLE);
+    }
+    if header.bits != bits {
         return Err("bad-diffbits");
     }
     if !header.check_pow() {
@@ -536,6 +549,60 @@ mod tests {
                 r[6] as u32,
                 "{r:?}"
             );
+        }
+    }
+
+    #[test]
+    fn asert_matches_the_official_bitcoin_cash_vectors() {
+        let hex = |s: &str| u32::from_str_radix(s.trim_start_matches("0x"), 16).unwrap();
+        let mut n = 0;
+        for line in include_str!("../tests/data/bch_asert_vectors.txt").lines() {
+            if line.starts_with('#') {
+                continue;
+            }
+            let f: Vec<&str> = line.split(' ').collect();
+            let int = |i: usize| f[i].parse::<i128>().unwrap();
+            let late = int(4) - int(1) - 600 * (int(3) - int(0) + 1);
+            let got = aserti3_2d(hex(f[2]), late as i64, 172_800, 0x1d00_ffff);
+            assert_eq!(got, hex(f[5]), "{line}");
+            n += 1;
+        }
+        assert!(n > 500, "{n}");
+    }
+
+    /// Historique dont la lecture de l'en-tête `.1` échoue une fois.
+    struct Flaky(VecHistory, Option<u32>);
+    impl HeaderHistory for Flaky {
+        fn height(&self) -> u32 {
+            self.0.height()
+        }
+        fn header_at(&mut self, h: u32) -> Option<BlockHeader> {
+            if self.1 == Some(h) {
+                self.1 = None;
+                return None;
+            }
+            self.0.header_at(h)
+        }
+    }
+
+    #[test]
+    fn failed_read_gives_no_anchor_and_accuses_nobody() {
+        params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(151)));
+        let mut ok = history(200, 31, 0x1f00_ffff);
+        let time = ok.0[150].time + 60;
+        let want = next_bits(&mut ok, 150);
+        let good = next_header(&mut VecHistory(ok.0[..=150].to_vec()), time, 0x2000_0000);
+        // Dans la fenêtre de l'ancre, l'ancre elle-même.
+        for bad in [120, 150] {
+            let mut h = Flaky(VecHistory(ok.0[..=150].to_vec()), Some(bad));
+            // Bits retenus pour l'échec : ceux d'une autre ancre, pas encore en mémoire.
+            h.0 .0[150].nonce = 1_000 + bad;
+            assert_eq!(
+                check_header_contextual(&good, 151, &mut h, time),
+                Err(UNREADABLE),
+                "{bad}"
+            );
+            assert_eq!(required_bits(&mut h, 150, time), want, "{bad}");
         }
     }
 

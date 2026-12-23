@@ -99,7 +99,7 @@ Réseau : 1,1 TH/s de SHA-256d et, pour B, 10 kH/s de RandomX. Médianes ou moye
 | A ASERT 6 h + secours | 1.01 | 0.2 |
 | B LWMA | 1.12 | 0.2 |
 | B ASERT 3 h + secours | 1.05 | 0.2 |
-| B ASERT 3 h + secours, 6 max | 0.97 | 0.2 |
+| B ASERT 3 h + secours, 6 max | 0.96 | 0.2 |
 
 ## Chaîne privée sur SHA-256d seul : réussite en 6 h (au moins 10 blocs annulés)
 
