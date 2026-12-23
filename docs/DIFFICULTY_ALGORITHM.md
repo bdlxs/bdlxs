@@ -89,15 +89,33 @@ lui-même, pas de la hausse limitée.
   contient ce bloc, même si elle a moins de travail. Le nœud garde sa chaîne, et mine dessus, jusqu'à avoir tous les
   blocs de l'autre. Chaîne invalide : rien ne change. Bloc de sa propre chaîne : annule seulement un
   choix en attente.
-- Changement de chaîne coupé par un arrêt brutal : le nœud ne mine plus et n'accepte rien d'autre
-  avant d'avoir retrouvé la chaîne choisie ou son bloc définitif.
+- Un choix à la main est écrit sur le disque avant le changement de chaîne ; s'il ne peut pas l'être,
+  il est abandonné. Après un arrêt brutal, le nœud le reprend.
+- Bloc définitif absent de la chaîne du nœud (changement coupé, données de la chaîne effacées ou
+  restaurées d'une copie plus ancienne) : le nœud refait sa chaîne, mais ne mine pas et ne dépasse
+  pas la hauteur du bloc définitif avant de l'avoir retrouvé. Le journal le rappelle toutes les
+  10 minutes, et `monnaie chain list` affiche `"waiting_for_final": true`.
+- **S'il ne revient jamais** (plus aucun nœud n'a cette chaîne) : `monnaie chain list`, puis `monnaie
+  chain choose` avec le hash de la chaîne à garder, même si c'est déjà celle du nœud. Pour repartir de
+  zéro exprès, effacer aussi `final` avec les données de la chaîne, nœud arrêté.
+- **Deux nœuds séparés plus de 2 h, chacun avec des blocs que l'autre n'a pas** : chacun garde sa
+  chaîne. Celui qui refuse une chaîne plus lourde l'écrit dans son journal ; l'autre ne voit qu'une
+  chaîne plus légère et ne dit rien. Lancer `monnaie chain list` sur les deux, puis `chain choose` sur
+  celui qui doit changer (en général celui dont la chaîne a le moins de travail).
+- La protection doit être sur tous les nœuds du réseau : un nœud sans elle suit la chaîne la plus
+  lourde, même tardive, et se sépare de ceux qui la refusent.
 - Le journal avertit quand une chaîne plus lourde est refusée, et quand 10 blocs ou plus sont
   remplacés.
 - `python3 tests/e2e_split.py` (attaque, redémarrage, nœud isolé) et `python3 tests/e2e_choose.py`
-  (passage à la main sur une chaîne plus légère), sur de vrais nœuds.
+  (passage à la main sur une chaîne plus légère), sur de vrais nœuds ; `python3 tests/e2e_restore.py`
+  (données effacées, arrêts brutaux pendant un choix).
 
 Troisième relecture indépendante du 23/12/2026 : 7 défauts importants, surtout du choix manuel,
 corrigés avec un test pour chacun.
+
+Quatrième relecture du même jour : pas de contournement trouvé par un pair. Trois défauts corrigés avec
+leurs tests : arrêt du nœud sur un champ mal formé (aussi sur le réseau principal), nœud bloqué quand
+ses données sont plus anciennes que `final`, choix à la main écrit trop tard.
 
 `research/sim/hidden.py` avait comparé huit protections ([hidden.md](../research/sim/hidden.md)) :
 

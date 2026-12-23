@@ -220,8 +220,7 @@ impl TemplateSource for LocalTemplateSource {
         let (best, active) = (n.tree.best_tip(), n.tree.active_tip());
         if !n.tree.is_allowed(&active) {
             return Err(
-                "changement de chaîne interrompu : attente du bloc définitif ou de la chaîne \
-                 choisie (voir `monnaie chain`)"
+                "attente du bloc définitif ou de la chaîne choisie (voir `monnaie chain list`)"
                     .into(),
             );
         }
@@ -592,6 +591,9 @@ pub(crate) fn dispatch_rpc(
             let max = params_val[0].as_u64().unwrap_or(10).min(1_000) as usize;
             Ok(json!({
                 "final": last.map(|h| internal_to_hex(&h)),
+                "final_height": last.map(|_| n.tree.final_height()),
+                // Vrai : pas de minage avant de l'avoir retrouvé.
+                "waiting_for_final": last.is_some_and(|h| !n.tree.is_active(&h)),
                 "chosen": n.tree.chosen().map(|h| internal_to_hex(&h)),
                 "chains": n.tree.tips(max).into_iter().map(|t| json!({
                     "hash": internal_to_hex(&t.hash),
@@ -612,14 +614,26 @@ pub(crate) fn dispatch_rpc(
             let hash = params_val[0].as_str().and_then(crate::finality::parse_hash);
             let hash = hash.ok_or("hash de bloc attendu")?;
             let mut n = node.lock().unwrap();
-            if !n.tree.choose(&hash) {
+            let LocalNode { finality, tree, .. } = &mut *n;
+            let last = tree.final_block().map(|h| (h, tree.final_height()));
+            let chosen = tree.chosen();
+            if !tree.choose(&hash) {
                 return Err("bloc inconnu ou invalide".into());
+            }
+            // Écrit d'abord : après un arrêt brutal au milieu, le nœud reprend ce choix.
+            if let Err(e) = finality.save(tree) {
+                tree.restore_final(last, chosen);
+                return Err(format!("choix abandonné, impossible de l'écrire : {e}"));
+            }
+            #[cfg(test)]
+            if let Some(f) = &n.finality.before_switch {
+                f();
             }
             crate::chainstate::retry(&mut n);
             let LocalNode { finality, tree, .. } = &mut *n;
-            finality
-                .save(tree)
-                .map_err(|e| format!("choix pris en compte, mais perdu au redémarrage : {e}"))?;
+            if let Err(e) = finality.save(tree) {
+                eprintln!("chaîne choisie pas enregistrée, nouvel essai plus tard : {e}");
+            }
             Ok(json!({
                 "tip": internal_to_hex(&n.tree.active_tip()),
                 "done": n.tree.is_active(&hash),

@@ -21,6 +21,8 @@ use crate::headertree::HeaderTree;
 const MAX_STEP: Duration = Duration::from_secs(60);
 /// Heures d'arrivée écrites au plus à ce rythme : un arrêt brutal n'en perd pas plus.
 const SAVE_EVERY: Duration = Duration::from_secs(60);
+/// Rappel au plus à ce rythme tant que le bloc définitif manque.
+const REMIND_EVERY: Duration = Duration::from_secs(600);
 
 pub struct Finality {
     file: PathBuf,
@@ -33,6 +35,10 @@ pub struct Finality {
     saved: (Option<Hash256>, Option<Hash256>),
     last_save: Option<Instant>,
     write_failed: bool,
+    last_reminder: Option<Instant>,
+    /// Appelé par `choosechain` entre l'écriture du choix et le changement de chaîne.
+    #[cfg(test)]
+    pub(crate) before_switch: Option<Box<dyn Fn() + Send>>,
 }
 
 impl Finality {
@@ -46,13 +52,19 @@ impl Finality {
             saved: (None, None),
             last_save: None,
             write_failed: false,
+            last_reminder: None,
+            #[cfg(test)]
+            before_switch: None,
         };
         if crate::params::max_split().is_none() {
             return f;
         }
+        let mut height = 0;
         match std::fs::read_to_string(&f.file) {
             Ok(text) => {
-                if f.parse(&text).is_none() {
+                if let Some(h) = f.parse(&text) {
+                    height = h;
+                } else {
                     eprintln!(
                         "ATTENTION : {} illisible, plus aucun bloc n'est définitif",
                         f.file.display()
@@ -69,27 +81,28 @@ impl Finality {
             ),
         }
         f.seen.retain(|(h, _)| tree.is_active(h));
-        tree.restore_final(f.saved.0, f.saved.1);
-        if let Some(h) = f.saved.0.filter(|h| !tree.is_active(h)) {
-            eprintln!(
-                "ATTENTION : bloc définitif {} absent de la chaîne du nœud (changement de chaîne \
-                 interrompu ?). Pas de minage avant de l'avoir retrouvé ; voir `monnaie chain`",
-                internal_to_hex(&h)
-            );
+        for (_, at) in &mut f.seen {
+            *at = (*at).min(f.clock);
         }
+        tree.restore_final(f.saved.0.map(|h| (h, height)), f.saved.1);
         if let Some(h) = f.saved.1 {
             eprintln!("chaîne choisie en attente : {}", internal_to_hex(&h));
         }
         f
     }
 
-    /// Une ligne par donnée ; la dernière, `end`, montre que le fichier est entier.
-    fn parse(&mut self, text: &str) -> Option<()> {
+    /// Une ligne par donnée ; la dernière, `end`, montre que le fichier est entier. Rend la hauteur
+    /// du bloc définitif (0 sans lui).
+    fn parse(&mut self, text: &str) -> Option<u32> {
         let mut ended = false;
+        let mut height = 0;
         for line in text.lines() {
             let words: Vec<&str> = line.split_whitespace().collect();
             match words[..] {
-                ["final", h] => self.saved.0 = Some(parse_hash(h)?),
+                ["final", h, at] => {
+                    self.saved.0 = Some(parse_hash(h)?);
+                    height = at.parse().ok()?;
+                }
                 ["chosen", h] => self.saved.1 = Some(parse_hash(h)?),
                 ["clock", s] => self.clock = Duration::from_secs(s.parse().ok()?),
                 ["seen", h, s] => {
@@ -100,7 +113,7 @@ impl Finality {
                 _ => return None,
             }
         }
-        ended.then_some(())
+        ended.then_some(height)
     }
 
     /// À appeler régulièrement ; `connected` : au moins un pair est là.
@@ -113,7 +126,7 @@ impl Finality {
             .map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
         self.last = Some(now);
         if connected {
-            self.clock += step.min(MAX_STEP);
+            self.clock = self.clock.saturating_add(step.min(MAX_STEP));
         }
         while self.seen.back().is_some_and(|(h, _)| !tree.is_active(h)) {
             self.seen.pop_back();
@@ -140,6 +153,7 @@ impl Finality {
         if let Some(hash) = old {
             tree.raise_final(&hash);
         }
+        self.remind(tree, now);
         let state = (tree.final_block(), tree.chosen());
         let due = self
             .last_save
@@ -153,14 +167,35 @@ impl Finality {
         }
     }
 
+    /// Signale que le bloc définitif manque (données plus anciennes que `final`, changement de
+    /// chaîne interrompu), et comment en sortir s'il ne revient pas.
+    fn remind(&mut self, tree: &HeaderTree, now: Instant) {
+        let Some(last) = tree.final_block().filter(|h| !tree.is_active(h)) else {
+            self.last_reminder = None;
+            return;
+        };
+        let recent = |t: Instant| now.saturating_duration_since(t) < REMIND_EVERY;
+        if !self.last_reminder.is_some_and(recent) {
+            self.last_reminder = Some(now);
+            eprintln!(
+                "ATTENTION : pas de minage avant d'avoir retrouvé le bloc définitif {} (hauteur \
+                 {}). S'il ne revient pas : `monnaie chain list`, puis `monnaie chain choose` avec \
+                 la chaîne à garder",
+                internal_to_hex(&last),
+                tree.final_height()
+            );
+        }
+    }
+
     /// Écrit l'état sur le disque, fichier entier ou rien.
     pub fn save(&mut self, tree: &HeaderTree) -> std::io::Result<()> {
         let state = (tree.final_block(), tree.chosen());
         let mut text = String::new();
-        for (name, hash) in [("final", state.0), ("chosen", state.1)] {
-            if let Some(h) = hash {
-                text += &format!("{name} {}\n", internal_to_hex(&h));
-            }
+        if let Some(h) = state.0 {
+            text += &format!("final {} {}\n", internal_to_hex(&h), tree.final_height());
+        }
+        if let Some(h) = state.1 {
+            text += &format!("chosen {}\n", internal_to_hex(&h));
         }
         text += &format!("clock {}\n", self.clock.as_secs());
         for (h, at) in &self.seen {
@@ -489,7 +524,12 @@ mod tests {
         assert_eq!(n.tree.final_block(), Some(ours));
         rival(&mut n, g(), 8);
         wait(&mut n, &mut t, 300, true);
-        assert_eq!(n.tree.active_tip(), g(), "rien d'autre n'est accepté");
+        assert_eq!(
+            n.utxo.height(),
+            4,
+            "rien d'autre à la hauteur du bloc définitif"
+        );
+        assert_eq!(n.tree.final_block(), Some(ours));
         let node = Arc::new(Mutex::new(n));
         let mut src = LocalTemplateSource::new(Arc::clone(&node));
         assert!(src.get_block_template().is_err());
@@ -525,10 +565,23 @@ mod tests {
         let node = Arc::new(Mutex::new(n));
         let arg = json!([internal_to_hex(&theirs)]);
         assert!(dispatch_rpc("choosechain", &arg, &node).is_err());
-        let mut n = node.lock().unwrap();
-        assert_eq!(n.tree.active_tip(), theirs);
         let text = || std::fs::read_to_string(dir.join("final")).unwrap();
-        assert!(text().contains(&internal_to_hex(&ours)));
+        {
+            // Un choix qui serait perdu au redémarrage n'est pas appliqué.
+            let mut n = node.lock().unwrap();
+            assert_eq!((n.tree.chosen(), n.tree.final_block()), (None, Some(ours)));
+            assert!(retry(&mut n).is_none());
+            assert_eq!((n.tree.active_tip(), n.tree.best_tip()), (ours, ours));
+            assert!(text().contains(&internal_to_hex(&ours)));
+        }
+        std::fs::remove_dir(dir.join("final.tmp")).unwrap();
+        assert_eq!(rpc_choose(&node, &theirs)["done"], true);
+        let mut n = node.lock().unwrap();
+        // Échec après le changement : écrit au passage suivant.
+        std::fs::create_dir(dir.join("final.tmp")).unwrap();
+        let theirs = grow(&mut n, theirs, 1, 9)[0];
+        wait(&mut n, &mut t, 123, true);
+        assert!(!text().contains(&format!("final {}", internal_to_hex(&theirs))));
         std::fs::remove_dir(dir.join("final.tmp")).unwrap();
         wait(&mut n, &mut t, 2, true);
         assert!(text().contains(&format!("final {}", internal_to_hex(&theirs))));
@@ -574,6 +627,159 @@ mod tests {
         assert!(crate::chainstate::missing_on_branch(&n, &theirs, 9).is_empty());
         let more = heads(&mut n, theirs, 2, 9)[1].header.hash();
         assert!(crate::chainstate::missing_on_branch(&n, &more, 9).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Arrêt brutal juste après un changement choisi à la main : `final` tel qu'il était pendant.
+    #[test]
+    fn choice_is_on_disk_before_the_switch() {
+        let dir = temp_dir("final-order");
+        let (mut n, _) = settled(&dir, &mut Instant::now());
+        let old: Vec<Block> = (1..=5)
+            .map(|h| Block::parse(&n.blocks.get(h).unwrap().unwrap()).unwrap())
+            .collect();
+        let theirs = rival(&mut n, g(), 3); // plus légère
+        let during = Arc::new(Mutex::new(String::new()));
+        let (file, copy) = (dir.join("final"), Arc::clone(&during));
+        n.finality.before_switch = Some(Box::new(move || {
+            *copy.lock().unwrap() = std::fs::read_to_string(&file).unwrap();
+        }));
+        let node = Arc::new(Mutex::new(n));
+        assert_eq!(rpc_choose(&node, &theirs)["done"], true);
+        drop(node);
+        let during = during.lock().unwrap().clone();
+        assert!(during.contains(&format!("chosen {}", internal_to_hex(&theirs))));
+        std::fs::write(dir.join("final"), during).unwrap();
+
+        let mut n = open_node(&dir).unwrap();
+        assert_eq!(
+            (n.tree.chosen(), n.tree.final_block()),
+            (None, Some(theirs))
+        );
+        for b in old {
+            let _ = add_block(&mut n, b); // un pair garde l'ancienne chaîne, plus lourde
+        }
+        assert_eq!(n.tree.active_tip(), theirs);
+        let node = Arc::new(Mutex::new(n));
+        LocalTemplateSource::new(node).get_block_template().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Données de chaîne effacées, `final` gardé : le nœud refait sa chaîne bloc par bloc, même
+    /// quand le bloc définitif est plus loin que les en-têtes gardés hors chaîne.
+    #[test]
+    fn older_chain_data_catch_up_step_by_step() {
+        let (dir, fresh) = (temp_dir("final-old"), temp_dir("final-old2"));
+        let mut n = open_node(&dir).unwrap();
+        let ours = *grow(&mut n, g(), 60, 1).last().unwrap();
+        wait(&mut n, &mut Instant::now(), 123, true);
+        let blocks: Vec<Block> = (1..=60)
+            .map(|h| Block::parse(&n.blocks.get(h).unwrap().unwrap()).unwrap())
+            .collect();
+        drop(n);
+        drop(open_node(&fresh).unwrap());
+        std::fs::copy(dir.join("final"), fresh.join("final")).unwrap();
+        for headers_first in [false, true] {
+            let mut n = open_node(&fresh).unwrap();
+            n.tree.set_max_side(20);
+            let start = n.utxo.height() as usize;
+            if headers_first {
+                for b in &blocks[start..] {
+                    n.tree
+                        .accept_header(b.header, crate::consensus::now())
+                        .unwrap();
+                }
+                assert_eq!(n.tree.best_tip(), ours);
+            }
+            let node = Arc::new(Mutex::new(n));
+            let end = if headers_first { 60 } else { 30 };
+            for (i, b) in blocks[start..end].iter().enumerate() {
+                let mut src = LocalTemplateSource::new(Arc::clone(&node));
+                assert!(src.get_block_template().is_err(), "pas de minage avant");
+                let mut n = node.lock().unwrap();
+                add_block(&mut n, b.clone()).unwrap();
+                assert_eq!(n.utxo.height() as usize, start + i + 1);
+            }
+            let list = dispatch_rpc("getchains", &json!([]), &node).unwrap();
+            assert_eq!(list["waiting_for_final"], end < 60);
+            assert_eq!(list["final_height"], 60);
+        }
+        let node = Arc::new(Mutex::new(open_node(&fresh).unwrap()));
+        assert_eq!(node.lock().unwrap().tree.active_tip(), ours);
+        LocalTemplateSource::new(node).get_block_template().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&fresh);
+    }
+
+    /// Le bloc définitif n'existe plus chez personne : l'opérateur garde la chaîne du nœud.
+    #[test]
+    fn way_out_when_the_final_block_is_lost() {
+        let (dir, fresh) = (temp_dir("final-lost"), temp_dir("final-lost2"));
+        drop(settled(&dir, &mut Instant::now()));
+        drop(open_node(&fresh).unwrap());
+        std::fs::copy(dir.join("final"), fresh.join("final")).unwrap();
+        let mut n = open_node(&fresh).unwrap();
+        let theirs = rival(&mut n, g(), 8);
+        assert_eq!(n.utxo.height(), 4);
+        let node = Arc::new(Mutex::new(n));
+        rpc_choose(&node, &theirs);
+        assert_eq!(node.lock().unwrap().tree.active_tip(), theirs);
+        LocalTemplateSource::new(node).get_block_template().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&fresh);
+    }
+
+    #[test]
+    fn interrupted_switch_returns_to_a_lighter_final_block() {
+        let dir = temp_dir("final-lighter");
+        let mut n = open_node(&dir).unwrap();
+        let theirs = rival(&mut n, g(), 8);
+        let ours = heads(&mut n, g(), 5, 1);
+        let last = ours[4].header.hash();
+        n.tree.restore_final(Some((last, 5)), None);
+        for b in ours {
+            assert_eq!(n.tree.active_tip(), theirs);
+            let _ = add_block(&mut n, b);
+        }
+        assert_eq!((n.tree.active_tip(), n.utxo.tip()), (last, last));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_long_pause_counts_for_one_minute() {
+        let dir = temp_dir("final-pause");
+        let mut n = open_node(&dir).unwrap();
+        let mut t = Instant::now();
+        grow(&mut n, g(), 5, 1);
+        wait(&mut n, &mut t, 2, true);
+        t += Duration::from_secs(36_000); // machine en veille
+        wait(&mut n, &mut t, 100, true);
+        assert_eq!(n.tree.final_block(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn absurd_times_do_not_stop_the_node() {
+        let dir = temp_dir("final-absurd");
+        let mut t = Instant::now();
+        let mut n = open_node(&dir).unwrap();
+        let ours = *grow(&mut n, g(), 5, 1).last().unwrap();
+        wait(&mut n, &mut t, 1, true);
+        drop(n);
+        // Arrivée plus tard que l'horloge : ramenée à elle.
+        let tip = internal_to_hex(&ours);
+        std::fs::write(
+            dir.join("final"),
+            format!("clock 10\nseen {tip} 99999999\nend\n"),
+        )
+        .unwrap();
+        let mut n = open_node(&dir).unwrap();
+        wait(&mut n, &mut t, 123, true);
+        assert_eq!(n.tree.final_block(), Some(ours));
+        drop(n);
+        std::fs::write(dir.join("final"), format!("clock {}\nend\n", u64::MAX)).unwrap();
+        let mut n = open_node(&dir).unwrap();
+        wait(&mut n, &mut t, 3, true);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

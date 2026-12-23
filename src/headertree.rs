@@ -93,6 +93,8 @@ pub struct HeaderTree {
     leaf_scans: usize,
     /// Bloc que la meilleure chaîne doit contenir (voir `finality`).
     last_final: Option<Hash256>,
+    /// Sa hauteur, connue même quand son en-tête manque.
+    final_height: u32,
     /// Bloc choisi à la main, pas encore sur la chaîne active (en-tête peut-être inconnu).
     chosen: Option<Hash256>,
     /// Dernier avertissement sur une branche refusée.
@@ -139,6 +141,7 @@ impl HeaderTree {
             weakest: None,
             leaf_scans: 0,
             last_final: None,
+            final_height: 0,
             chosen: None,
             refusal_warned: None,
         }
@@ -195,7 +198,7 @@ impl HeaderTree {
         if self.last_final == Some(hash) {
             self.choose_best(); // il manquait (voir `restore_final`)
         } else if work > self.entries[&self.best].work {
-            if !self.is_allowed(&hash) {
+            if !self.may_follow(&hash) {
                 self.warn_refused(height);
                 return hash;
             }
@@ -214,6 +217,16 @@ impl HeaderTree {
         self.last_final
     }
 
+    pub fn final_height(&self) -> u32 {
+        self.final_height
+    }
+
+    /// Rend définitif `hash` (connu).
+    fn set_final(&mut self, hash: Hash256) {
+        self.last_final = Some(hash);
+        self.final_height = self.entries[&hash].height;
+    }
+
     /// `hash` est sur la chaîne active.
     pub fn is_active(&self, hash: &Hash256) -> bool {
         self.height_of(hash)
@@ -229,12 +242,21 @@ impl HeaderTree {
             .is_some_and(|h| self.ancestor(hash, h) == Some(last))
     }
 
-    /// La branche de `hash` écarte le bloc définitif. Faux si celui-ci est encore inconnu.
+    /// La chaîne peut passer par `hash` : branche permise ou, tant que l'en-tête du bloc définitif
+    /// manque (données plus anciennes que lui), branche encore plus basse que lui. Ne suffit pas
+    /// pour miner : voir `is_allowed`.
+    pub fn may_follow(&self, hash: &Hash256) -> bool {
+        match self.last_final {
+            Some(f) if !self.entries.contains_key(&f) => {
+                self.height_of(hash).is_some_and(|h| h < self.final_height)
+            }
+            _ => self.is_allowed(hash),
+        }
+    }
+
+    /// La branche de `hash` écarte le bloc définitif.
     pub fn is_refused(&self, hash: &Hash256) -> bool {
-        self.last_final
-            .is_some_and(|f| self.entries.contains_key(&f))
-            && !self.is_allowed(hash)
-            && !self.leads_to_chosen(hash)
+        !self.may_follow(hash) && !self.leads_to_chosen(hash)
     }
 
     pub fn chosen(&self) -> Option<Hash256> {
@@ -249,12 +271,14 @@ impl HeaderTree {
         })
     }
 
-    /// Au démarrage : bloc définitif et choix en attente, dont les en-têtes peuvent manquer si un
-    /// changement de chaîne a été interrompu. Rien n'est alors permis avant de les retrouver.
-    pub fn restore_final(&mut self, last: Option<Hash256>, chosen: Option<Hash256>) {
-        self.last_final = last;
+    /// Remet le bloc définitif (hash, hauteur) et le choix en attente gardés sur le disque. Leurs
+    /// en-têtes peuvent manquer : changement de chaîne interrompu, ou données plus anciennes.
+    pub fn restore_final(&mut self, last: Option<(Hash256, u32)>, chosen: Option<Hash256>) {
+        self.last_final = last.map(|(h, _)| h);
+        self.final_height = last.map_or(0, |(_, h)| h);
         self.chosen = chosen;
         self.apply_chosen();
+        self.choose_best();
     }
 
     /// Rend définitif `hash`, de la chaîne active, sans jamais revenir en arrière.
@@ -264,7 +288,7 @@ impl HeaderTree {
             None => self.height_of(hash) > Some(0),
         };
         if newer && self.is_active(hash) {
-            self.last_final = Some(*hash);
+            self.set_final(*hash);
             if !self.is_allowed(&self.best) {
                 self.warn_refused(self.entries[&self.best].height);
             }
@@ -286,7 +310,7 @@ impl HeaderTree {
         }
         self.chosen = None;
         if self.last_final.is_some_and(|f| !self.is_active(&f)) {
-            self.last_final = Some(*hash); // changement interrompu : on reste ici
+            self.set_final(*hash); // changement interrompu : on reste ici
             self.choose_best();
         }
         true
@@ -301,7 +325,7 @@ impl HeaderTree {
         self.chosen = None;
         let higher = |f: Hash256| self.is_active(&f) && self.height_of(&f) >= self.height_of(&c);
         if !self.last_final.is_some_and(higher) {
-            self.last_final = Some(c);
+            self.set_final(c);
         }
         self.choose_best();
     }
@@ -757,7 +781,7 @@ impl HeaderTree {
         for (h, e) in &self.entries {
             let b = &self.entries[&best];
             let first = best != active && e.work == b.work && e.seq < b.seq;
-            if !e.invalid && (e.work > b.work || first) && self.is_allowed(h) {
+            if !e.invalid && (e.work > b.work || first) && self.may_follow(h) {
                 best = *h;
             }
         }
@@ -773,7 +797,7 @@ impl HeaderTree {
             // À travail égal, la chaîne connectée l'emporte sur des en-têtes sans blocs.
             if *tip != self.best
                 && self.entries[tip].work == self.entries[&self.best].work
-                && self.is_allowed(tip)
+                && self.may_follow(tip)
             {
                 self.best = *tip;
                 follow(&self.entries, &mut self.best_chain, *tip);
