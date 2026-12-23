@@ -142,6 +142,42 @@ impl U256 {
         U256(res)
     }
 
+    /// `self × rhs × 2^shift`, arrondi vers le bas. `None` si le résultat dépasse 256 bits.
+    pub fn mul_shift(self, rhs: u64, shift: i64) -> Option<Self> {
+        let low = self.mul_u64(rhs);
+        let carry =
+            self.0
+                .iter()
+                .fold(0u128, |c, limb| (*limb as u128 * rhs as u128 + c) >> 64) as u64;
+        if shift >= 0 {
+            if carry != 0 || (low != U256::ZERO && low.bits() as i64 + shift > 256) {
+                return None;
+            }
+            let mut r = low;
+            r.shl_bits(shift.min(256) as usize);
+            return Some(r);
+        }
+        let right = shift.unsigned_abs().min(320) as usize;
+        let mut r = low;
+        r.shr_bits(right);
+        // La retenue est le mot de poids 2^256.
+        let high = if right >= 64 {
+            let mut h = U256([carry, 0, 0, 0]);
+            let up = 256 - right.min(256);
+            h.shl_bits(up);
+            if right > 256 {
+                h.shr_bits(right - 256);
+            }
+            h
+        } else {
+            if carry >> right != 0 {
+                return None;
+            }
+            U256([0, 0, 0, if right == 0 { 0 } else { carry << (64 - right) }])
+        };
+        Some(r.add(high))
+    }
+
     pub fn not(self) -> Self {
         U256([!self.0[0], !self.0[1], !self.0[2], !self.0[3]])
     }
@@ -208,6 +244,13 @@ impl PartialOrd for U256 {
 pub trait HeaderHistory {
     fn height(&self) -> u32;
     fn header_at(&mut self, height: u32) -> Option<BlockHeader>;
+    /// Ancre ASERT de cette branche, pour une activation au bloc `activation`.
+    fn asert_anchor(&mut self, activation: u32) -> Option<crate::consensus::Anchor>
+    where
+        Self: Sized,
+    {
+        crate::consensus::find_anchor(self, activation)
+    }
     fn median_time_past(&mut self, height: u32) -> u32 {
         let count = (height + 1).min(11);
         let mut times = Vec::with_capacity(count as usize);
@@ -248,5 +291,22 @@ mod tests {
             assert_eq!(u.to_compact(), bits);
             assert_eq!(compact_to_target(bits).unwrap(), u.to_be_bytes());
         }
+    }
+
+    #[test]
+    fn mul_shift_handles_every_size() {
+        let one = U256([1, 0, 0, 0]);
+        let top = U256([0, 0, 0, 1 << 63]);
+        assert_eq!(one.mul_shift(3, 4), Some(U256([48, 0, 0, 0])));
+        assert_eq!(one.mul_shift(3, -1), Some(one));
+        assert_eq!(top.mul_shift(1, 1), None);
+        assert_eq!(top.mul_shift(4, 0), None);
+        assert_eq!(top.mul_shift(131_072, -17), Some(top));
+        assert_eq!(top.mul_shift(131_072, -16), None);
+        assert_eq!(top.mul_shift(1 << 63, -64), Some(U256([0, 0, 0, 1 << 62])));
+        assert_eq!(top.mul_shift(1 << 63, -318), Some(one));
+        assert_eq!(top.mul_shift(1 << 63, -319), Some(U256::ZERO));
+        assert_eq!(top.mul_shift(1, 300), None);
+        assert_eq!(U256::ZERO.mul_shift(5, 300), Some(U256::ZERO));
     }
 }

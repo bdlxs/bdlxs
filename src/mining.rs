@@ -2,7 +2,7 @@
 //! et source locale branchée sur le nœud.
 
 use crate::block::{merkle_root, Block};
-use crate::consensus::{block_reward, next_bits};
+use crate::consensus::{block_reward, required_bits_until};
 use crate::header::{compact_to_target, internal_to_hex, sha256d, Hash256};
 use crate::mempool::Mempool;
 use crate::params;
@@ -36,6 +36,8 @@ pub struct BlockTemplate {
     pub height: u32,
     pub curtime: u32,
     pub mintime: u32,
+    /// Dernière heure de bloc pour laquelle `bits` est exigé (`u32::MAX` : toujours).
+    pub maxtime: u32,
     pub bits: u32,
     pub target: [u8; 32], // big-endian
     pub coinbasevalue: i64,
@@ -242,7 +244,8 @@ impl TemplateSource for LocalTemplateSource {
         let curtime = now.max(mtp + 1);
 
         let version = params::VERSION_TOP_BITS as i32;
-        let bits = next_bits(&mut n.headers, prev_h);
+        // Avec le secours (ASERT), `bits` ne vaut que pour une plage d'heures.
+        let (bits, from, until) = required_bits_until(&mut n.headers, prev_h, curtime);
         let target = compact_to_target(bits).ok_or("bits invalide")?;
 
         let selected = n.mempool.select_for_block(
@@ -276,7 +279,8 @@ impl TemplateSource for LocalTemplateSource {
             previousblockhash: prev_hash,
             height,
             curtime,
-            mintime: mtp + 1,
+            mintime: from.max(mtp + 1),
+            maxtime: until,
             bits,
             target,
             coinbasevalue,
@@ -343,6 +347,9 @@ pub fn template_to_json(t: &BlockTemplate) -> Value {
         "bits": format!("{:08x}", t.bits),
         "height": t.height,
     });
+    if t.maxtime != u32::MAX {
+        obj["maxtime"] = json!(t.maxtime);
+    }
     if let Some(ref wc) = t.default_witness_commitment {
         obj["default_witness_commitment"] = json!(to_hex(wc));
     }

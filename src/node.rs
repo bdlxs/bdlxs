@@ -319,6 +319,52 @@ mod tests {
     }
 
     #[test]
+    fn late_template_uses_the_rescue_and_its_block_is_accepted() {
+        use crate::chainstate::{add_block, testutil::block_after};
+        params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(5)));
+        let dir = temp_dir("asert");
+        let (node, mut src) = source(&dir);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as u32;
+        {
+            // 150 blocs trop rapides : ASERT durcit. Le dernier date de 25 minutes.
+            let mut n = node.lock().unwrap();
+            n.solo = true;
+            let mut tip = n.tree.active_tip();
+            let old = now - 1500 - 150 - n.tree.get(&tip).unwrap().time;
+            for i in 0..150 {
+                let dt = if i == 0 { old } else { 1 };
+                let b = block_after(&n, &tip, vec![], 1, dt);
+                tip = b.header.hash();
+                add_block(&mut n, b).unwrap();
+            }
+        }
+        let tpl = src.get_block_template().unwrap();
+        let mut n = node.lock().unwrap();
+        let prev = crate::pow::HeaderHistory::header_at(&mut n.headers, 150).unwrap();
+        let base = crate::consensus::required_bits(&mut n.headers, 150, prev.time + 60);
+        drop(n);
+        assert_ne!(tpl.bits, base, "la cible doit être plus facile");
+        assert_eq!(
+            (tpl.mintime, tpl.maxtime),
+            (prev.time + 1201, prev.time + 1799)
+        );
+        let good = mine_block(&mut src, 1);
+        // Le même bloc daté d'avant le palier est refusé.
+        let mut early = good.clone();
+        early.header.time = tpl.mintime - 1;
+        while !early.header.check_pow() {
+            early.header.nonce += 1;
+        }
+        let err = src.submit_block(&early).unwrap_err();
+        assert!(err.contains("bad-diffbits"), "{err}");
+        src.submit_block(&good).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn template_waits_for_best_known_chain() {
         // Un pair a montré un en-tête de plus de travail dont le bloc n'est pas encore là :
         // pas de template (on minerait sur une pointe dépassée), quel que soit le mode.

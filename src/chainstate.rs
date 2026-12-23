@@ -724,10 +724,21 @@ pub(crate) mod testutil {
 
     /// Bloc valide au-dessus de `parent` (connu de l'arbre du nœud), marqué `tag`.
     pub fn block_on(n: &LocalNode, parent: &Hash256, txs: Vec<Transaction>, tag: u8) -> Block {
+        block_after(n, parent, txs, tag, 60)
+    }
+
+    /// Comme `block_on`, daté `dt` secondes après son parent.
+    pub fn block_after(
+        n: &LocalNode,
+        parent: &Hash256,
+        txs: Vec<Transaction>,
+        tag: u8,
+        dt: u32,
+    ) -> Block {
         let p = *n.tree.get(parent).unwrap();
         let height = n.tree.height_of(parent).unwrap() + 1;
         let mut hist = BranchHistory::new(&n.tree, *parent);
-        let bits = crate::consensus::next_bits(&mut hist, height - 1);
+        let bits = crate::consensus::required_bits(&mut hist, height - 1, p.time + dt);
         let mut all = vec![coinbase(height, 50 * params::COIN, tag)];
         all.extend(txs);
         let mut b = Block {
@@ -735,7 +746,7 @@ pub(crate) mod testutil {
                 version: 0x2000_0000,
                 prev_block: *parent,
                 merkle_root: [0; 32],
-                time: p.time + 60,
+                time: p.time + dt,
                 bits,
                 nonce: 0,
             },

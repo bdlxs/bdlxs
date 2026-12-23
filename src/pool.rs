@@ -446,7 +446,12 @@ impl PoolState {
         let new_tip = self
             .current_template
             .as_ref()
-            .map(|cur| cur.previousblockhash != tpl.previousblockhash || cur.height != tpl.height)
+            .map(|cur| {
+                cur.previousblockhash != tpl.previousblockhash
+                    || cur.height != tpl.height
+                    // Palier du secours : la même pointe demande une autre difficulté.
+                    || cur.bits != tpl.bits
+            })
             .unwrap_or(true);
         let refresh = new_tip || self.last_job_at.elapsed() >= refresh_every;
         if !refresh {
@@ -526,6 +531,13 @@ impl PoolState {
         }
         let ntime = u32::from_str_radix(ntime_hex, 16).map_err(|_| "bad-ntime")?;
         let nonce = u32::from_str_radix(nonce_hex, 16).map_err(|_| "bad-nonce")?;
+        // Hors de ces heures, le bloc exigerait une autre difficulté : le nœud le refuserait.
+        if job.template.maxtime != u32::MAX
+            && !(job.template.mintime..=job.template.maxtime).contains(&ntime)
+        {
+            self.accounting.record_rejected(&miner);
+            return Err("time-out-of-range".into());
+        }
         let mut cb_raw = Vec::with_capacity(job.coinb1.len() + 8 + job.coinb2.len());
         cb_raw.extend_from_slice(&job.coinb1);
         cb_raw.extend_from_slice(&session_job.extranonce1);
@@ -907,11 +919,56 @@ mod tests {
             height: 10,
             curtime: 1_700_000_000,
             mintime: 1_699_999_000,
+            maxtime: u32::MAX,
             bits: 0x207f_ffff,
             target: compact_to_target(0x207f_ffff).unwrap(),
             coinbasevalue: 50 * crate::params::COIN,
             default_witness_commitment: None,
             transactions: vec![],
+        }
+    }
+
+    #[test]
+    fn rescue_step_sends_a_new_job_and_shares_stay_in_their_window() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        struct Stepped(Arc<AtomicU32>);
+        impl TemplateSource for Stepped {
+            fn get_block_template(&mut self) -> Result<BlockTemplate, String> {
+                let mut tpl = test_tpl(1);
+                tpl.bits = self.0.load(Ordering::SeqCst);
+                tpl.target = compact_to_target(tpl.bits).unwrap();
+                tpl.maxtime = tpl.curtime + 10;
+                Ok(tpl)
+            }
+            fn submit_block(&mut self, _: &Block) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let bits = Arc::new(AtomicU32::new(0x1f00_ffff));
+        let mut pool = PoolState::new(test_cfg(1e-9, 1e-9), Box::new(Stepped(Arc::clone(&bits))));
+        pool.refresh_job().unwrap();
+        let hour = Duration::from_secs(3600);
+        assert!(pool.poll_job(hour).unwrap().is_none());
+        bits.store(0x1f01_fffe, Ordering::SeqCst);
+        let (job, clean) = pool.poll_job(hour).unwrap().expect("nouveau palier");
+        assert!(clean);
+        assert_eq!(job.template.bits, 0x1f01_fffe);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let writer: SharedWriter = Arc::new(Mutex::new(listener.accept().unwrap().0));
+        let sid = pool.add_session(writer, "a.w".into(), vec![0x51], [0, 0, 0, 1]);
+        let id = pool.sessions[&sid].jobs.keys().next().unwrap().clone();
+        let t = test_tpl(1);
+        for (time, ok) in [
+            (t.mintime - 1, false),
+            (t.mintime, true),
+            (t.curtime + 10, true),
+            (t.curtime + 11, false),
+        ] {
+            let time = format!("{time:08x}");
+            let r = pool.submit_session_share(sid, &id, "00000007", &time, "00000000", None);
+            assert_eq!(r == Err("time-out-of-range".into()), !ok, "{time} {r:?}");
         }
     }
 
@@ -1191,6 +1248,7 @@ mod tests {
             height: 2_600_001,
             curtime: 1_700_000_000,
             mintime: 1_699_999_000,
+            maxtime: u32::MAX,
             bits: 0x207f_ffff,
             target: compact_to_target(0x207f_ffff).unwrap(),
             coinbasevalue: 625_000_000,
@@ -1288,6 +1346,7 @@ mod tests {
             height: 4_600_000,
             curtime: 1_700_000_000,
             mintime: 1_699_999_000,
+            maxtime: u32::MAX,
             bits: 0x207f_ffff,
             target: compact_to_target(0x207f_ffff).unwrap(),
             coinbasevalue: 625_000_000,
@@ -1377,6 +1436,7 @@ mod tests {
             height: 2_600_001,
             curtime: 1_700_000_000,
             mintime: 1_699_999_000,
+            maxtime: u32::MAX,
             bits: 0x207f_ffff,
             target: compact_to_target(0x207f_ffff).unwrap(),
             coinbasevalue: 625_000_000,

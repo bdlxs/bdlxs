@@ -91,7 +91,7 @@ fn run_node(a: NodeArgs) {
 
 fn usage() -> ! {
     eprintln!(
-        "usage : monnaie --node [--regtest] [--datadir DOSSIER] [--rpc-listen IP:PORT] \
+        "usage : monnaie --node [--regtest [--asert-height N]] [--datadir DOSSIER] [--rpc-listen IP:PORT] \
          [--stratum IP:PORT --payout ADRESSE --diff N --min-diff N]\n\
          \x20              [--listen IP:PORT] [--max-inbound N] [--peer IP:PORT]...\n\
          \x20       monnaie --mine-genesis --main|--regtest --time UNIX --message TEXTE\n\
@@ -160,6 +160,7 @@ fn main() {
     }
     let mut a = NodeArgs::default();
     let mut network = params::Network::Main;
+    let mut asert_height: Option<u32> = None;
     let mut mine_genesis = false;
     let mut time: Option<u32> = None;
     let mut message: Option<String> = None;
@@ -175,6 +176,12 @@ fn main() {
             "--node" => a.node = true,
             "--regtest" => network = params::Network::Regtest,
             "--main" => network = params::Network::Main,
+            "--asert-height" => {
+                asert_height = Some(val("--asert-height").parse().unwrap_or_else(|_| {
+                    eprintln!("--asert-height attend une hauteur de bloc");
+                    usage()
+                }))
+            }
             "--mine-genesis" => mine_genesis = true,
             "--message" => message = Some(val("--message")),
             "--time" => {
@@ -211,6 +218,10 @@ fn main() {
         }
     }
     params::select(network);
+    if let Some(Err(e)) = asert_height.map(params::set_asert_height) {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
     if mine_genesis {
         match (time, message) {
             (Some(t), Some(m)) => run_mine_genesis(network, t, &m),

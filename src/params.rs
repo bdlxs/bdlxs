@@ -103,6 +103,39 @@ pub fn chain() -> &'static ChainParams {
     params_for(*SELECTED.get().unwrap_or(&default))
 }
 
+/// Hauteur du premier bloc soumis à ASERT + secours. Règle à l'essai : `None` sur le réseau
+/// principal, quoi qu'il arrive ; en regtest, choisie au démarrage (`--asert-height`).
+pub fn asert_height() -> Option<u32> {
+    #[cfg(test)]
+    if let Some(h) = TEST_ASERT_HEIGHT.with(|c| c.get()) {
+        return Some(h);
+    }
+    match chain().network {
+        Network::Main => None,
+        Network::Regtest => REGTEST_ASERT_HEIGHT.get().copied(),
+    }
+}
+
+static REGTEST_ASERT_HEIGHT: OnceLock<u32> = OnceLock::new();
+
+/// Active ASERT en regtest à partir du bloc `height` (au moins 1). Refusé ailleurs.
+pub fn set_asert_height(height: u32) -> Result<(), &'static str> {
+    if chain().network != Network::Regtest {
+        return Err("--asert-height n'existe qu'en --regtest");
+    }
+    if height == 0 {
+        return Err("--asert-height commence à 1");
+    }
+    let _ = REGTEST_ASERT_HEIGHT.set(height);
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Activation propre à un test (chaque test a son fil).
+    pub static TEST_ASERT_HEIGHT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
 // --- Monnaie ----------------------------------------------------------------------------------
 pub const COIN: i64 = 100_000_000;
 pub const MAX_MONEY: i64 = 210_240_000 * COIN;
@@ -110,6 +143,12 @@ pub const MAX_MONEY: i64 = 210_240_000 * COIN;
 // --- Consensus --------------------------------------------------------------------------------
 pub const TARGET_SPACING: u32 = 60;
 pub const LWMA_WINDOW: u32 = 60;
+/// ASERT : retard sur l'horaire (secondes) qui double la cible.
+pub const ASERT_HALF_LIFE: u32 = 3_600;
+/// Secours : au-delà de ce temps depuis le bloc précédent, la cible double…
+pub const RESCUE_START: u32 = 1_200;
+/// … puis double encore à chaque fois que ce temps s'écoule.
+pub const RESCUE_STEP: u32 = 600;
 pub const HALVING_INTERVAL: u32 = 2_102_400;
 pub const COINBASE_MATURITY: u32 = 100;
 pub const MAX_FUTURE_BLOCK_TIME: u32 = 600;

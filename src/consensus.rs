@@ -1,14 +1,125 @@
 //! Règles de consensus de la monnaie : version des blocs, difficulté LWMA-1 réajustée à
-//! chaque bloc, horodatage, BIP34 et récompense.
+//! chaque bloc (ou ASERT + secours, à l'essai en regtest), horodatage, BIP34 et récompense.
 
 use crate::block::Block;
-use crate::header::BlockHeader;
+use crate::header::{BlockHeader, Hash256};
 use crate::params::{self, LWMA_WINDOW, MAX_FUTURE_BLOCK_TIME, TARGET_SPACING};
 use crate::pow::{HeaderHistory, U256};
+use std::sync::Mutex;
 
 /// Récompense maximale du bloc `height` : subvention + frais.
 pub fn block_reward(height: u32, fees: i64) -> i64 {
     params::block_subsidy(height) + fees
+}
+
+/// Point de départ de l'horaire ASERT : le dernier bloc avant l'activation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Anchor {
+    pub height: u32,
+    pub time: u32,
+    /// Difficulté que LWMA donnait au premier bloc ASERT.
+    pub bits: u32,
+}
+
+/// Ancre de la branche `history` pour une activation au bloc `activation`.
+pub fn find_anchor<H: HeaderHistory>(history: &mut H, activation: u32) -> Option<Anchor> {
+    // Le hash du bloc d'ancrage engage tout ce qui le précède : le calcul est refait seulement
+    // quand on change de branche avant l'activation.
+    static LAST: Mutex<Option<(Hash256, Anchor)>> = Mutex::new(None);
+    let height = activation.checked_sub(1)?;
+    let header = history.header_at(height)?;
+    let hash = header.hash();
+    if let Some((h, a)) = *LAST.lock().unwrap() {
+        if h == hash {
+            return Some(a);
+        }
+    }
+    let anchor = Anchor {
+        height,
+        time: header.time,
+        bits: next_bits(history, height),
+    };
+    *LAST.lock().unwrap() = Some((hash, anchor));
+    Some(anchor)
+}
+
+/// ASERT (aserti3-2d de Bitcoin Cash, demi-vie d'une heure) : cible du bloc qui suit celui de
+/// hauteur `prev_height`, daté `prev_time`, avant secours. Elle ne dépend que du retard ou de
+/// l'avance de la chaîne sur son horaire depuis l'ancre.
+pub fn asert_bits(anchor: &Anchor, prev_height: u32, prev_time: u32, limit_bits: u32) -> u32 {
+    let count = (prev_height - anchor.height) as i64;
+    let late = prev_time as i64 - anchor.time as i64 - TARGET_SPACING as i64 * count;
+    // Exposant en virgule fixe (16 bits après la virgule), arrondi vers le bas.
+    let exp = (late << 16).div_euclid(params::ASERT_HALF_LIFE as i64);
+    let (shifts, frac) = (exp >> 16, (exp & 0xffff) as u128);
+    // 65536 × 2^frac, par le polynôme d'aserti3-2d.
+    let factor = 65_536
+        + ((195_766_423_245_049 * frac
+            + 971_821_376 * frac * frac
+            + 5_127 * frac * frac * frac
+            + (1 << 47))
+            >> 48);
+    let limit = U256::from_compact(limit_bits);
+    match U256::from_compact(anchor.bits).mul_shift(factor as u64, shifts - 16) {
+        Some(t) if t <= limit => t.max(U256([1, 0, 0, 0])).to_compact(),
+        _ => limit_bits,
+    }
+}
+
+/// Nombre de doublements de la cible, `elapsed` secondes après le bloc précédent.
+fn rescue_doublings(elapsed: u32) -> u32 {
+    match elapsed.checked_sub(params::RESCUE_START) {
+        None | Some(0) => 0,
+        Some(late) => 1 + late / params::RESCUE_STEP,
+    }
+}
+
+/// Secours : cible `bits` rendue plus facile quand aucun bloc ne vient.
+pub fn rescue_bits(bits: u32, elapsed: u32, limit_bits: u32) -> u32 {
+    let n = rescue_doublings(elapsed);
+    if n == 0 {
+        return bits;
+    }
+    match U256::from_compact(bits).mul_shift(1, n as i64) {
+        Some(t) if t <= U256::from_compact(limit_bits) => t.to_compact(),
+        _ => limit_bits,
+    }
+}
+
+/// Bits exigés du bloc qui suit `prev_height` s'il est daté de `time`.
+pub fn required_bits<H: HeaderHistory>(history: &mut H, prev_height: u32, time: u32) -> u32 {
+    required_bits_until(history, prev_height, time).0
+}
+
+/// Comme `required_bits`, avec les heures (comprises) entre lesquelles ces bits restent exigés.
+pub fn required_bits_until<H: HeaderHistory>(
+    history: &mut H,
+    prev_height: u32,
+    time: u32,
+) -> (u32, u32, u32) {
+    let limit = params::chain().pow_limit_bits;
+    let Some(activation) = params::asert_height().filter(|a| prev_height + 1 >= *a) else {
+        return (next_bits(history, prev_height), 0, u32::MAX);
+    };
+    let Some((anchor, prev)) = history
+        .asert_anchor(activation)
+        .zip(history.header_at(prev_height))
+    else {
+        // En-tête illisible : cible nulle, qu'aucun bloc n'atteint, plutôt qu'une autre règle.
+        return (0, 0, u32::MAX);
+    };
+    let base = asert_bits(&anchor, prev_height, prev.time, limit);
+    let elapsed = time.saturating_sub(prev.time);
+    let bits = rescue_bits(base, elapsed, limit);
+    let at = |n: u32| {
+        let after = params::RESCUE_START.saturating_add(n.saturating_mul(params::RESCUE_STEP));
+        prev.time.saturating_add(after)
+    };
+    match rescue_doublings(elapsed) {
+        0 => (bits, 0, at(0)),
+        1 => (bits, at(0).saturating_add(1), at(1) - 1),
+        n => (bits, at(n - 1), at(n) - 1),
+    }
 }
 
 /// Bits du bloc qui suit `prev_height` : LWMA-1 (zawy12) sur les `LWMA_WINDOW` derniers
@@ -67,7 +178,7 @@ pub fn check_header_contextual<H: HeaderHistory>(
         return Err("bad-version");
     }
     let prev = height.checked_sub(1).ok_or("bad-genesis")?;
-    if header.bits != next_bits(history, prev) {
+    if header.bits != required_bits(history, prev, header.time) {
         return Err("bad-diffbits");
     }
     if !header.check_pow() {
@@ -150,7 +261,7 @@ mod tests {
             prev_block: hist.0[prev as usize].hash(),
             merkle_root: [7; 32],
             time,
-            bits: next_bits(hist, prev),
+            bits: required_bits(hist, prev, time),
             nonce: 0,
         };
         while !h.check_pow() {
@@ -394,5 +505,84 @@ mod tests {
         );
         let good = block(&set, vec![coinbase(102, 1), spend(vec![])]);
         assert!(set.connect_block(&good, 102).is_ok());
+    }
+
+    #[test]
+    fn asert_matches_the_simulator() {
+        let raw = include_str!("../tests/data/asert_vectors.json");
+        let rows: Vec<Vec<i64>> = serde_json::from_str::<serde_json::Value>(raw)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                let r = r.as_array().unwrap();
+                r.iter().map(|x| x.as_i64().unwrap()).collect()
+            })
+            .collect();
+        assert!(rows.len() > 300);
+        for r in rows {
+            let anchor = Anchor {
+                height: 500,
+                time: 1_800_000_000,
+                bits: r[1] as u32,
+            };
+            let time = (1_800_000_000 + 60 * r[2] + r[3]) as u32;
+            let base = asert_bits(&anchor, 500 + r[2] as u32, time, r[0] as u32);
+            assert_eq!(base, r[4] as u32, "{r:?}");
+            let elapsed = r[5].max(0) as u32;
+            assert_eq!(
+                rescue_bits(base, elapsed, r[0] as u32),
+                r[6] as u32,
+                "{r:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn asert_starts_at_its_height_only() {
+        let bits = 0x1e00_ffff;
+        let mut hist = history(200, 30, bits); // deux fois trop vite
+        let lwma: Vec<u32> = (100..=200).map(|h| next_bits(&mut hist, h)).collect();
+        params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(151)));
+        let time = |h: u32| T0 + h * 30 + 60;
+        for h in 100..150 {
+            assert_eq!(required_bits(&mut hist, h, time(h)), lwma[h as usize - 100]);
+        }
+        // Premier bloc ASERT : même difficulté que LWMA, puis elle suit l'horaire.
+        assert_eq!(required_bits(&mut hist, 150, time(150)), lwma[50]);
+        let (a, b) = (lwma[50], required_bits(&mut hist, 200, time(200)));
+        assert!(target(b) < target(a), "25 min d'avance : plus dur");
+        assert!(target(b) > target(a).div_u64(2));
+        // Hors du test, rien n'est actif.
+        params::TEST_ASERT_HEIGHT.with(|c| c.set(None));
+        assert_eq!(required_bits(&mut hist, 200, time(200)), lwma[100]);
+    }
+
+    #[test]
+    fn rescue_window_matches_the_bits() {
+        params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(101)));
+        let mut hist = history(120, TARGET_SPACING, 0x1f00_ffff);
+        let prev = hist.0[120].time;
+        let base = required_bits(&mut hist, 120, prev + 1);
+        for after in [0, 1, 1200, 1201, 1799, 1800, 2399, 2400, 7000] {
+            let (bits, from, to) = required_bits_until(&mut hist, 120, prev + after);
+            assert!((from..=to).contains(&(prev + after)));
+            assert_eq!(required_bits(&mut hist, 120, to), bits, "{after}");
+            assert_ne!(required_bits(&mut hist, 120, to + 1), bits, "{after}");
+            if from > 0 {
+                assert_eq!(required_bits(&mut hist, 120, from), bits, "{after}");
+                assert_ne!(required_bits(&mut hist, 120, from - 1), bits, "{after}");
+            }
+        }
+        let late = target(required_bits(&mut hist, 120, prev + 1800));
+        assert_eq!(late, target(base).mul_u64(4));
+        // Un en-tête qui prend le secours trop tôt est refusé.
+        let mut h = next_header(&mut hist, prev + 60, 0x2000_0000);
+        h.bits = required_bits(&mut hist, 120, prev + 1300);
+        assert_eq!(
+            check_header_contextual(&h, 121, &mut hist, prev + 60),
+            Err("bad-diffbits")
+        );
     }
 }

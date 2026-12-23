@@ -11,7 +11,9 @@ import hashlib, json, os, shutil, socket, struct, subprocess, tempfile, threadin
 from e2e_regtest import p2wpkh_script
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BIN = os.path.join(ROOT, "target", "release", "monnaie")
+BIN = os.environ.get("MONNAIE_BIN", os.path.join(ROOT, "target", "release", "monnaie"))
+# MONNAIE_ASERT=50 : refait l'essai avec ASERT + secours à partir du bloc 50.
+ASERT = ["--asert-height", os.environ["MONNAIE_ASERT"]] if "MONNAIE_ASERT" in os.environ else []
 MAGIC = bytes([0xD9, 0x3C, 0x71, 0xA2])  # regtest
 
 
@@ -54,7 +56,7 @@ class Node:
         self.log = []
 
     def start(self, peers=(), listen=True):
-        args = [BIN, "--node", "--regtest", "--datadir", self.dir,
+        args = [BIN, "--node", *ASERT, "--regtest", "--datadir", self.dir,
                 "--rpc-listen", f"127.0.0.1:{self.rpc_port}"]
         if listen:
             args += ["--listen", f"127.0.0.1:{self.p2p_port}"]

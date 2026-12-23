@@ -4,8 +4,9 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::io;
 
-use crate::consensus::check_header_contextual;
+use crate::consensus::{check_header_contextual, find_anchor, Anchor};
 use crate::header::{BlockHeader, Hash256};
+use crate::params;
 use crate::pow::{HeaderHistory, U256};
 use crate::store::HeaderSink;
 use crate::store::HeaderStore;
@@ -401,7 +402,11 @@ impl HeaderTree {
     /// Commence à suivre, sans la garder, la branche qui prolonge `from` (connu).
     pub fn probe(&self, from: &Hash256) -> Option<HeaderProbe> {
         let e = self.entries.get(from)?;
+        let anchor = params::asert_height()
+            .filter(|a| e.height + 1 >= *a)
+            .and_then(|a| BranchHistory::new(self, *from).asert_anchor(a));
         Some(HeaderProbe {
+            anchor,
             start: *from,
             recent: BranchHistory::new(self, *from).recent.into(),
             height: e.height,
@@ -743,6 +748,8 @@ pub struct HeaderProbe {
     height: u32,
     work: U256,
     count: usize,
+    /// Ancre ASERT de la branche, dès qu'elle est connue : trop loin pour `recent` ensuite.
+    anchor: Option<Anchor>,
     /// Hash d'un en-tête sur `CHECK_EVERY`, pour reconnaître la branche à la livraison.
     checkpoints: Vec<Hash256>,
 }
@@ -802,13 +809,19 @@ impl HeaderHistory for HeaderProbe {
         let back = self.height.checked_sub(height)?;
         self.recent.get(back as usize).copied()
     }
+
+    fn asert_anchor(&mut self, activation: u32) -> Option<Anchor> {
+        if self.anchor.is_none() {
+            self.anchor = find_anchor(self, activation);
+        }
+        self.anchor
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::header::BlockHeader;
-    use crate::params;
     use crate::pow::U256;
 
     const NOW: u32 = 2_000_000_000;
@@ -827,7 +840,7 @@ mod tests {
             prev_block: *parent,
             merkle_root: [tag; 32],
             time: p.time + dt,
-            bits: crate::consensus::next_bits(&mut hist, height),
+            bits: crate::consensus::required_bits(&mut hist, height, p.time + dt),
             nonce: 0,
         };
         while !h.check_pow() {
@@ -1399,5 +1412,36 @@ mod tests {
         assert_eq!(tree.accept_header(h, NOW), Ok(Accepted::New));
         // Notre chaîne active (6), dépassée elle aussi, reste ; de la branche 1, plus rien.
         assert!(tree.side_count() <= 6 + 3, "{}", tree.side_count());
+    }
+
+    #[test]
+    fn long_branch_checked_across_and_after_the_asert_activation() {
+        params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(80)));
+        let mut tree = HeaderTree::new_genesis();
+        // Espacements variés, avec de longs trous (secours) avant et après l'activation.
+        let mut tip = g();
+        let mut all = Vec::new();
+        for i in 0..260u32 {
+            let dt = match i % 50 {
+                49 => 9_000,
+                r => 20 + r,
+            };
+            let h = child(&tree, &tip, dt, 1);
+            tip = h.hash();
+            assert_eq!(tree.accept_header(h, NOW), Ok(Accepted::New), "{i}");
+            all.push(h);
+        }
+        // Les mêmes en-têtes, suivis sans l'arbre, depuis avant, sur et après l'activation.
+        for from in [0usize, 78, 79, 80, 200] {
+            let mut short = HeaderTree::new_genesis();
+            for h in &all[..from] {
+                short.accept_header(*h, NOW).unwrap();
+            }
+            let start = if from == 0 { g() } else { all[from - 1].hash() };
+            let mut probe = short.probe(&start).unwrap();
+            for h in &all[from..] {
+                assert_eq!(probe.push(h, NOW), Ok(()));
+            }
+        }
     }
 }

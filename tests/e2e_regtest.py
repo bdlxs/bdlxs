@@ -8,7 +8,9 @@ Lancer depuis la racine du dépôt après `cargo build --release` :
 import hashlib, json, os, shutil, socket, struct, subprocess, sys, tempfile, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BIN = os.path.join(ROOT, "target", "release", "monnaie")
+BIN = os.environ.get("MONNAIE_BIN", os.path.join(ROOT, "target", "release", "monnaie"))
+# MONNAIE_ASERT=50 : refait l'essai avec ASERT + secours à partir du bloc 50.
+ASERT = ["--asert-height", os.environ["MONNAIE_ASERT"]] if "MONNAIE_ASERT" in os.environ else []
 DIFF = 0.00001  # une part de difficulté 256 demanderait ~10^12 hashs, hors de portée d'un CPU
 MASK = 0x1FFFE000
 ROLLED = 0x0001A000  # bits 13, 15 et 16 : au-delà des 3 bits que LCC laissait libres
@@ -79,7 +81,7 @@ def main():
         payout = wallet("address")
         dest = wallet("address")
         node = subprocess.Popen(
-            [BIN, "--node", *common, "--rpc-listen", f"127.0.0.1:{rpc_port}",
+            [BIN, "--node", *ASERT, *common, "--rpc-listen", f"127.0.0.1:{rpc_port}",
              "--stratum", f"127.0.0.1:{stratum_port}", "--payout", payout,
              "--diff", str(DIFF), "--min-diff", str(DIFF)],
             stderr=subprocess.PIPE, text=True)
