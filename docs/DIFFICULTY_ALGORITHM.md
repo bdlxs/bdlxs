@@ -85,8 +85,8 @@ lui-même, pas de la hausse limitée.
   l'heure d'arrivée des blocs récents. Après un redémarrage, l'attente reprend où elle en était, à
   une minute près ; le temps éteint ne compte pas.
 - `--max-split SECONDES` change le délai, pour les essais. Refusé sur le réseau principal.
-- `getchains` montre les chaînes connues. `choosechain HASH` choisit la chaîne qui contient ce bloc,
-  même si elle a moins de travail. Le nœud garde sa chaîne, et mine dessus, jusqu'à avoir tous les
+- `monnaie chain list` montre les chaînes connues. `monnaie chain choose HASH` choisit la chaîne qui
+  contient ce bloc, même si elle a moins de travail. Le nœud garde sa chaîne, et mine dessus, jusqu'à avoir tous les
   blocs de l'autre. Chaîne invalide : rien ne change. Bloc de sa propre chaîne : annule seulement un
   choix en attente.
 - Changement de chaîne coupé par un arrêt brutal : le nœud ne mine plus et n'accepte rien d'autre
@@ -119,8 +119,9 @@ Prix à payer :
   choisir à la main (le journal le signale) ;
 - après un choix manuel, les blocs quittés restent sur le disque jusqu'au changement de chaîne ou au
   redémarrage suivant : ensuite, revenir en arrière demande un pair qui les a encore ;
-- un programme local peut appeler `choosechain` : le RPC n'a pas de mot de passe, il doit en avoir un
-  avant le réseau principal.
+- la commande de choix demande un mot de passe, tiré au hasard à chaque démarrage et gardé dans le
+  fichier `rpc.password` du dossier de données. Il arrête les autres utilisateurs de la machine et
+  les pages web, pas un programme lancé par l'utilisateur du nœud, qui peut lire ce fichier.
 
 Attendre plus de 2 h avant de considérer un paiement comme sûr.
 

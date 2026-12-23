@@ -65,8 +65,13 @@ def main():
         wait_for("le nœud isolé rejoint les autres", lambda: same_tip(a, d, e), 15, nodes)
         print("3. nœud isolé : a rejoint les autres")
 
+        try:
+            a.rpc("choosechain", [secret])
+            raise SystemExit("choosechain accepté sans mot de passe")
+        except RuntimeError as e:
+            assert "mot de passe" in str(e), e
         for n in (a, b):
-            r = n.rpc("choosechain", [secret])
+            r = n.choose(secret)
             wait_for("chaîne choisie", lambda: n.rpc("getbestblockhash") == secret, 15, nodes)
         new = mine(a, 1)
         wait_for("a, b et c d'accord", lambda: same_tip(a, b, c), 15, nodes)

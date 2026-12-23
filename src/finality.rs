@@ -73,8 +73,7 @@ impl Finality {
         if let Some(h) = f.saved.0.filter(|h| !tree.is_active(h)) {
             eprintln!(
                 "ATTENTION : bloc définitif {} absent de la chaîne du nœud (changement de chaîne \
-                 interrompu ?). Pas de minage avant de l'avoir retrouvé ; voir getchains et \
-                 choosechain",
+                 interrompu ?). Pas de minage avant de l'avoir retrouvé ; voir `monnaie chain`",
                 internal_to_hex(&h)
             );
         }

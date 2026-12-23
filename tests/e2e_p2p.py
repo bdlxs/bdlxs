@@ -82,6 +82,12 @@ class Node:
     def rpc(self, method, params=None):
         return rpc(self.rpc_port, method, params)
 
+    def choose(self, block):
+        r = subprocess.run([BIN, "chain", "choose", block, "--regtest", "--datadir", self.dir,
+                            "--rpc", f"127.0.0.1:{self.rpc_port}"], capture_output=True, text=True)
+        assert r.returncode == 0, f"{self.name} chain choose : {r.stderr}"
+        return json.loads(r.stdout)
+
     def wallet(self, *args):
         r = subprocess.run([BIN, "wallet", *args, "--regtest", "--datadir", self.dir,
                             "--rpc", f"127.0.0.1:{self.rpc_port}"],

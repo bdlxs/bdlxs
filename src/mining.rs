@@ -83,6 +83,8 @@ pub struct LocalNode {
     pub sync_watch: Option<(Hash256, Instant)>,
     /// Pairs connectés, pour le RPC ; `None` sans réseau.
     pub peer_view: Option<crate::net::PeerView>,
+    /// Exigé par les commandes RPC sensibles, refusées sans lui (voir `rpcauth`).
+    pub rpc_password: Option<String>,
     /// Ni pair configuré ni écoute : mode solo de l'étape 1 (aucun thread réseau).
     pub solo: bool,
 }
@@ -219,7 +221,7 @@ impl TemplateSource for LocalTemplateSource {
         if !n.tree.is_allowed(&active) {
             return Err(
                 "changement de chaîne interrompu : attente du bloc définitif ou de la chaîne \
-                 choisie (voir getchains et choosechain)"
+                 choisie (voir `monnaie chain`)"
                     .into(),
             );
         }
@@ -394,6 +396,7 @@ pub(crate) fn handle_rpc_conn(
     reader.read_line(&mut req_line)?;
     let mut content_len = 0usize;
     let mut from_browser = false;
+    let mut auth = None;
     loop {
         let mut line = String::new();
         reader.read_line(&mut line)?;
@@ -404,6 +407,9 @@ pub(crate) fn handle_rpc_conn(
         if let Some((k, v)) = t.split_once(':') {
             if k.eq_ignore_ascii_case("content-length") {
                 content_len = v.trim().parse().unwrap_or(usize::MAX);
+            }
+            if k.eq_ignore_ascii_case("authorization") {
+                auth = Some(v.trim().to_string());
             }
             // Une page web peut viser 127.0.0.1 : toute requête portant Origin est refusée.
             if k.eq_ignore_ascii_case("origin") {
@@ -430,7 +436,18 @@ pub(crate) fn handle_rpc_conn(
     let method = req["method"].as_str().unwrap_or("");
     let params_val = &req["params"];
 
-    let resp = match dispatch_rpc(method, params_val, &node) {
+    let allowed = !crate::rpcauth::is_protected(method) || {
+        let password = node.lock().unwrap().rpc_password.clone();
+        crate::rpcauth::check(password.as_deref(), auth.as_deref())
+    };
+    let res = if allowed {
+        dispatch_rpc(method, params_val, &node)
+    } else {
+        Err(format!(
+            "{method} : mot de passe du nœud requis, passer par `monnaie chain`"
+        ))
+    };
+    let resp = match res {
         Ok(res) => json!({ "result": res, "error": null, "id": id }),
         Err(msg) => json!({ "result": null, "error": { "code": -1, "message": msg }, "id": id }),
     };

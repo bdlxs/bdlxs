@@ -95,7 +95,8 @@ fn usage() -> ! {
          [--stratum IP:PORT --payout ADRESSE --diff N --min-diff N]\n\
          \x20              [--listen IP:PORT] [--max-inbound N] [--peer IP:PORT]...\n\
          \x20       monnaie --mine-genesis --main|--regtest --time UNIX --message TEXTE\n\
-         \x20       monnaie wallet new|address|balance|send ADRESSE MONTANT [--fee-rate N] [--regtest] [--datadir D] [--rpc IP:PORT]"
+         \x20       monnaie wallet new|address|balance|send ADRESSE MONTANT [--fee-rate N] [--regtest] [--datadir D] [--rpc IP:PORT]\n\
+         \x20       monnaie chain list | choose HASH [--regtest] [--datadir D] [--rpc IP:PORT]"
     );
     std::process::exit(2)
 }
@@ -112,8 +113,15 @@ fn run_mine_genesis(network: params::Network, time: u32, message: &str) {
     println!("genesis_hash: \"{}\",", internal_to_hex(&hash));
 }
 
-/// `monnaie wallet COMMANDE... [--regtest] [--datadir DOSSIER] [--rpc IP:PORT]`
-fn run_wallet(args: Vec<String>) -> ! {
+/// Options des commandes qui parlent à un nœud, et mots restants.
+struct ClientArgs {
+    network: params::Network,
+    datadir: std::path::PathBuf,
+    rpc_addr: String,
+    words: Vec<String>,
+}
+
+fn client_args(args: Vec<String>) -> ClientArgs {
     let mut network = params::Network::Main;
     let mut datadir: Option<String> = None;
     let mut rpc_addr: Option<String> = None;
@@ -129,18 +137,58 @@ fn run_wallet(args: Vec<String>) -> ! {
         }
     }
     params::select(network);
-    let net_name = match network {
+    ClientArgs {
+        network,
+        datadir: datadir.unwrap_or_else(|| "monnaie-data".into()).into(),
+        rpc_addr: rpc_addr.unwrap_or_else(|| format!("127.0.0.1:{}", params::chain().rpc_port)),
+        words,
+    }
+}
+
+/// `monnaie chain list | choose HASH [--regtest] [--datadir DOSSIER] [--rpc IP:PORT]`
+fn run_chain(args: Vec<String>) -> ! {
+    let a = client_args(args);
+    let words: Vec<&str> = a.words.iter().map(String::as_str).collect();
+    let call = |method: &str, params: serde_json::Value, pass: String| {
+        monnaie::rpc_client::RpcClient::new(monnaie::rpc_client::RpcConfig {
+            addr: a.rpc_addr.clone(),
+            user: monnaie::rpcauth::USER.into(),
+            pass,
+        })
+        .call(method, params)
+    };
+    let res = match words[..] {
+        ["list"] => call("getchains", serde_json::json!([]), String::new()),
+        ["choose", hash] => monnaie::rpcauth::read(&a.datadir)
+            .and_then(|pass| call("choosechain", serde_json::json!([hash]), pass)),
+        _ => usage(),
+    };
+    match res {
+        Ok(v) => {
+            println!("{v:#}");
+            std::process::exit(0)
+        }
+        Err(e) => {
+            eprintln!("chaîne : {e}");
+            std::process::exit(1)
+        }
+    }
+}
+
+/// `monnaie wallet COMMANDE... [--regtest] [--datadir DOSSIER] [--rpc IP:PORT]`
+fn run_wallet(args: Vec<String>) -> ! {
+    let a = client_args(args);
+    let net_name = match a.network {
         params::Network::Main => "main",
         params::Network::Regtest => "regtest",
     };
-    let path = std::path::PathBuf::from(datadir.unwrap_or_else(|| "monnaie-data".into()))
-        .join("wallet.json");
+    let path = a.datadir.join("wallet.json");
     let rpc = monnaie::rpc_client::RpcClient::new(monnaie::rpc_client::RpcConfig {
-        addr: rpc_addr.unwrap_or_else(|| format!("127.0.0.1:{}", params::chain().rpc_port)),
+        addr: a.rpc_addr,
         user: String::new(),
         pass: String::new(),
     });
-    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let words: Vec<&str> = a.words.iter().map(String::as_str).collect();
     match monnaie::wallet::run_command(&words, &path, net_name, Some(&rpc)) {
         Ok(out) => {
             print!("{out}");
@@ -157,6 +205,9 @@ fn main() {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if raw.first().map(String::as_str) == Some("wallet") {
         run_wallet(raw[1..].to_vec());
+    }
+    if raw.first().map(String::as_str) == Some("chain") {
+        run_chain(raw[1..].to_vec());
     }
     let mut a = NodeArgs::default();
     let mut network = params::Network::Main;

@@ -355,8 +355,7 @@ impl HeaderTree {
             self.refusal_warned = Some(Instant::now());
             eprintln!(
                 "ATTENTION : une autre chaîne (hauteur {height}) a plus de travail, mais arrive \
-                 trop tard : refusée. Attaque, ou réseau coupé en deux trop longtemps. Voir \
-                 getchains et choosechain"
+                 trop tard : refusée. Attaque, ou réseau coupé en deux trop longtemps. Voir `monnaie chain`"
             );
         }
     }

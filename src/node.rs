@@ -86,6 +86,7 @@ pub fn open_node(dir: &Path) -> Result<LocalNode, String> {
         retry_wait: None,
         sync_watch: None,
         peer_view: None,
+        rpc_password: None,
         solo: true,
     })
 }
@@ -202,6 +203,12 @@ pub fn run(cfg: NodeConfig) -> Result<(), String> {
     let rpc_listener_ok =
         std::net::TcpListener::bind(&rpc_addr).map_err(|e| format!("RPC {rpc_addr} : {e}"))?;
     drop(rpc_listener_ok);
+    if crate::params::max_split().is_some() {
+        match crate::rpcauth::create(&cfg.data_dir) {
+            Ok(p) => node.lock().unwrap().rpc_password = Some(p),
+            Err(e) => eprintln!("ATTENTION : choix manuel de chaîne impossible : {e}"),
+        }
+    }
     std::thread::spawn(move || {
         if let Err(e) = serve_rpc(&rpc_addr, rpc_node) {
             eprintln!("serveur RPC : {e}");

@@ -114,7 +114,7 @@ fn hash160(data: &[u8]) -> [u8; 20] {
 }
 
 /// Écrit `content` dans `path` en mode 600, par un fichier temporaire renommé (jamais à moitié écrit).
-fn write_private(path: &Path, content: &[u8], create_new: bool) -> Result<(), String> {
+pub(crate) fn write_private(path: &Path, content: &[u8], create_new: bool) -> Result<(), String> {
     use std::os::unix::fs::OpenOptionsExt;
     let open = |p: &Path, new: bool| {
         let mut o = std::fs::OpenOptions::new();

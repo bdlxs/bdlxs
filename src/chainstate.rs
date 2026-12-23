@@ -632,8 +632,7 @@ fn switch_to(
     res?;
     if old.len() >= DEEP_REORG {
         eprintln!(
-            "ATTENTION : {} blocs remplacés par ceux d'une autre chaîne. Voir getchains et \
-             choosechain",
+            "ATTENTION : {} blocs remplacés par ceux d'une autre chaîne. Voir `monnaie chain`",
             old.len()
         );
     }

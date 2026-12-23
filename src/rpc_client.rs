@@ -21,8 +21,7 @@ pub struct RpcClient {
 
 impl RpcClient {
     pub fn new(cfg: RpcConfig) -> Self {
-        let creds = format!("{}:{}", cfg.user, cfg.pass);
-        let auth_header = format!("Basic {}", base64_encode(creds.as_bytes()));
+        let auth_header = basic_auth(&cfg.user, &cfg.pass);
         RpcClient { cfg, auth_header }
     }
 
@@ -125,6 +124,14 @@ impl RpcClient {
     pub fn submit_block(&self, hex_block: &str) -> Result<Value, String> {
         self.call("submitblock", json!([hex_block]))
     }
+}
+
+/// Valeur de l'en-tête `Authorization`.
+pub fn basic_auth(user: &str, pass: &str) -> String {
+    format!(
+        "Basic {}",
+        base64_encode(format!("{user}:{pass}").as_bytes())
+    )
 }
 
 fn base64_encode(input: &[u8]) -> String {

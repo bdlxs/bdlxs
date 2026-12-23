@@ -21,6 +21,7 @@ pub mod peerlogic;
 pub mod pool;
 pub mod pow;
 pub mod rpc_client;
+pub mod rpcauth;
 pub mod script;
 pub mod store;
 pub mod tx;
