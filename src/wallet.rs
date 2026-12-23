@@ -1203,6 +1203,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Vider une adresse de minage : plus de mille récompenses dans un envoi que le nœud accepte.
+    #[test]
+    fn a_thousand_rewards_fit_in_one_send() {
+        let dir = temp_dir("sweep");
+        let path = dir.join("wallet.json");
+        create_wallet(&path, "regtest").unwrap();
+        let mut w = Wallet::load(&path, "regtest").unwrap();
+        w.new_address(&path).unwrap();
+        w.set_password(&path, PASS).unwrap();
+        let script = w.script(w.given().start);
+        let count = 1_400;
+        let mut coins = std::collections::HashMap::new();
+        let list: Vec<Value> = (0..count)
+            .map(|i| {
+                let txid = crate::header::sha256d(&[(i % 256) as u8, (i / 256) as u8]);
+                let coin = crate::utxo::Coin {
+                    value: 50 * COIN,
+                    script: script.clone(),
+                    height: 1,
+                    coinbase: true,
+                };
+                coins.insert(OutPoint { txid, vout: 0 }, coin);
+                json!({"txid": internal_to_hex(&txid), "vout": 0, "value": 50 * COIN, "height": 1,
+                    "coinbase": true, "confirmations": 2_000, "spendable": true,
+                    "script": to_hex(&script)})
+            })
+            .collect();
+        let mock = MockNode {
+            unspent: Value::Array(list),
+            sent: RefCell::new(vec![]),
+        };
+        let dest = w.new_address(&path).unwrap();
+        let amount = 50 * COIN * count as i64 - COIN / 100;
+        let mut d = w.prepare(&mock, &dest, amount, None, &|_| false).unwrap();
+        w.finish(&path, &mut d).unwrap();
+        assert_eq!(d.tx.inputs.len(), count);
+        assert!(d.fee < COIN / 100, "{}", d.fee);
+        let mut pool = crate::mempool::Mempool::new();
+        let start = std::time::Instant::now();
+        pool.accept_tx(d.tx.clone(), &mut coins, 2_000, 0).unwrap();
+        println!(
+            "frais {} poids {} accepté en {:?}",
+            d.fee,
+            d.tx.weight(),
+            start.elapsed()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     const PASS: &str = "quatre mots bien longs";
 
     fn verifies(tx: &Transaction, i: usize, script: &[u8], value: i64) -> bool {
