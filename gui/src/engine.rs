@@ -10,6 +10,7 @@ use monnaie::header::internal_to_hex;
 use monnaie::mining::{from_hex, to_hex};
 use monnaie::tx::{OutPoint, Transaction};
 use monnaie::wallet::{broadcast, create_wallet, write_private, Draft, NodeRpc, Wallet};
+use monnaie::walletlock::{check_new_password, Password, WRONG_PASSWORD};
 use serde_json::{json, Value};
 
 const POLL: Duration = Duration::from_secs(3);
@@ -28,17 +29,34 @@ impl Config {
     }
 }
 
+/// Mot de passe tapé : jamais affiché, effacé de la mémoire après usage.
+#[derive(Default)]
+pub struct Secret(pub Password);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("(mot de passe)")
+    }
+}
+
 #[derive(Debug)]
 pub enum Command {
     CreateWallet,
-    NewAddress,
+    /// Le mot de passe ne sert que si la réserve d'adresses est vide.
+    NewAddress(Secret),
+    /// Met ou change le mot de passe ; `old` est ignoré s'il n'y en a pas.
+    SetPassword {
+        old: Secret,
+        new: Secret,
+    },
     /// Montant en unités ; frais en unités par vB, ou automatiques.
     Prepare {
         dest: String,
         amount: i64,
         fee_rate: Option<i64>,
     },
-    Confirm,
+    /// Signe et envoie ; mot de passe ignoré s'il n'y en a pas.
+    Confirm(Secret),
     Cancel,
     Resend(String),
     Backup(PathBuf),
@@ -115,6 +133,11 @@ pub struct View {
     pub addresses: Vec<String>,
     pub sent: Vec<Sent>,
     pub draft: Option<DraftInfo>,
+    /// Mot de passe refusé : la fenêtre de confirmation reste ouverte.
+    pub draft_error: String,
+    pub has_password: bool,
+    /// Plus d'adresse d'avance : la suivante demande le mot de passe.
+    pub pool_empty: bool,
     /// Les prochaines clés ne sont dans aucune sauvegarde faite d'ici.
     pub backup_needed: bool,
     /// Dernier résultat : réussite ou non, texte.
@@ -188,10 +211,8 @@ impl Engine {
         let done = match command {
             Command::CreateWallet => create_wallet(&self.config.wallet_path(), self.config.network)
                 .map(|()| "Portefeuille créé. Faites tout de suite une sauvegarde.".to_string()),
-            Command::NewAddress => self
-                .fresh_wallet()
-                .and_then(|mut w| w.new_address(&self.config.wallet_path()))
-                .map(|_| "Nouvelle adresse créée.".to_string()),
+            Command::NewAddress(password) => self.new_address(&password),
+            Command::SetPassword { old, new } => self.set_password(&old, &new),
             Command::Prepare {
                 dest,
                 amount,
@@ -199,7 +220,7 @@ impl Engine {
             } => self
                 .prepare(&dest, amount, fee_rate)
                 .map(|()| String::new()),
-            Command::Confirm => self.confirm(),
+            Command::Confirm(password) => self.confirm(&password),
             Command::Cancel => {
                 self.drop_draft();
                 Ok(String::new())
@@ -233,12 +254,14 @@ impl Engine {
                 let (used, total) = w.key_counts();
                 let known = self.wallet.as_ref().map(|w| w.key_counts());
                 if known != Some((used, total)) {
-                    let addresses = (0..used).rev().map(|i| w.address(i)).collect();
+                    let addresses = w.given().rev().map(|i| w.address(i)).collect();
                     self.set(|v| v.addresses = addresses);
                     self.coins_at.clear();
                 }
                 let backup_needed = used >= self.backed_up;
+                let (has_password, pool_empty) = (w.has_password(), w.keypool_empty());
                 self.set(|v| {
+                    (v.has_password, v.pool_empty) = (has_password, pool_empty);
                     v.wallet = WalletState::Ready;
                     v.backup_needed = backup_needed;
                 });
@@ -365,7 +388,31 @@ impl Engine {
 
     fn drop_draft(&mut self) {
         self.draft = None;
-        self.set(|v| v.draft = None);
+        self.set(|v| {
+            v.draft = None;
+            v.draft_error.clear();
+        });
+    }
+
+    fn new_address(&mut self, password: &Secret) -> Result<String, String> {
+        let mut w = self.fresh_wallet()?;
+        if w.keypool_empty() {
+            w.unlock(&password.0)?;
+        }
+        w.new_address(&self.config.wallet_path())?;
+        Ok("Nouvelle adresse créée.".into())
+    }
+
+    fn set_password(&mut self, old: &Secret, new: &Secret) -> Result<String, String> {
+        check_new_password(&new.0)?;
+        self.drop_draft();
+        let mut w = self.fresh_wallet()?;
+        w.unlock(&old.0)?;
+        w.set_password(&self.config.wallet_path(), &new.0)?;
+        // Les sauvegardes d'avant n'ont ni les nouvelles clés, ni le nouveau mot de passe.
+        self.backed_up = 0;
+        self.save_log()?;
+        Ok("Mot de passe enregistré. Faites tout de suite une nouvelle sauvegarde.".into())
     }
 
     fn prepare(&mut self, dest: &str, amount: i64, fee_rate: Option<i64>) -> Result<(), String> {
@@ -397,11 +444,22 @@ impl Engine {
         Ok(())
     }
 
-    fn confirm(&mut self) -> Result<String, String> {
-        let (draft, dest) = self.draft.take().ok_or("aucun envoi préparé")?;
-        self.set(|v| v.draft = None);
-        self.fresh_wallet()?
-            .keep_change(&self.config.wallet_path(), &draft)?;
+    fn confirm(&mut self, password: &Secret) -> Result<String, String> {
+        if self.draft.is_none() {
+            return Err("aucun envoi préparé".into());
+        }
+        let mut wallet = self.fresh_wallet()?;
+        match wallet.unlock(&password.0) {
+            // Faute de frappe : l'envoi préparé reste là.
+            Err(e) if e == WRONG_PASSWORD => {
+                self.set(|v| v.draft_error = "Mot de passe incorrect.".into());
+                return Ok(String::new());
+            }
+            r => r?,
+        }
+        let (mut draft, dest) = self.draft.take().unwrap();
+        self.drop_draft();
+        wallet.finish(&self.config.wallet_path(), &mut draft)?;
         let txid = internal_to_hex(&draft.tx.txid());
         // Noté avant l'envoi : si la réponse se perd, ses pièces ne serviront pas deux fois.
         self.sent.push(Sent {
@@ -620,7 +678,7 @@ pub(crate) mod tests {
         let s = step(&mut e, &v, Command::Backup(copy));
         assert!(!s.notice.unwrap().0);
 
-        let s = step(&mut e, &v, Command::NewAddress);
+        let s = step(&mut e, &v, Command::NewAddress(Secret::default()));
         let mine = s.addresses[0].clone();
         let mine_blocks =
             |n: u64, to: &str| client(&addr).call("generate", json!([n, to])).unwrap();
@@ -639,7 +697,7 @@ pub(crate) mod tests {
         assert!(s.draft.is_none() && s.addresses.len() == 1);
 
         step(&mut e, &v, pay(&elsewhere, COIN));
-        let s = step(&mut e, &v, Command::Confirm);
+        let s = step(&mut e, &v, Command::Confirm(Secret::default()));
         assert!(s.notice.as_ref().unwrap().0, "{:?}", s.notice);
         assert_eq!(s.sent[0].state, SendState::Waiting);
         assert_eq!((s.available, s.returning), (0, reward - COIN - fee));
@@ -650,7 +708,7 @@ pub(crate) mod tests {
         let s = step(&mut e, &v, pay(&elsewhere, COIN));
         assert!(s.draft.is_none());
         assert!(s.notice.unwrap().1.contains("attente"));
-        let s = step(&mut e, &v, Command::Confirm);
+        let s = step(&mut e, &v, Command::Confirm(Secret::default()));
         assert!(!s.notice.unwrap().0, "rien à confirmer");
 
         mine_blocks(1, &elsewhere);
@@ -684,13 +742,14 @@ pub(crate) mod tests {
             let elsewhere = monnaie::address::p2wpkh_address(&ELSEWHERE);
             let (mut e, v) = engine(&dir, &addr);
             step(&mut e, &v, Command::CreateWallet);
-            let mine = step(&mut e, &v, Command::NewAddress).addresses[0].clone();
+            let mine =
+                step(&mut e, &v, Command::NewAddress(Secret::default())).addresses[0].clone();
             for (n, to) in [(1, &mine), (100, &elsewhere)] {
                 client(&addr).call("generate", json!([n, to])).unwrap();
             }
             e.rpc = Box::new(Faulty(client(&addr), error));
             step(&mut e, &v, pay(&elsewhere, COIN));
-            let s = step(&mut e, &v, Command::Confirm);
+            let s = step(&mut e, &v, Command::Confirm(Secret::default()));
             assert!(!s.notice.unwrap().0);
             assert_eq!(s.sent.len(), kept, "{error}");
             assert_eq!(s.available == 0, kept == 1);
@@ -705,7 +764,7 @@ pub(crate) mod tests {
         let elsewhere = monnaie::address::p2wpkh_address(&ELSEWHERE);
         let (mut e, v) = engine(&dir, &addr);
         step(&mut e, &v, Command::CreateWallet);
-        let mine = step(&mut e, &v, Command::NewAddress).addresses[0].clone();
+        let mine = step(&mut e, &v, Command::NewAddress(Secret::default())).addresses[0].clone();
         for (n, to) in [(1, &mine), (100, &elsewhere)] {
             client(&addr).call("generate", json!([n, to])).unwrap();
         }
@@ -713,7 +772,7 @@ pub(crate) mod tests {
         let path = dir.join("wallet.json");
         let mut w = Wallet::load(&path, "regtest").unwrap();
         w.new_address(&path).unwrap();
-        let s = step(&mut e, &v, Command::Confirm);
+        let s = step(&mut e, &v, Command::Confirm(Secret::default()));
         assert!(s.notice.unwrap().1.contains("changé") && s.sent.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -730,6 +789,69 @@ pub(crate) mod tests {
         e.config.network = "main";
         e.refresh();
         assert!(v.lock().unwrap().node_error.contains("regtest"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn pass(s: &str) -> Secret {
+        Secret(Password::new(s.into()))
+    }
+
+    #[test]
+    fn password_protects_sending_only() {
+        let dir = temp_dir("pass");
+        let addr = node(&dir.join("noeud"));
+        let elsewhere = monnaie::address::p2wpkh_address(&ELSEWHERE);
+        let (mut e, v) = engine(&dir, &addr);
+        step(&mut e, &v, Command::CreateWallet);
+        let mine = step(&mut e, &v, Command::NewAddress(pass(""))).addresses[0].clone();
+        for (n, to) in [(1, &mine), (100, &elsewhere)] {
+            client(&addr).call("generate", json!([n, to])).unwrap();
+        }
+        assert!(!step(&mut e, &v, Command::Backup(dir.join("a.json"))).backup_needed);
+        let set = |old: &str, new: &str| Command::SetPassword {
+            old: pass(old),
+            new: pass(new),
+        };
+        let s = step(&mut e, &v, set("", "court"));
+        assert!(!s.has_password && !s.notice.unwrap().0);
+        let s = step(&mut e, &v, set("", "un bon mot de passe"));
+        assert!(s.has_password && s.backup_needed && s.notice.unwrap().0);
+        assert_eq!(s.addresses, [mine.clone()]);
+        assert!(s.available > COIN, "solde visible sans mot de passe");
+        assert!(!step(&mut e, &v, Command::Backup(dir.join("b.json"))).backup_needed);
+        assert_eq!(
+            step(&mut e, &v, Command::NewAddress(pass("")))
+                .addresses
+                .len(),
+            2
+        );
+
+        assert!(step(&mut e, &v, pay(&elsewhere, COIN)).draft.is_some());
+        let s = step(&mut e, &v, Command::Confirm(pass("faute de frappe")));
+        assert!(s.draft.is_some() && !s.draft_error.is_empty() && s.sent.is_empty());
+        let s = step(&mut e, &v, Command::Confirm(pass("un bon mot de passe")));
+        assert!(s.draft.is_none() && s.draft_error.is_empty());
+        assert_eq!(s.sent[0].state, SendState::Waiting);
+        client(&addr)
+            .call("generate", json!([1, elsewhere]))
+            .unwrap();
+        e.refresh();
+        assert_eq!(v.lock().unwrap().sent[0].state, SendState::Confirmed);
+
+        assert!(
+            !step(&mut e, &v, set("faux mot de passe", "encore un autre"))
+                .notice
+                .unwrap()
+                .0
+        );
+        let s = step(&mut e, &v, set("un bon mot de passe", "encore un autre"));
+        assert!(s.notice.unwrap().0 && s.backup_needed);
+        assert_eq!(
+            format!("{:?}", set("secret1", "secret2"))
+                .matches("secret")
+                .count(),
+            0
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

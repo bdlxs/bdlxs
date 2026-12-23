@@ -78,6 +78,22 @@ aussitôt, il pourrait partir deux fois.
 adresses et monnaies rendues. Le portefeuille parle au RPC local du nœud ; gardez-les sur la
 même machine.
 
+### Mot de passe
+
+```sh
+./target/release/monnaie wallet password    # le met, ou le change
+```
+
+- Il est demandé à chaque envoi. Le solde, les adresses et le minage n'en ont pas besoin.
+- **Oublié, personne ne peut le retrouver : les pièces sont perdues.**
+- Refaites une sauvegarde après l'avoir mis ou changé. Celles d'avant contiennent les anciennes clés
+  sans protection (ou avec l'ancien mot de passe) : qui en a une peut encore prendre les pièces des
+  adresses déjà données. Pour s'en protéger aussi, envoyez ces pièces à une nouvelle adresse et
+  minez sur une nouvelle adresse.
+- Les clés privées sont chiffrées par XChaCha20-Poly1305, avec une clé tirée du mot de passe par
+  Argon2id (256 Mio). Un programme espion présent au moment où il est tapé peut le voler.
+- Une version du programme d'avant le mot de passe ne sait pas lire ce fichier, et n'y touche pas.
+
 ### Portefeuille graphique
 
 Le dossier `gui/` contient une fenêtre pour voir le solde, recevoir (avec code QR), envoyer et
@@ -93,7 +109,7 @@ cd gui && cargo build --release
 - Elle utilise le même `wallet.json` que la ligne de commande. Son journal des envois est dans
   `wallet-gui.json`, à côté.
 - Les frais sont montrés avant l'envoi, et rien ne part sans confirmation.
-- `wallet.json` et ses sauvegardes ne sont pas chiffrés.
+- Un mot de passe peut protéger `wallet.json` et ses sauvegardes (voir ci-dessous).
 - Le nœud ne garde pas l'historique : la fenêtre montre les pièces présentes et les envois faits
   depuis elle, pas les anciens mouvements.
 

@@ -26,3 +26,4 @@ pub mod tx;
 pub mod utxo;
 pub mod utxo_db;
 pub mod wallet;
+pub mod walletlock;

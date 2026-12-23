@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use eframe::egui::{self, Color32, RichText};
 use monnaie::wallet::{format_amount, parse_amount};
 
-use crate::engine::{now, CoinRow, Command, Config, SendState, Sent, View, WalletState};
+use crate::engine::{now, CoinRow, Command, Config, Secret, SendState, Sent, View, WalletState};
 
 pub const LOGO: &[u8] = include_bytes!("../assets/bdlxs.png");
 const ACCENT: Color32 = Color32::from_rgb(0x4c, 0x8d, 0xff);
@@ -36,6 +36,14 @@ pub struct App {
     form_error: String,
     backup_path: String,
     show_backup: bool,
+    /// Mot de passe tapé pour un envoi ou une adresse.
+    password: Secret,
+    show_password: bool,
+    old_password: Secret,
+    new_password: [Secret; 2],
+    understood: bool,
+    /// Envoi confirmé, réponse attendue.
+    confirmed: bool,
     logo: Option<egui::TextureHandle>,
     qr: Option<(String, egui::TextureHandle)>,
 }
@@ -49,6 +57,8 @@ pub fn set_style(ctx: &egui::Context) {
     v.faint_bg_color = Color32::from_rgb(0x2a, 0x2f, 0x38);
     v.selection.bg_fill = Color32::from_rgb(0x2f, 0x5f, 0xb8);
     v.override_text_color = Some(Color32::from_rgb(0xf4, 0xf5, 0xf7));
+    // Sans contour, une case vide se confond avec le fond.
+    v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(0x6b, 0x74, 0x86));
     ctx.set_visuals_of(egui::Theme::Dark, v);
     ctx.all_styles_mut(|s| {
         s.spacing.window_margin = egui::Margin::same(18);
@@ -143,6 +153,12 @@ impl App {
             form_error: String::new(),
             backup_path: String::new(),
             show_backup: false,
+            password: Secret::default(),
+            show_password: false,
+            old_password: Secret::default(),
+            new_password: Default::default(),
+            understood: false,
+            confirmed: false,
             logo: None,
             qr: None,
         }
@@ -182,6 +198,10 @@ impl App {
                         self.backup_path = default_backup_path();
                         self.show_backup = true;
                     }
+                    let b = ui.add_enabled(ready, egui::Button::new("Mot de passe"));
+                    if b.clicked() {
+                        self.show_password = true;
+                    }
                 });
             });
             ui.add_space(6.0);
@@ -215,6 +235,7 @@ impl App {
         });
         self.confirm_window(ui, &view);
         self.backup_window(ui, &view);
+        self.password_window(ui, &view);
     }
 
     fn logo(&mut self, ctx: &egui::Context) -> egui::TextureId {
@@ -278,6 +299,17 @@ impl App {
                 }
             });
         }
+        if view.wallet == WalletState::Ready && !view.has_password {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    WARN,
+                    "Pas de mot de passe : qui copie ce portefeuille peut le vider.",
+                );
+                if ui.small_button("Mettre un mot de passe").clicked() {
+                    self.show_password = true;
+                }
+            });
+        }
         if view.wallet == WalletState::Ready && view.backup_needed {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(
@@ -290,6 +322,62 @@ impl App {
                 }
             });
         }
+    }
+
+    fn password_window(&mut self, ui: &mut egui::Ui, view: &View) {
+        if !self.show_password {
+            return;
+        }
+        egui::Modal::new(egui::Id::unique("mot de passe")).show(ui.ctx(), |ui| {
+            ui.set_width(560.0);
+            ui.heading(if view.has_password {
+                "Changer le mot de passe"
+            } else {
+                "Protéger le portefeuille"
+            });
+            ui.label(
+                "Il sera demandé à chaque envoi. Voir le solde, recevoir et miner restent libres.",
+            );
+            if view.has_password {
+                password_field(ui, "Mot de passe actuel", &mut self.old_password);
+            }
+            let [new, again] = &mut self.new_password;
+            password_field(ui, "Nouveau mot de passe", new);
+            password_field(ui, "Le même, encore une fois", again);
+            muted(
+                ui,
+                "Quatre ou cinq mots sans rapport entre eux font un bon mot de passe.",
+            );
+            ui.colored_label(
+                WARN,
+                "Oublié, personne ne peut le retrouver : vos pièces seraient perdues. Notez-le sur \
+                 papier, à l'abri.",
+            );
+            ui.checkbox(&mut self.understood, "J'ai compris et je l'ai noté");
+            let min = monnaie::walletlock::MIN_PASSWORD;
+            let short = new.0.chars().count() < min;
+            let same = *new.0 == *again.0;
+            if !new.0.is_empty() && short {
+                ui.colored_label(BAD, format!("Au moins {min} caractères."));
+            } else if !again.0.is_empty() && !same {
+                ui.colored_label(BAD, "Les deux mots de passe sont différents.");
+            }
+            ui.horizontal(|ui| {
+                let can = !view.busy && self.understood && !short && same;
+                let save = primary(ui, can, "Enregistrer le mot de passe").clicked();
+                if save {
+                    let old = std::mem::take(&mut self.old_password);
+                    let new = std::mem::take(&mut self.new_password[0]);
+                    self.order(Command::SetPassword { old, new });
+                }
+                if ui.button("Annuler").clicked() || save {
+                    self.show_password = false;
+                    self.old_password = Secret::default();
+                    self.new_password = Default::default();
+                    self.understood = false;
+                }
+            });
+        });
     }
 
     fn welcome(&mut self, ui: &mut egui::Ui, view: &View) {
@@ -396,7 +484,18 @@ impl App {
     }
 
     fn confirm_window(&mut self, ui: &mut egui::Ui, view: &View) {
-        let Some(d) = &view.draft else { return };
+        let Some(d) = &view.draft else {
+            // Parti, et non refusé pour une faute de frappe : le formulaire peut être vidé.
+            if std::mem::take(&mut self.confirmed) {
+                self.dest.clear();
+                self.amount.clear();
+                self.tab = Tab::History;
+            }
+            return;
+        };
+        if !view.busy {
+            self.confirmed = false;
+        }
         egui::Modal::new(egui::Id::unique("confirmer")).show(ui.ctx(), |ui| {
             ui.set_width(520.0);
             ui.heading("Confirmer l'envoi");
@@ -420,18 +519,25 @@ impl App {
                 WARN,
                 "Un envoi ne peut pas être annulé. Vérifiez bien l'adresse.",
             );
+            if view.has_password {
+                password_field(ui, "Mot de passe", &mut self.password);
+            }
+            if !view.draft_error.is_empty() {
+                ui.colored_label(BAD, &view.draft_error);
+            }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if primary(ui, !view.busy, "Envoyer maintenant").clicked() {
-                    self.order(Command::Confirm);
-                    self.dest.clear();
-                    self.amount.clear();
-                    self.tab = Tab::History;
+                let can = !view.busy && !(view.has_password && self.password.0.is_empty());
+                if primary(ui, can, "Envoyer maintenant").clicked() {
+                    let password = std::mem::take(&mut self.password);
+                    self.order(Command::Confirm(password));
+                    self.confirmed = true;
                 }
                 if ui
                     .add_enabled(!view.busy, egui::Button::new("Annuler"))
                     .clicked()
                 {
+                    self.password = Secret::default();
                     self.order(Command::Cancel);
                 }
             });
@@ -443,7 +549,7 @@ impl App {
         let Some(address) = view.addresses.first() else {
             ui.label("Créez une adresse, puis donnez-la à la personne qui vous paie.");
             if primary(ui, !view.busy, "Créer une adresse").clicked() {
-                self.order(Command::NewAddress);
+                self.order(Command::NewAddress(Secret::default()));
             }
             return;
         };
@@ -461,9 +567,14 @@ impl App {
                         .add_enabled(!view.busy, egui::Button::new("Nouvelle adresse"))
                         .clicked()
                     {
-                        self.order(Command::NewAddress);
+                        let password = std::mem::take(&mut self.password);
+                        self.order(Command::NewAddress(password));
                     }
                 });
+                if view.has_password && view.pool_empty {
+                    ui.label("Plus d'adresse d'avance : la suivante demande le mot de passe.");
+                    password_field(ui, "Mot de passe", &mut self.password);
+                }
                 muted(
                     ui,
                     "Pour rester discret, une adresse par paiement est préférable.",
@@ -561,10 +672,14 @@ impl App {
             ui.set_width(560.0);
             ui.heading("Sauvegarder le portefeuille");
             ui.label("Copiez-le sur une clé USB, gardée ailleurs que près de l'ordinateur.");
-            ui.colored_label(
-                WARN,
-                "Ce fichier n'est pas protégé par un mot de passe : qui l'a peut prendre vos pièces.",
-            );
+            if view.has_password {
+                ui.label("Le même mot de passe la protège : sans lui, elle ne sert à rien.");
+            } else {
+                ui.colored_label(
+                    WARN,
+                    "Ce fichier n'est pas protégé par un mot de passe : qui l'a peut prendre vos pièces.",
+                );
+            }
             let label = ui.label("Fichier à créer");
             ui.add(egui::TextEdit::singleline(&mut self.backup_path).desired_width(540.0))
                 .labelled_by(label.id);
@@ -580,6 +695,12 @@ impl App {
             });
         });
     }
+}
+
+fn password_field(ui: &mut egui::Ui, name: &str, text: &mut Secret) {
+    let label = ui.label(name);
+    let edit = egui::TextEdit::singleline(&mut *text.0).password(true);
+    ui.add(edit.desired_width(360.0)).labelled_by(label.id);
 }
 
 fn primary(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Response {
@@ -703,6 +824,37 @@ mod tests {
         h.get_by_label("Vérifier l'envoi").click();
         wait(&mut h, "confirmation", &|v| v.draft.is_some());
         assert!(view.lock().unwrap().sent.is_empty());
+        h.get_by_label("Annuler").click();
+        wait(&mut h, "annulation", &|v| v.draft.is_none());
+
+        // Mot de passe, puis envoi : une faute de frappe d'abord.
+        let secret = |s: &str| Secret(monnaie::walletlock::Password::new(s.into()));
+        h.get_by_label("Mettre un mot de passe").click();
+        h.step();
+        h.step();
+        h.get_by_label("Protéger le portefeuille");
+        h.state_mut().new_password = [secret("mot de passe 1"), secret("mot de passe 2")];
+        h.state_mut().understood = true;
+        h.step();
+        h.get_by_label("Les deux mots de passe sont différents.");
+        h.get_by_label("Enregistrer le mot de passe").click(); // bouton éteint
+        h.step();
+        h.step();
+        assert!(!view.lock().unwrap().busy && h.state().show_password);
+        h.state_mut().new_password[1] = secret("mot de passe 1");
+        h.step();
+        h.get_by_label("Enregistrer le mot de passe").click();
+        wait(&mut h, "mot de passe", &|v| v.has_password);
+        assert!(h.state().new_password.iter().all(|p| p.0.is_empty()));
+        h.get_by_label("Vérifier l'envoi").click();
+        wait(&mut h, "confirmation", &|v| v.draft.is_some());
+        h.state_mut().password = secret("faux");
+        h.step();
+        h.get_by_label("Envoyer maintenant").click();
+        wait(&mut h, "refus", &|v| !v.draft_error.is_empty());
+        assert!(!h.state().dest.is_empty(), "formulaire gardé");
+        h.state_mut().password = secret("mot de passe 1");
+        h.step();
         h.get_by_label("Envoyer maintenant").click();
         wait(&mut h, "envoi", &|v| v.sent.len() == 1);
         let s = view.lock().unwrap().clone();

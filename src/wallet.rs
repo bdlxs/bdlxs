@@ -1,5 +1,5 @@
-//! Portefeuille en ligne de commande : clés P2WPKH dans `<datadir>/wallet.json` (mode 600),
-//! solde et envoi par le RPC local du nœud.
+//! Portefeuille : clés P2WPKH dans `<datadir>/wallet.json` (mode 600), solde et envoi par le RPC
+//! local du nœud. Avec un mot de passe (`walletlock`), seul l'envoi le demande.
 
 use crate::address::{p2wpkh_address, p2wpkh_script, script_from_address};
 use crate::header::{hex_to_internal, internal_to_hex};
@@ -8,23 +8,27 @@ use crate::mining::to_hex;
 use crate::params::{self, COIN};
 use crate::rpc_client::RpcClient;
 use crate::tx::{OutPoint, Transaction, TxIn, TxOut};
+use crate::walletlock::{check_new_password, Lock, Password};
 use ripemd::Ripemd160;
 use secp256k1::{Message, PublicKey, Secp256k1, SecretKey};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::Path;
+use zeroize::Zeroizing;
 
 /// Sortie de monnaie plus petite que ce seuil : laissée en frais (poussière P2WPKH).
 const DUST: i64 = 294;
 const USAGE: &str =
-    "usage : monnaie wallet new|address|balance|send ADRESSE MONTANT [--fee-rate UNITÉS_PAR_VB]";
+    "usage : monnaie wallet new|address|balance|password|send ADRESSE MONTANT [--fee-rate UNITÉS_PAR_VB]";
 /// Taux au-delà duquel des frais ne sont jamais payés sans avoir été demandés.
 const MAX_AUTO_FEE_RATE: i64 = 100 * DEFAULT_MIN_RELAY_FEE_PER_KB;
 const SIGHASH_ALL: u32 = 1;
 /// Clés tirées d'avance par `wallet new` : une sauvegarde faite à la création couvre les
 /// `KEYPOOL_SIZE` premières adresses et monnaies rendues.
 pub const KEYPOOL_SIZE: usize = 100;
+/// Avec un mot de passe, la réserve est complétée lors d'un envoi s'il en reste moins.
+const REFILL_BELOW: usize = 20;
 
 /// Accès au RPC du nœud (réel ou simulé en test).
 pub trait NodeRpc {
@@ -40,9 +44,15 @@ impl NodeRpc for RpcClient {
 #[derive(Clone)]
 pub struct Wallet {
     network: String,
+    public: Vec<PublicKey>,
+    /// Dans le même ordre ; vide tant que le mot de passe n'est pas donné.
     keys: Vec<SecretKey>,
     /// Clés déjà données (adresses ou monnaie) ; les suivantes forment la réserve.
     used: usize,
+    /// Les premières : réserve d'avant le mot de passe, présente en clair dans d'anciennes
+    /// sauvegardes. Surveillées, mais plus jamais données.
+    retired: usize,
+    lock: Option<Lock>,
 }
 
 /// N'affiche jamais les clés privées.
@@ -52,7 +62,7 @@ impl std::fmt::Debug for Wallet {
             f,
             "Wallet {{ network: {}, keys: {} }}",
             self.network,
-            self.keys.len()
+            self.public.len()
         )
     }
 }
@@ -77,9 +87,10 @@ pub struct Coin {
     pub key: usize,
 }
 
-/// Envoi signé, à montrer avant de le diffuser.
+/// Envoi à montrer avant de le signer (`Wallet::finish`) puis de le diffuser.
 pub struct Draft {
     pub tx: Transaction,
+    inputs: Vec<Coin>,
     pub amount: i64,
     pub fee: i64,
     /// Monnaie rendue au portefeuille.
@@ -192,12 +203,23 @@ impl Wallet {
             .iter()
             .map(|s| SecretKey::from_slice(s).map_err(|_| "clé privée invalide".to_string()))
             .collect::<Result<_, _>>()?;
-        let used = secrets.len();
-        Ok(Wallet {
+        let mut w = Wallet {
             network: network.to_string(),
-            keys,
-            used,
-        })
+            public: Vec::new(),
+            keys: Vec::new(),
+            used: secrets.len(),
+            retired: 0,
+            lock: None,
+        };
+        w.add_keys(keys);
+        Ok(w)
+    }
+
+    fn add_keys(&mut self, keys: Vec<SecretKey>) {
+        let secp = Secp256k1::signing_only();
+        let public = keys.iter().map(|k| PublicKey::from_secret_key(&secp, k));
+        self.public.extend(public);
+        self.keys.extend(keys);
     }
 
     pub fn load(path: &Path, network: &str) -> Result<Wallet, String> {
@@ -213,20 +235,40 @@ impl Wallet {
         };
         let v: Value = serde_json::from_slice(&raw)
             .map_err(|e| format!("{} illisible : {e}", path.display()))?;
-        if v["version"] != 1 {
-            return Err(format!(
-                "{} : version de portefeuille inconnue",
-                path.display()
-            ));
+        Self::parse(&v, network).map_err(|e| format!("{} : {e}", path.display()))
+    }
+
+    fn parse(v: &Value, network: &str) -> Result<Wallet, String> {
+        if v["version"] != 1 && v["version"] != 2 {
+            return Err("version de portefeuille inconnue".into());
         }
         let found = v["network"].as_str().unwrap_or("?");
         if found != network {
             return Err(format!("portefeuille du réseau {found}, pas {network}"));
         }
+        let hex = |v: &Value| v.as_str().and_then(crate::mining::from_hex);
+        if v["version"] == 2 {
+            let mut public = Vec::new();
+            for k in v["public"].as_array().ok_or("liste de clés absente")? {
+                let k = hex(k).and_then(|b| PublicKey::from_slice(&b).ok());
+                public.push(k.ok_or("clé publique illisible")?);
+            }
+            let number = |name: &str| v[name].as_u64().map(|n| n as usize);
+            let used = number("used").filter(|n| *n <= public.len());
+            let used = used.ok_or("nombre de clés invalide")?;
+            let retired = number("retired").filter(|n| *n <= used);
+            return Ok(Wallet {
+                network: network.to_string(),
+                public,
+                keys: Vec::new(),
+                used,
+                retired: retired.ok_or("nombre de clés invalide")?,
+                lock: Some(Lock::from_json(&v["lock"]).ok_or("protection illisible")?),
+            });
+        }
         let mut secrets = Vec::new();
         for k in v["keys"].as_array().ok_or("liste de clés absente")? {
-            let hex = k["secret"].as_str().ok_or("clé sans secret")?;
-            let bytes = crate::mining::from_hex(hex)
+            let bytes = hex(&k["secret"])
                 .filter(|b| b.len() == 32)
                 .ok_or("clé illisible")?;
             secrets.push(bytes.try_into().unwrap());
@@ -239,10 +281,98 @@ impl Wallet {
         Ok(w)
     }
 
-    /// Prochaine clé de la réserve (une nouvelle clé aléatoire si elle est vide).
+    /// Un mot de passe protège les clés privées.
+    pub fn has_password(&self) -> bool {
+        self.lock.is_some()
+    }
+
+    /// Il n'a pas encore été donné : ni envoi ni nouvelle clé.
+    pub fn is_locked(&self) -> bool {
+        self.lock.as_ref().is_some_and(|l| !l.is_open())
+    }
+
+    /// Ce que le chiffrement lie aux clés privées : une adresse changée dans le fichier se voit.
+    fn public_bytes(&self) -> Vec<u8> {
+        let mut out = self.network.as_bytes().to_vec();
+        for k in &self.public {
+            out.extend_from_slice(&k.serialize());
+        }
+        out
+    }
+
+    /// Donne le mot de passe. Sans effet si le portefeuille n'est pas verrouillé.
+    pub fn unlock(&mut self, password: &str) -> Result<(), String> {
+        if !self.is_locked() {
+            return Ok(());
+        }
+        let public = self.public_bytes();
+        let raw = self.lock.as_mut().unwrap().open(password, &public)?;
+        let secp = Secp256k1::signing_only();
+        let mut keys = Vec::with_capacity(self.public.len());
+        for (b, public) in raw.chunks(32).zip(&self.public) {
+            let k = SecretKey::from_slice(b).map_err(|_| "clé privée invalide")?;
+            if PublicKey::from_secret_key(&secp, &k) != *public {
+                return Err("clés du portefeuille incohérentes".into());
+            }
+            keys.push(k);
+        }
+        if raw.len() != 32 * self.public.len() {
+            return Err("clés du portefeuille incohérentes".into());
+        }
+        self.keys = keys;
+        Ok(())
+    }
+
+    /// Met ou change le mot de passe (l'actuel doit avoir été donné). La première fois, une réserve
+    /// neuve remplace celle que d'anciennes sauvegardes contiennent en clair ; toutes les anciennes
+    /// clés restent là.
+    pub fn set_password(&mut self, path: &Path, password: &str) -> Result<(), String> {
+        check_new_password(password)?;
+        if self.is_locked() {
+            return Err("portefeuille verrouillé : mot de passe actuel attendu".into());
+        }
+        let mut next = self.clone();
+        if next.lock.is_none() {
+            let unused = next.keys.len() - next.used;
+            next.keys.rotate_left(next.used);
+            next.public.rotate_left(next.used);
+            next.retired = unused;
+            next.used = next.keys.len();
+            next.refill()?;
+        }
+        next.lock = Some(Lock::new(password)?);
+        let content = next.to_text()?;
+        // Relu comme au prochain lancement : l'ancien fichier n'est remplacé que si tout y est.
+        let v = serde_json::from_str(&content).map_err(|e| e.to_string())?;
+        let mut check = Wallet::parse(&v, &next.network)?;
+        check.unlock(password)?;
+        if check.keys != next.keys || !self.keys.iter().all(|k| check.keys.contains(k)) {
+            return Err("vérification échouée : portefeuille inchangé".into());
+        }
+        write_private(path, content.as_bytes(), false)?;
+        *self = next;
+        Ok(())
+    }
+
+    fn refill(&mut self) -> Result<(), String> {
+        let keys = (0..KEYPOOL_SIZE).map(|_| random_key());
+        self.add_keys(keys.collect::<Result<_, _>>()?);
+        Ok(())
+    }
+
+    /// Prochaine clé de la réserve (de nouvelles clés aléatoires si elle est vide).
     fn take_key(&mut self) -> Result<usize, String> {
-        if self.used == self.keys.len() {
-            self.keys.push(random_key()?);
+        if self.keypool_empty() {
+            if self.is_locked() {
+                return Err(
+                    "réserve d'adresses vide : créez une nouvelle adresse avec le mot de passe"
+                        .into(),
+                );
+            } else if self.has_password() {
+                self.refill()?;
+            } else {
+                self.add_keys(vec![random_key()?]);
+            }
         }
         self.used += 1;
         Ok(self.used - 1)
@@ -250,24 +380,48 @@ impl Wallet {
 
     /// Réserve vide : les clés suivantes ne sont pas dans les sauvegardes déjà faites.
     pub fn keypool_empty(&self) -> bool {
-        self.used >= self.keys.len()
+        self.used >= self.public.len()
     }
 
     /// Clés données (adresses et monnaies rendues), puis clés en tout.
     pub fn key_counts(&self) -> (usize, usize) {
-        (self.used, self.keys.len())
+        (self.used, self.public.len())
     }
 
-    fn save(&self, path: &Path) -> Result<(), String> {
+    /// Clés des adresses à montrer : données, sans l'ancienne réserve.
+    pub fn given(&self) -> std::ops::Range<usize> {
+        self.retired..self.used
+    }
+
+    fn save(&mut self, path: &Path) -> Result<(), String> {
+        let content = self.to_text()?;
+        write_private(path, content.as_bytes(), false)
+    }
+
+    /// Contenu du fichier ; les clés privées sont chiffrées de nouveau si elles sont connues.
+    fn to_text(&mut self) -> Result<Zeroizing<String>, String> {
+        let bound = self.public_bytes();
+        if let Some(lock) = &mut self.lock {
+            if lock.is_open() {
+                let secrets: Vec<u8> = self.keys.iter().flat_map(|k| k.secret_bytes()).collect();
+                lock.seal(&Zeroizing::new(secrets), &bound)?;
+            }
+            let public: Vec<String> = self.public.iter().map(|k| to_hex(&k.serialize())).collect();
+            return Ok(Zeroizing::new(
+                json!({"version": 2, "network": self.network, "public": public,
+                    "used": self.used, "retired": self.retired, "lock": lock.to_json()})
+                .to_string(),
+            ));
+        }
         let keys: Vec<Value> = self
             .keys
             .iter()
             .map(|k| json!({"secret": to_hex(&k.secret_bytes())}))
             .collect();
-        let content =
+        Ok(Zeroizing::new(
             json!({"version": 1, "network": self.network, "keys": keys, "used": self.used})
-                .to_string();
-        write_private(path, content.as_bytes(), false)
+                .to_string(),
+        ))
     }
 
     #[cfg(test)]
@@ -278,12 +432,8 @@ impl Wallet {
             .collect()
     }
 
-    fn pubkey(&self, i: usize) -> PublicKey {
-        PublicKey::from_secret_key(&Secp256k1::signing_only(), &self.keys[i])
-    }
-
     fn pubkey_hash(&self, i: usize) -> [u8; 20] {
-        hash160(&self.pubkey(i).serialize())
+        hash160(&self.public[i].serialize())
     }
 
     pub fn script(&self, i: usize) -> Vec<u8> {
@@ -303,7 +453,7 @@ impl Wallet {
 
     /// Pièces du portefeuille dans la chaîne.
     pub fn coins(&self, rpc: &dyn NodeRpc) -> Result<Vec<Coin>, String> {
-        let scripts: Vec<Vec<u8>> = (0..self.keys.len()).map(|i| self.script(i)).collect();
+        let scripts: Vec<Vec<u8>> = (0..self.public.len()).map(|i| self.script(i)).collect();
         let hexes: Vec<String> = scripts.iter().map(|s| to_hex(s)).collect();
         let mut coins = Vec::new();
         for chunk in hexes.chunks(crate::mining::MAX_LISTUNSPENT_SCRIPTS) {
@@ -350,7 +500,7 @@ impl Wallet {
         })
     }
 
-    fn sign(&self, tx: &mut Transaction, inputs: &[&Coin]) {
+    fn sign(&self, tx: &mut Transaction, inputs: &[Coin]) {
         let secp = Secp256k1::signing_only();
         tx.witnesses = vec![vec![]; inputs.len()];
         for (i, u) in inputs.iter().enumerate() {
@@ -365,7 +515,7 @@ impl Wallet {
                 .serialize_der()
                 .to_vec();
             sig.push(SIGHASH_ALL as u8);
-            tx.witnesses[i] = vec![sig, self.pubkey(u.key).serialize().to_vec()];
+            tx.witnesses[i] = vec![sig, self.public[u.key].serialize().to_vec()];
         }
     }
 
@@ -405,12 +555,12 @@ impl Wallet {
         amount: i64,
         fee_rate: Option<i64>,
     ) -> Result<String, String> {
-        let draft = self.prepare(rpc, dest, amount, fee_rate, &|_| false)?;
-        self.keep_change(path, &draft)?;
+        let mut draft = self.prepare(rpc, dest, amount, fee_rate, &|_| false)?;
+        self.finish(path, &mut draft)?;
         broadcast(rpc, &draft.tx)
     }
 
-    /// Prépare un envoi sans rien enregistrer ni envoyer, et sans les pièces `reserved` (déjà
+    /// Prépare un envoi sans rien signer, enregistrer ni envoyer, et sans les pièces `reserved` (déjà
     /// prises par un envoi en attente).
     pub fn prepare(
         &self,
@@ -490,10 +640,9 @@ impl Wallet {
             }
             return Err(msg);
         };
-        let mut tx = build(&chosen, change);
-        self.sign(&mut tx, &chosen);
         Ok(Draft {
-            tx,
+            tx: build(&chosen, change),
+            inputs: chosen.into_iter().cloned().collect(),
             amount,
             fee: total - amount - change.unwrap_or(0),
             change: change.unwrap_or(0),
@@ -506,15 +655,28 @@ impl Wallet {
         })
     }
 
-    /// Enregistre la clé de la monnaie rendue : à faire avant `broadcast`. Refusé si le
-    /// portefeuille a changé depuis `prepare` : cette clé a pu servir, ou une autre être ajoutée.
-    pub fn keep_change(&mut self, path: &Path, draft: &Draft) -> Result<(), String> {
+    /// Signe l'envoi et enregistre la clé de la monnaie rendue : à faire avant `broadcast`. Refusé
+    /// si le portefeuille a changé depuis `prepare` : cette clé a pu servir, ou une autre être
+    /// ajoutée.
+    pub fn finish(&mut self, path: &Path, draft: &mut Draft) -> Result<(), String> {
         if self.key_counts() != draft.base {
             return Err("le portefeuille a changé entre-temps : recommencez l'envoi".into());
         }
+        if self.is_locked() {
+            return Err("portefeuille verrouillé : mot de passe attendu".into());
+        }
+        self.sign(&mut draft.tx, &draft.inputs);
         if draft.change > 0 {
-            draft.after.save(path)?;
-            *self = draft.after.clone();
+            let mut next = self.clone();
+            if draft.after.public.len() > next.public.len() {
+                next = draft.after.clone(); // clé tirée pour cet envoi, réserve vide
+            }
+            next.used = draft.after.used;
+            if next.has_password() && next.public.len() - next.used < REFILL_BELOW {
+                next.refill()?;
+            }
+            next.save(path)?;
+            *self = next;
         }
         Ok(())
     }
@@ -530,14 +692,36 @@ pub fn broadcast(rpc: &dyn NodeRpc, tx: &Transaction) -> Result<String, String> 
     }
 }
 
-/// Commandes `wallet new | address | balance | send ADRESSE MONTANT` ; renvoie le texte à
-/// afficher (jamais une clé privée).
+/// Demande un mot de passe dans le terminal, sans l'afficher.
+fn ask_terminal(question: &str) -> Result<Password, String> {
+    rpassword::prompt_password(format!("{question} : "))
+        .map(Zeroizing::new)
+        .map_err(|e| format!("mot de passe à taper dans un terminal : {e}"))
+}
+
+/// Commandes `wallet new | address | balance | password | send ADRESSE MONTANT` ; renvoie le texte
+/// à afficher (jamais une clé privée).
 pub fn run_command(
     args: &[&str],
     path: &Path,
     network: &str,
     rpc: Option<&dyn NodeRpc>,
 ) -> Result<String, String> {
+    run_command_asking(args, path, network, rpc, &ask_terminal)
+}
+
+/// Comme `run_command`, mots de passe donnés par `ask`.
+fn run_command_asking(
+    args: &[&str],
+    path: &Path,
+    network: &str,
+    rpc: Option<&dyn NodeRpc>,
+    ask: &dyn Fn(&str) -> Result<Password, String>,
+) -> Result<String, String> {
+    let unlock = |w: &mut Wallet| match w.is_locked() {
+        true => w.unlock(&ask("Mot de passe du portefeuille")?),
+        false => Ok(()),
+    };
     let need_rpc = || rpc.ok_or_else(|| "nœud injoignable (--rpc)".to_string());
     match args {
         ["new"] => {
@@ -550,6 +734,9 @@ pub fn run_command(
         }
         ["address"] => {
             let mut w = Wallet::load(path, network)?;
+            if w.keypool_empty() {
+                unlock(&mut w)?;
+            }
             let addr = w.new_address(path)?;
             let mut out = format!("{addr}\n");
             if w.keypool_empty() {
@@ -566,6 +753,33 @@ pub fn run_command(
                 format_amount(b.maturing)
             ))
         }
+        ["password"] => {
+            let mut w = Wallet::load(path, network)?;
+            let first = !w.has_password();
+            if first {
+                eprintln!(
+                    "Le mot de passe sera demandé à chaque envoi. Oublié, personne ne peut le \
+                     retrouver : les pièces seraient perdues."
+                );
+            } else {
+                w.unlock(&ask("Mot de passe actuel")?)?;
+            }
+            let new = ask("Nouveau mot de passe")?;
+            check_new_password(&new)?;
+            if ask("Le même, encore une fois")? != new {
+                return Err("les deux mots de passe sont différents : rien n'a changé".into());
+            }
+            w.set_password(path, &new)?;
+            let old = if first {
+                "les anciennes ne sont pas protégées"
+            } else {
+                "les anciennes gardent l'ancien mot de passe"
+            };
+            Ok(format!(
+                "mot de passe enregistré\nRefaites une sauvegarde de {} : {old}.\n",
+                path.display()
+            ))
+        }
         ["send", dest, amount, rest @ ..] => {
             let amount = parse_amount(amount)?;
             let fee_rate = match rest {
@@ -580,6 +794,7 @@ pub fn run_command(
                 _ => return Err(USAGE.into()),
             };
             let mut w = Wallet::load(path, network)?;
+            unlock(&mut w)?;
             Ok(format!(
                 "envoyé, txid {}\n",
                 w.send(path, need_rpc()?, dest, amount, fee_rate)?
@@ -624,7 +839,14 @@ mod tests {
     impl NodeRpc for MockNode {
         fn call(&self, method: &str, params: Value) -> Result<Value, String> {
             match method {
-                "listunspent" => Ok(self.unspent.clone()),
+                "listunspent" => {
+                    let asked = params[0].as_array().unwrap();
+                    let coins = self.unspent.as_array().unwrap().iter();
+                    Ok(coins
+                        .filter(|c| asked.contains(&c["script"]))
+                        .cloned()
+                        .collect())
+                }
                 "sendrawtransaction" => {
                     let hex = params[0].as_str().unwrap().to_string();
                     let tx =
@@ -928,7 +1150,7 @@ mod tests {
         };
         let dest = w.address(50);
         let saved = std::fs::read(&path).unwrap();
-        let d = w.prepare(&node, &dest, COIN, None, &|_| false).unwrap();
+        let mut d = w.prepare(&node, &dest, COIN, None, &|_| false).unwrap();
         assert_eq!(d.amount + d.fee + d.change, 5 * COIN);
         assert!(d.fee > 0);
         assert_eq!(
@@ -947,10 +1169,196 @@ mod tests {
 
         // Une adresse donnée entre-temps : la monnaie n'irait plus sur une clé neuve.
         w.new_address(&path).unwrap();
-        assert!(w.keep_change(&path, &d).is_err());
-        let d = w.prepare(&node, &dest, COIN, None, &|_| false).unwrap();
-        w.keep_change(&path, &d).unwrap();
+        assert!(w.finish(&path, &mut d).is_err());
+        let mut d = w.prepare(&node, &dest, COIN, None, &|_| false).unwrap();
+        w.finish(&path, &mut d).unwrap();
         assert_eq!(Wallet::load(&path, "main").unwrap().key_counts(), (3, 100));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const PASS: &str = "quatre mots bien longs";
+
+    fn verifies(tx: &Transaction, i: usize, script: &[u8], value: i64) -> bool {
+        crate::script::verify_input(tx, i, script, value, crate::script::CONSENSUS_FLAGS).is_ok()
+    }
+
+    /// Portefeuille avec mot de passe et 3 adresses données avant lui ; rend ses secrets.
+    fn protected(name: &str) -> (std::path::PathBuf, std::path::PathBuf, Vec<String>) {
+        let dir = temp_dir(name);
+        let path = dir.join("wallet.json");
+        create_wallet(&path, "regtest").unwrap();
+        let mut w = Wallet::load(&path, "regtest").unwrap();
+        for _ in 0..3 {
+            w.new_address(&path).unwrap();
+        }
+        w.set_password(&path, PASS).unwrap();
+        let secrets = w.secrets_hex();
+        (dir, path, secrets)
+    }
+
+    #[test]
+    fn password_hides_every_key_and_loses_none() {
+        let dir = temp_dir("pass");
+        let path = dir.join("wallet.json");
+        create_wallet(&path, "regtest").unwrap();
+        let mut w = Wallet::load(&path, "regtest").unwrap();
+        let given: Vec<String> = (0..3).map(|_| w.new_address(&path).unwrap()).collect();
+        let before = w.secrets_hex();
+        assert!(w.set_password(&path, "court").is_err());
+        assert!(!Wallet::load(&path, "regtest").unwrap().has_password());
+        w.set_password(&path, PASS).unwrap();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        for s in before.iter().chain(&w.secrets_hex()) {
+            assert!(!text.contains(s.as_str()), "clé privée en clair");
+        }
+        assert!(!text.contains(PASS) && !dir.join("wallet.json.tmp").exists());
+        let mut again = Wallet::load(&path, "regtest").unwrap();
+        assert!(again.is_locked() && again.secrets_hex().is_empty());
+        let shown: Vec<String> = again.given().map(|i| again.address(i)).collect();
+        assert_eq!(shown, given, "mêmes adresses montrées");
+        assert_eq!(
+            again.unlock("mauvais mot de passe").unwrap_err(),
+            crate::walletlock::WRONG_PASSWORD
+        );
+        assert!(again.is_locked());
+        again.unlock(PASS).unwrap();
+        let after = again.secrets_hex();
+        assert!(before.iter().all(|s| after.contains(s)));
+        // Adresses suivantes : absentes des anciennes sauvegardes, présentes dans une nouvelle.
+        let mut locked = Wallet::load(&path, "regtest").unwrap();
+        for _ in 0..KEYPOOL_SIZE {
+            let a = locked.new_address(&path).unwrap();
+            let i = (0..after.len()).find(|i| again.address(*i) == a).unwrap();
+            assert!(!before.contains(&after[i]));
+        }
+        assert!(
+            locked.new_address(&path).is_err(),
+            "réserve vide : mot de passe attendu"
+        );
+        locked.unlock(PASS).unwrap();
+        locked.new_address(&path).unwrap();
+        let mut end = Wallet::load(&path, "regtest").unwrap();
+        end.unlock(PASS).unwrap();
+        assert_eq!(end.key_counts(), (201, 300));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sending_needs_the_password_but_the_draft_does_not() {
+        let (dir, path, _) = protected("passsend");
+        let mut w = Wallet::load(&path, "regtest").unwrap();
+        let key = w.given().start;
+        let mock = MockNode {
+            unspent: json!([coin(&w, key, 5 * COIN, false, 3)]),
+            sent: RefCell::new(vec![]),
+        };
+        assert_eq!(w.balance(&mock).unwrap().available, 5 * COIN);
+        let dest = crate::address::p2wpkh_address(&[9u8; 20]);
+        let mut d = w.prepare(&mock, &dest, COIN, None, &|_| false).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        assert!(w.finish(&path, &mut d).unwrap_err().contains("verrouillé"));
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        w.unlock(PASS).unwrap();
+        w.finish(&path, &mut d).unwrap();
+        assert!(verifies(&d.tx, 0, &w.script(key), 5 * COIN));
+        let mut again = Wallet::load(&path, "regtest").unwrap();
+        assert_eq!(d.tx.outputs[1].script_pubkey, again.script(again.used - 1));
+        again.unlock(PASS).unwrap();
+        // Réserve presque vide : complétée par l'envoi.
+        again.used = again.public.len() - 5;
+        again.save(&path).unwrap();
+        again.send(&path, &mock, &dest, COIN, None).unwrap();
+        assert_eq!(again.public.len() - again.used, 104);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn password_can_be_changed_and_is_asked_only_when_needed() {
+        let (dir, path, secrets) = protected("passcli");
+        let w = Wallet::load(&path, "regtest").unwrap();
+        let mock = MockNode {
+            unspent: json!([coin(&w, w.given().start, 5 * COIN, false, 3)]),
+            sent: RefCell::new(vec![]),
+        };
+        let dest = crate::address::p2wpkh_address(&[9u8; 20]);
+        let run = |args: &[&str], answers: &[&str]| {
+            let left = RefCell::new(answers.iter().rev().collect::<Vec<_>>());
+            let ask = |_: &str| {
+                let a = left.borrow_mut().pop().ok_or("question en trop")?;
+                Ok(Zeroizing::new(a.to_string()))
+            };
+            let r = run_command_asking(args, &path, "regtest", Some(&mock), &ask);
+            assert!(r.is_err() || left.borrow().is_empty(), "question manquante");
+            r
+        };
+        run(&["balance"], &[]).unwrap();
+        run(&["address"], &[]).unwrap();
+        run(&["send", &dest, "1"], &["mauvais mot de passe"]).unwrap_err();
+        assert!(mock.sent.borrow().is_empty());
+        run(&["send", &dest, "1"], &[PASS]).unwrap();
+        assert_eq!(mock.sent.borrow().len(), 1);
+
+        let new = "un autre, plus sûr";
+        run(&["password"], &["mauvais mot de passe", new, new]).unwrap_err();
+        run(&["password"], &[PASS, new, "faute de frappe"]).unwrap_err();
+        run(&["send", &dest, "1"], &[PASS]).unwrap();
+        run(&["password"], &[PASS, new, new]).unwrap();
+        run(&["send", &dest, "1"], &[PASS]).unwrap_err();
+        run(&["send", &dest, "1"], &[new]).unwrap();
+        let mut w = Wallet::load(&path, "regtest").unwrap();
+        w.unlock(new).unwrap();
+        assert_eq!(w.secrets_hex(), secrets);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn altered_file_is_refused() {
+        let (dir, path, _) = protected("passalter");
+        let good: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let other = Wallet::from_secrets("regtest", vec![[5; 32]]).unwrap();
+        let other = to_hex(&other.public[0].serialize());
+        type Change<'a> = &'a dyn Fn(&mut Value);
+        let changes: [(bool, Change); 6] = [
+            // Adresse remplacée par celle d'un autre : vue dès que le mot de passe est donné.
+            (true, &|v| v["public"][50] = json!(other)),
+            (true, &|v| v["lock"]["passes"] = json!(1)),
+            (true, &|v| {
+                let d = v["lock"]["data"].as_str().unwrap().to_string();
+                let flipped = if d.starts_with('0') { "1" } else { "0" };
+                v["lock"]["data"] = json!(format!("{flipped}{}", &d[1..]));
+            }),
+            (false, &|v| {
+                v["lock"]["memory_kib"] = json!(4_000_000_000u64)
+            }),
+            (false, &|v| v["used"] = json!(9_999)),
+            (false, &|v| v["lock"]["kdf"] = json!("autre")),
+        ];
+        for (i, (loads, change)) in changes.iter().enumerate() {
+            let mut v = good.clone();
+            change(&mut v);
+            std::fs::write(&path, v.to_string()).unwrap();
+            let w = Wallet::load(&path, "regtest");
+            assert_eq!(w.is_ok(), *loads, "cas {i}");
+            if let Ok(mut w) = w {
+                assert!(w.unlock(PASS).is_err(), "cas {i}");
+                assert!(w.is_locked(), "cas {i}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_write_keeps_the_old_wallet() {
+        let dir = temp_dir("passdisk");
+        let path = dir.join("wallet.json");
+        create_wallet(&path, "regtest").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let mut w = Wallet::load(&path, "regtest").unwrap();
+        std::fs::create_dir(dir.join("wallet.json.tmp")).unwrap(); // l'écriture échoue
+        assert!(w.set_password(&path, PASS).is_err());
+        assert!(!w.has_password());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
