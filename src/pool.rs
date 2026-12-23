@@ -1123,7 +1123,7 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let writer: SharedWriter = Arc::new(Mutex::new(listener.accept().unwrap().0));
+        let writer = Outbox::start(listener.accept().unwrap().0).unwrap();
         let sid = pool.add_session(writer, "a.w".into(), vec![0x51], [0, 0, 0, 1]);
         let id = pool.sessions[&sid].jobs.keys().next().unwrap().clone();
         let t = test_tpl(1);
