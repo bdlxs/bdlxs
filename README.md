@@ -78,6 +78,49 @@ aussitôt, il pourrait partir deux fois.
 adresses et monnaies rendues. Le portefeuille parle au RPC local du nœud ; gardez-les sur la
 même machine.
 
+### Mot de passe
+
+```sh
+./target/release/monnaie wallet password    # le met, ou le change
+```
+
+- Il est demandé à chaque envoi. Le solde, les adresses et le minage n'en ont pas besoin.
+- **Oublié, personne ne peut le retrouver : les pièces sont perdues.**
+- Refaites une sauvegarde après l'avoir mis ou changé. Celles d'avant contiennent les anciennes clés
+  sans protection (ou avec l'ancien mot de passe) : qui en a une peut encore prendre les pièces des
+  adresses déjà données. Pour s'en protéger aussi, envoyez ces pièces à une nouvelle adresse et
+  minez sur une nouvelle adresse.
+- Les clés privées sont chiffrées par XChaCha20-Poly1305, avec une clé tirée du mot de passe par
+  Argon2id (256 Mio). Un programme espion présent au moment où il est tapé peut le voler.
+- Les clés publiques et les adresses restent lisibles, et une modification du fichier n'est vue qu'au
+  prochain mot de passe tapé. Qui peut déjà écrire dans ce dossier pourrait donc y glisser son
+  adresse : avant de recevoir une grosse somme, tapez votre mot de passe une fois (petit envoi).
+- Effacer un ancien `wallet.json` ne garantit pas qu'il disparaisse du disque.
+- Une version du programme d'avant le mot de passe ne sait pas lire ce fichier, et n'y touche pas.
+
+### Portefeuille graphique
+
+Le dossier `gui/` contient une fenêtre pour voir le solde, recevoir (avec code QR), envoyer et
+sauvegarder. Elle est écrite en Rust avec egui ; sa disposition s'inspire de Bitcoin Core, sans
+reprendre son code.
+
+```sh
+cd gui && cargo build --release
+./target/release/bdlxs-wallet --datadir DOSSIER    # dossier de wallet.json, ~/.bdlxs par défaut
+```
+
+- Elle parle à un nœud lancé sur la même machine (`--rpc IP:PORT` pour un autre port).
+- Elle utilise le même `wallet.json` que la ligne de commande. Son journal des envois est dans
+  `wallet-gui.json`, à côté.
+- Les deux peuvent servir en même temps : si l'autre a modifié le portefeuille entre-temps, rien n'est
+  écrasé et l'opération est à recommencer.
+- Un envoi prend au plus 1 470 pièces environ (récompenses de minage, par exemple). Au-delà, le
+  programme donne le montant possible en une fois.
+- Les frais sont montrés avant l'envoi, et rien ne part sans confirmation.
+- Un mot de passe peut protéger `wallet.json` et ses sauvegardes (voir ci-dessus).
+- Le nœud ne garde pas l'historique : la fenêtre montre les pièces présentes et les envois faits
+  depuis elle, pas les anciens mouvements.
+
 ## Lancer le nœud
 
 ```sh
