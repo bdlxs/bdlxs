@@ -37,6 +37,7 @@ impl NodeRpc for RpcClient {
     }
 }
 
+#[derive(Clone)]
 pub struct Wallet {
     network: String,
     keys: Vec<SecretKey>,
@@ -62,10 +63,30 @@ pub struct Balance {
     pub maturing: i64,
 }
 
-struct Utxo {
-    outpoint: OutPoint,
-    value: i64,
-    key: usize,
+/// Pièce non dépensée du portefeuille.
+#[derive(Debug, Clone)]
+pub struct Coin {
+    pub outpoint: OutPoint,
+    pub value: i64,
+    pub height: u32,
+    /// Récompense de minage.
+    pub coinbase: bool,
+    pub confirmations: u32,
+    pub spendable: bool,
+    /// Indice de sa clé (voir `Wallet::address`).
+    pub key: usize,
+}
+
+/// Envoi signé, à montrer avant de le diffuser.
+pub struct Draft {
+    pub tx: Transaction,
+    pub amount: i64,
+    pub fee: i64,
+    /// Monnaie rendue au portefeuille.
+    pub change: i64,
+    /// Clés du portefeuille quand l'envoi a été préparé, puis une fois envoyé.
+    base: (usize, usize),
+    after: Wallet,
 }
 
 /// Montant en pièces, au plus 8 décimales : `"1.5"` → 150 000 000 unités.
@@ -93,7 +114,8 @@ pub fn parse_amount(s: &str) -> Result<i64, String> {
     Ok(v)
 }
 
-fn format_amount(v: i64) -> String {
+/// Montant en pièces, avec 8 décimales.
+pub fn format_amount(v: i64) -> String {
     format!("{}.{:08}", v / COIN, v % COIN)
 }
 
@@ -114,7 +136,7 @@ fn hash160(data: &[u8]) -> [u8; 20] {
 }
 
 /// Écrit `content` dans `path` en mode 600, par un fichier temporaire renommé (jamais à moitié écrit).
-fn write_private(path: &Path, content: &[u8], create_new: bool) -> Result<(), String> {
+pub fn write_private(path: &Path, content: &[u8], create_new: bool) -> Result<(), String> {
     use std::os::unix::fs::OpenOptionsExt;
     let open = |p: &Path, new: bool| {
         let mut o = std::fs::OpenOptions::new();
@@ -231,6 +253,11 @@ impl Wallet {
         self.used >= self.keys.len()
     }
 
+    /// Clés données (adresses et monnaies rendues), puis clés en tout.
+    pub fn key_counts(&self) -> (usize, usize) {
+        (self.used, self.keys.len())
+    }
+
     fn save(&self, path: &Path) -> Result<(), String> {
         let keys: Vec<Value> = self
             .keys
@@ -274,14 +301,11 @@ impl Wallet {
         Ok(self.address(i))
     }
 
-    fn unspent(&self, rpc: &dyn NodeRpc) -> Result<(Vec<Utxo>, i64), String> {
-        if self.keys.is_empty() {
-            return Ok((vec![], 0));
-        }
+    /// Pièces du portefeuille dans la chaîne.
+    pub fn coins(&self, rpc: &dyn NodeRpc) -> Result<Vec<Coin>, String> {
         let scripts: Vec<Vec<u8>> = (0..self.keys.len()).map(|i| self.script(i)).collect();
         let hexes: Vec<String> = scripts.iter().map(|s| to_hex(s)).collect();
-        let mut spendable = Vec::new();
-        let mut maturing = 0;
+        let mut coins = Vec::new();
         for chunk in hexes.chunks(crate::mining::MAX_LISTUNSPENT_SCRIPTS) {
             let list = rpc.call("listunspent", json!([chunk]))?;
             for c in list.as_array().ok_or("réponse listunspent invalide")? {
@@ -293,36 +317,40 @@ impl Wallet {
                 let Some(key) = scripts.iter().position(|s| *s == script) else {
                     continue;
                 };
-                if c["spendable"] == true {
-                    let txid = c["txid"]
-                        .as_str()
-                        .filter(|t| t.len() == 64)
-                        .ok_or("txid invalide")?;
-                    spendable.push(Utxo {
-                        outpoint: OutPoint {
-                            txid: hex_to_internal(txid),
-                            vout: c["vout"].as_u64().ok_or("vout invalide")? as u32,
-                        },
-                        value,
-                        key,
-                    });
-                } else {
-                    maturing += value;
-                }
+                let txid = c["txid"]
+                    .as_str()
+                    .filter(|t| t.len() == 64)
+                    .ok_or("txid invalide")?;
+                coins.push(Coin {
+                    outpoint: OutPoint {
+                        txid: hex_to_internal(txid),
+                        vout: c["vout"].as_u64().ok_or("vout invalide")? as u32,
+                    },
+                    value,
+                    height: c["height"].as_u64().unwrap_or(0) as u32,
+                    coinbase: c["coinbase"] == true,
+                    confirmations: c["confirmations"].as_u64().unwrap_or(0) as u32,
+                    spendable: c["spendable"] == true,
+                    key,
+                });
             }
         }
-        Ok((spendable, maturing))
+        Ok(coins)
     }
 
     pub fn balance(&self, rpc: &dyn NodeRpc) -> Result<Balance, String> {
-        let (spendable, maturing) = self.unspent(rpc)?;
+        let coins = self.coins(rpc)?;
+        let sum = |spendable: bool| {
+            let kept = coins.iter().filter(|c| c.spendable == spendable);
+            kept.map(|c| c.value).sum()
+        };
         Ok(Balance {
-            available: spendable.iter().map(|u| u.value).sum(),
-            maturing,
+            available: sum(true),
+            maturing: sum(false),
         })
     }
 
-    fn sign(&self, tx: &mut Transaction, inputs: &[&Utxo]) {
+    fn sign(&self, tx: &mut Transaction, inputs: &[&Coin]) {
         let secp = Secp256k1::signing_only();
         tx.witnesses = vec![vec![]; inputs.len()];
         for (i, u) in inputs.iter().enumerate() {
@@ -377,15 +405,33 @@ impl Wallet {
         amount: i64,
         fee_rate: Option<i64>,
     ) -> Result<String, String> {
+        let draft = self.prepare(rpc, dest, amount, fee_rate, &|_| false)?;
+        self.keep_change(path, &draft)?;
+        broadcast(rpc, &draft.tx)
+    }
+
+    /// Prépare un envoi sans rien enregistrer ni envoyer, et sans les pièces `reserved` (déjà
+    /// prises par un envoi en attente).
+    pub fn prepare(
+        &self,
+        rpc: &dyn NodeRpc,
+        dest: &str,
+        amount: i64,
+        fee_rate: Option<i64>,
+        reserved: &dyn Fn(&OutPoint) -> bool,
+    ) -> Result<Draft, String> {
         let dest_script = script_from_address(dest)?;
         let rate = Self::fee_rate(rpc, fee_rate)?;
-        let (mut coins, maturing) = self.unspent(rpc)?;
+        let (mut coins, immature): (Vec<Coin>, Vec<Coin>) =
+            self.coins(rpc)?.into_iter().partition(|c| c.spendable);
+        let maturing: i64 = immature.iter().map(|c| c.value).sum();
+        coins.retain(|c| !reserved(&c.outpoint));
         coins.sort_by(|a, b| b.value.cmp(&a.value));
         // La clé de monnaie est prise maintenant mais enregistrée seulement si l'envoi part.
-        let before = (self.keys.len(), self.used);
-        let change_index = self.take_key()?;
-        let change_script = self.script(change_index);
-        let build = |inputs: &[&Utxo], change: Option<i64>| {
+        let mut after = self.clone();
+        let change_index = after.take_key()?;
+        let change_script = after.script(change_index);
+        let build = |inputs: &[&Coin], change: Option<i64>| {
             let mut outputs = vec![TxOut {
                 value: amount,
                 script_pubkey: dest_script.clone(),
@@ -415,7 +461,7 @@ impl Wallet {
             }
         };
         let fee_for = |tx: &Transaction| ((tx.vsize() as i64) * rate + 999) / 1000;
-        let mut chosen: Vec<&Utxo> = Vec::new();
+        let mut chosen: Vec<&Coin> = Vec::new();
         let mut total = 0;
         let mut plan = None;
         for c in &coins {
@@ -429,8 +475,6 @@ impl Wallet {
             }
         }
         let Some(change) = plan else {
-            self.keys.truncate(before.0);
-            self.used = before.1;
             let available: i64 = coins.iter().map(|c| c.value).sum();
             let mut msg = format!(
                 "fonds insuffisants : {} disponible(s) pour {} plus les frais",
@@ -448,18 +492,41 @@ impl Wallet {
         };
         let mut tx = build(&chosen, change);
         self.sign(&mut tx, &chosen);
-        if change.is_some() {
-            self.save(path)?;
-        } else {
-            self.keys.truncate(before.0);
-            self.used = before.1;
+        Ok(Draft {
+            tx,
+            amount,
+            fee: total - amount - change.unwrap_or(0),
+            change: change.unwrap_or(0),
+            base: self.key_counts(),
+            after: if change.is_some() {
+                after
+            } else {
+                self.clone()
+            },
+        })
+    }
+
+    /// Enregistre la clé de la monnaie rendue : à faire avant `broadcast`. Refusé si le
+    /// portefeuille a changé depuis `prepare` : cette clé a pu servir, ou une autre être ajoutée.
+    pub fn keep_change(&mut self, path: &Path, draft: &Draft) -> Result<(), String> {
+        if self.key_counts() != draft.base {
+            return Err("le portefeuille a changé entre-temps : recommencez l'envoi".into());
         }
-        let txid = rpc.call("sendrawtransaction", json!([to_hex(&tx.serialize(true))]))?;
-        let expected = internal_to_hex(&tx.txid());
-        match txid.as_str() {
-            Some(t) if t == expected => Ok(expected),
-            _ => Err(format!("réponse inattendue du nœud : {txid}")),
+        if draft.change > 0 {
+            draft.after.save(path)?;
+            *self = draft.after.clone();
         }
+        Ok(())
+    }
+}
+
+/// Donne la transaction au nœud, qui la transmet aux autres ; renvoie son txid.
+pub fn broadcast(rpc: &dyn NodeRpc, tx: &Transaction) -> Result<String, String> {
+    let txid = rpc.call("sendrawtransaction", json!([to_hex(&tx.serialize(true))]))?;
+    let expected = internal_to_hex(&tx.txid());
+    match txid.as_str() {
+        Some(t) if t == expected => Ok(expected),
+        _ => Err(format!("réponse inattendue du nœud : {txid}")),
     }
 }
 
@@ -840,6 +907,50 @@ mod tests {
         near(paid(500_000, &["--fee-rate", "600"]), 600_000);
         assert!(paid(1_000, &["--fee-rate", "0"]).is_err());
         assert!(paid(1_000, &["--fee-rate", "x"]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn draft_shows_the_fee_and_changes_nothing_until_kept() {
+        let dir = temp_dir("draft");
+        let path = dir.join("wallet.json");
+        create_wallet(&path, "main").unwrap();
+        let mut w = Wallet::load(&path, "main").unwrap();
+        w.new_address(&path).unwrap();
+        let script = to_hex(&w.script(0));
+        let coin = |n: u8, value: i64| {
+            json!({"txid": format!("{n:02x}").repeat(32), "vout": 0, "value": value,
+                "spendable": true, "script": script, "height": 7, "confirmations": 3})
+        };
+        let node = MockNode {
+            unspent: json!([coin(1, 5 * COIN), coin(2, 2 * COIN)]),
+            sent: RefCell::new(vec![]),
+        };
+        let dest = w.address(50);
+        let saved = std::fs::read(&path).unwrap();
+        let d = w.prepare(&node, &dest, COIN, None, &|_| false).unwrap();
+        assert_eq!(d.amount + d.fee + d.change, 5 * COIN);
+        assert!(d.fee > 0);
+        assert_eq!(
+            d.tx.outputs.iter().map(|o| o.value).sum::<i64>(),
+            5 * COIN - d.fee
+        );
+        assert!(node.sent.borrow().is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+
+        // Pièce déjà prise par un envoi en attente : l'autre sert.
+        let taken = d.tx.inputs[0].prevout.clone();
+        let d2 = w
+            .prepare(&node, &dest, COIN, None, &|o| *o == taken)
+            .unwrap();
+        assert_eq!(d2.amount + d2.fee + d2.change, 2 * COIN);
+
+        // Une adresse donnée entre-temps : la monnaie n'irait plus sur une clé neuve.
+        w.new_address(&path).unwrap();
+        assert!(w.keep_change(&path, &d).is_err());
+        let d = w.prepare(&node, &dest, COIN, None, &|_| false).unwrap();
+        w.keep_change(&path, &d).unwrap();
+        assert_eq!(Wallet::load(&path, "main").unwrap().key_counts(), (3, 100));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

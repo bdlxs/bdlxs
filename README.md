@@ -78,6 +78,25 @@ aussitôt, il pourrait partir deux fois.
 adresses et monnaies rendues. Le portefeuille parle au RPC local du nœud ; gardez-les sur la
 même machine.
 
+### Portefeuille graphique
+
+Le dossier `gui/` contient une fenêtre pour voir le solde, recevoir (avec code QR), envoyer et
+sauvegarder. Elle est écrite en Rust avec egui ; sa disposition s'inspire de Bitcoin Core, sans
+reprendre son code.
+
+```sh
+cd gui && cargo build --release
+./target/release/bdlxs-wallet --datadir DOSSIER    # dossier de wallet.json, ~/.bdlxs par défaut
+```
+
+- Elle parle à un nœud lancé sur la même machine (`--rpc IP:PORT` pour un autre port).
+- Elle utilise le même `wallet.json` que la ligne de commande. Son journal des envois est dans
+  `wallet-gui.json`, à côté.
+- Les frais sont montrés avant l'envoi, et rien ne part sans confirmation.
+- `wallet.json` et ses sauvegardes ne sont pas chiffrés.
+- Le nœud ne garde pas l'historique : la fenêtre montre les pièces présentes et les envois faits
+  depuis elle, pas les anciens mouvements.
+
 ## Lancer le nœud
 
 ```sh
