@@ -6,6 +6,7 @@ import struct
 import unittest
 
 from engine import Miner, start
+import rescue
 from scenarios import stamps
 from rules import LIMIT, Asert, Lwma, Rescue, from_compact, to_compact
 
@@ -70,6 +71,16 @@ class Tests(unittest.TestCase):
             got, _ = stamps("A ASERT 1 h + secours", mode, 1.0, 5)
             self.assertLess(got, 1.05, mode)
         self.assertGreater(stamps("A LWMA + secours", "saw7", 1.0, 5)[0], 5)
+
+    def test_rescue_variants(self):
+        now, new = "ASERT + secours (branche)", "… hausse ×1,2, croissantes, 2 min"
+        reorgs = lambda rule: sum(rescue.after_farm(rule, "uf", 0.33, s)[4] for s in range(12))
+        self.assertGreater(reorgs(now), 0)
+        self.assertEqual(reorgs(new), 0)
+        # Limiter la hausse sans dates croissantes laisse créer trop de blocs.
+        self.assertGreater(max(rescue.lies("… hausse ×2", h, 1, 0) for h in rescue.LIES), 5)
+        for h in rescue.LIES:
+            self.assertLess(rescue.lies(new, h, 1, 0), 1.05, h)
 
     def test_run_limit_stops_a_lonely_algorithm(self):
         rules = {"sha": Asert(120, 3600), "rx": Asert(120, 3600)}

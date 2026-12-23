@@ -49,6 +49,26 @@ attendant mieux : ne pas se fier à un paiement récent pendant une remise en ro
 secours sont à comparer avant toute activation** ; en choisir une change la règle et demande
 l'accord du propriétaire.
 
+### Variante conseillée (pas encore programmée)
+
+`research/sim/rescue.py` compare dix variantes avec des blocs concurrents
+([rescue.md](../research/sim/rescue.md)). La meilleure garde ASERT et le secours, et ajoute :
+
+1. la difficulté d'un bloc, avant secours, dépasse d'au plus 20 % celle de son parent ;
+2. chaque bloc est daté après son parent ;
+3. un bloc est daté au plus 2 min dans le futur (10 min aujourd'hui).
+
+| Part de puissance du tricheur | Règle actuelle de la branche | Variante |
+|---:|---:|---:|
+| 10 % | 14,6 % des blocs | 10,3 % |
+| 20 % | 26,8 % | 21,0 % |
+| 45 % | 52,3 % | 46,8 % |
+
+(120 tirages, 12 h après le départ de la ferme.) Plus aucun bloc n'est remplacé, et la reprise est
+plus rapide : 63 blocs en 12 h au lieu de 37. Les trois points vont ensemble : le premier sans le
+deuxième laisse un mineur seul créer plus de 100 fois trop de blocs. Prix à payer : l'horloge de
+chaque nœud doit être juste à moins de 2 min. Non simulés : délais du réseau, minage égoïste.
+
 ## Vérifications
 
 - `tests/data/bch_asert_vectors.txt` : 1 320 exemples officiels de Bitcoin Cash, tous retrouvés.
