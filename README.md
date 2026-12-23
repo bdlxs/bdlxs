@@ -7,6 +7,14 @@ de commande en Rust, dans un seul programme (`monnaie`).
 > l'ouverture du réseau. Aucune pièce n'a été créée avant le genesis : la coinbase de chaque
 > bloc ne peut pas dépasser la récompense plus les frais.
 
+## Documents
+
+[Installer un nœud](docs/INSTALLER-UN-NOEUD.md) · [Miner à la maison](docs/HOME_MINING.md) ·
+[Règles exactes](docs/CONSENSUS_SPEC.md) · [Difficulté à l'essai](docs/DIFFICULTY_ALGORITHM.md) ·
+[Résistance à la centralisation](docs/ASIC_RESISTANCE.md) · [Menaces](docs/THREAT_MODEL.md) ·
+[Sécurité](docs/SECURITY_ANALYSIS.md) · [Mesures](docs/BENCHMARKS.md) ·
+[Réseaux de test](docs/TESTNET_PLAN.md) · [Feuille de route](docs/ROADMAP.md)
+
 ## Règles de la monnaie
 
 - **PoW** : sha256d sur l'en-tête de 80 octets, comme Bitcoin. Pas d'autre algorithme.

@@ -1,0 +1,80 @@
+# Règles de consensus de BDLXS (réseau principal)
+
+Ce que tout nœud doit vérifier pour rester sur la même chaîne. Relevé dans le code le 23/12/2026
+(version installée `8912af6`). En cas de doute, le code fait foi. Les règles à l'essai (ASERT,
+secours, protection de 2 h) n'existent qu'en regtest : voir
+[DIFFICULTY_ALGORITHM.md](DIFFICULTY_ALGORITHM.md).
+
+## Monnaie
+
+| Règle | Valeur |
+|---|---|
+| Unité | 1 BXL = 100 000 000 unités |
+| Récompense | 50 BXL, divisée par deux tous les 2 102 400 blocs (environ 4 ans) |
+| Total | un peu moins de 210 240 000 BXL |
+| Récompense de minage dépensable | 100 blocs après |
+| Pièces créées hors minage | aucune ; la sortie du genesis n'est pas dépensable |
+
+Une récompense vaut au plus la subvention plus les frais du bloc (`bad-cb-amount`). Elle peut valoir
+moins : la différence est perdue pour toujours.
+
+## Genesis
+
+- Hash : `00000000bc5af3eaeb3645bd8112dfcd58c3b6ef57817a5adf18a9829cdd267e`
+- Heure : 1797938362 (22/12/2026 11:19:22 UTC), bits `1d00ffff`, nonce 2161818382
+
+## En-tête (80 octets, comme Bitcoin)
+
+1. **Version** : les 3 bits de tête valent `001` (`bad-version`). Les autres sont libres : les mineurs
+   peuvent rouler les bits 13 à 28.
+2. **Difficulté** : `bits` est exactement la valeur calculée ci-dessous (`bad-diffbits`).
+3. **Preuve de travail** : SHA-256d de l'en-tête, au plus la cible (`high-hash`).
+4. **Heure** : strictement après la médiane des 11 blocs précédents (`time-too-old`), et au plus
+   600 s après l'horloge du nœud (`time-too-new`, le bloc peut être accepté plus tard).
+
+### Difficulté : LWMA-1
+
+- Blocs 1 à 60 : `1b04b0ed` (difficulté 13 970 environ).
+- Ensuite, avec `N = 60` et `T = 60` s, sur les 60 blocs précédents :
+  - heures rendues croissantes : `h(i) = max(heure du bloc i, h(i-1) + 1)` ;
+  - intervalle `s(i) = min(h(i) - h(i-1), 6 × T)` ;
+  - `S = Σ i × s(i)`, pour `i` de 1 (le plus ancien) à 60, au moins 1 ;
+  - `M = Σ (cible(i) div 60)` ;
+  - `K = 60 × 61 × 60 / 2 = 109 800` ;
+  - `cible = (M div K) × S`, au plus celle de `1d00ffff`, arrondie au format compact.
+- Divisions entières, dans cet ordre exact : un autre ordre donne parfois un autre résultat.
+
+## Bloc
+
+- Une seule récompense, en tête (`bad-cb-missing`, `bad-cb-multiple`).
+- Racine de Merkle exacte, sans doublon caché (`bad-txnmrklroot`, `bad-txns-duplicate`).
+- Poids d'au plus 4 000 000 (BIP141), et au plus 80 000 de coût de signatures (`bad-blk-sigops`).
+- Le script de la récompense commence par la hauteur du bloc (BIP34) et fait de 2 à 100 octets.
+- SegWit actif dès le départ : si une transaction a un témoin, la récompense porte l'engagement BIP141.
+
+## Transactions
+
+- Au moins une entrée et une sortie ; aucune entrée en double.
+- Chaque sortie, et leur somme, entre 0 et 210 240 000 BXL.
+- Chaque pièce dépensée existe ; la somme des entrées couvre celle des sorties.
+- Aucune transaction n'écrase une pièce non dépensée (BIP30).
+- `nLockTime` comparé à la médiane des 11 blocs précédents (BIP113) ; `nSequence` selon BIP68.
+- Scripts vérifiés avec P2SH, DERSIG, CLTV, CSV, NULLDUMMY et SegWit v0. **Pas de Taproot** : une
+  sortie SegWit v1 ou plus est dépensable par n'importe qui, comme sur Bitcoin avant Taproot. Ne pas
+  en envoyer.
+
+## Choix de la chaîne
+
+La chaîne valide qui a le plus de travail, soit la somme des `2^256 / (cible + 1)`. À égalité, la
+première reçue. Aucun point de contrôle, aucune clé d'administrateur.
+
+## Ce qui n'est pas du consensus
+
+Frais minimum, taille d'une transaction relayée (400 000 de poids), poussière, file d'attente, nombre
+de connexions : chaque nœud choisit. Un bloc qui ne les suit pas reste valide.
+
+## Changer une règle
+
+Rendre valide un bloc refusé aujourd'hui sépare les anciens nœuds des nouveaux. Un changement demande donc : accord
+du propriétaire, version publiée à l'avance, hauteur d'activation annoncée, et blocs passés vérifiés
+avec les anciennes règles. Le genesis ne change jamais.
