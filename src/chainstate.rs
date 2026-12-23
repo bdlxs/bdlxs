@@ -28,6 +28,8 @@ pub const MAX_SIDE_BLOCKS: usize = 128;
 const FLUSH_EVERY: usize = 64;
 /// Temps passé au plus à remettre au mempool les transactions des blocs retirés.
 const MAX_MEMPOOL_RECHECK: std::time::Duration = std::time::Duration::from_secs(1);
+/// Changement de chaîne assez profond pour être signalé.
+const DEEP_REORG: usize = 10;
 /// Hashes de blocs manquants signalés au plus par `missing_blocks`.
 pub const MAX_MISSING: usize = 128;
 
@@ -165,10 +167,11 @@ impl BlockCache {
     }
 }
 
-/// Bloc de la meilleure chaîne connue, pas encore connecté.
-fn wanted(tree: &crate::headertree::HeaderTree, hash: &Hash256) -> bool {
+/// Bloc de la meilleure chaîne connue ou de la chaîne choisie à la main, pas encore connecté.
+pub(crate) fn wanted(tree: &crate::headertree::HeaderTree, hash: &Hash256) -> bool {
     tree.height_of(hash).is_some_and(|h| {
-        tree.best_hash_at(h) == Some(*hash) && tree.active_hash_at(h) != Some(*hash)
+        (tree.best_hash_at(h) == Some(*hash) || tree.leads_to_chosen(hash))
+            && tree.active_hash_at(h) != Some(*hash)
     })
 }
 
@@ -219,7 +222,7 @@ pub fn add_block(node: &mut LocalNode, block: Block) -> Result<BlockOutcome, Blo
     // marqué, et on recommence sans lui. Seul le bloc reçu ici peut accuser son expéditeur.
     // Chaque tour marque un bloc invalide de plus : la boucle se termine.
     let change = loop {
-        let r = match activate_best_chain(node) {
+        let r = match activate(node) {
             // La meilleure branche attend des blocs (peut-être jamais fournis) : une branche
             // complète de plus de travail que la chaîne active vaut mieux que rien.
             Err(BlockReject::Missing(m)) => match activate_available_branch(node) {
@@ -262,11 +265,16 @@ pub fn retry(node: &mut LocalNode) -> Option<TipChange> {
         retry_later(node, &e);
         return None;
     }
-    if node.tree.best_tip() == node.tree.active_tip() || !missing_blocks(node, 1).is_empty() {
+    let ready = node
+        .tree
+        .chosen()
+        .is_some_and(|c| available_branch(node, &c).is_some());
+    let up_to_date = node.tree.best_tip() == node.tree.active_tip();
+    if !ready && (up_to_date || !missing_blocks(node, 1).is_empty()) {
         node.retry_wait = None;
         return None;
     }
-    match activate_best_chain(node) {
+    match activate(node) {
         Ok(change) if change.new_tip != change.old_tip => {
             node.retry_wait = None;
             let h = node.utxo.height();
@@ -318,6 +326,57 @@ pub fn missing_blocks(node: &LocalNode, max: usize) -> Vec<Hash256> {
     out
 }
 
+/// Blocs qui manquent pour passer sur la chaîne choisie à la main, avec les mêmes limites que
+/// `missing_blocks`.
+pub fn missing_chosen(node: &LocalNode, max: usize) -> Vec<Hash256> {
+    let tree = &node.tree;
+    let Some((chosen, fork)) = tree
+        .chosen()
+        .and_then(|c| Some((c, tree.common_with_active(&c)?)))
+    else {
+        return vec![];
+    };
+    let mut out = Vec::new();
+    let mut limit = u32::MAX;
+    for h in fork + 1..=tree.height_of(&chosen).unwrap_or(0) {
+        if out.len() >= max || h >= limit {
+            break;
+        }
+        let Some(hash) = tree.ancestor(&chosen, h) else {
+            break;
+        };
+        if !node.side_blocks.contains(&hash) {
+            if out.is_empty() {
+                limit = h.saturating_add(MAX_SIDE_BLOCKS as u32);
+            }
+            out.push(hash);
+        }
+    }
+    out
+}
+
+/// Passe sur la chaîne choisie à la main si tous ses blocs sont là, sinon sur la meilleure.
+fn activate(node: &mut LocalNode) -> Result<TipChange, BlockReject> {
+    align(node)?;
+    let branch = node.tree.chosen().and_then(|c| available_branch(node, &c));
+    let Some((fork_h, path)) = branch else {
+        return activate_best_chain(node);
+    };
+    let old_tip = node.tree.active_tip();
+    let (disconnected, connected) = if path.is_empty() {
+        (vec![], vec![])
+    } else {
+        switch_to(node, fork_h, &path)?
+    };
+    node.tree.apply_chosen();
+    Ok(TipChange {
+        old_tip,
+        new_tip: node.tree.active_tip(),
+        disconnected,
+        connected,
+    })
+}
+
 /// Connecte la meilleure branche aussi loin que ses blocs sont disponibles. Sans progrès
 /// possible alors qu'une meilleure branche existe : `Missing`.
 pub fn activate_best_chain(node: &mut LocalNode) -> Result<TipChange, BlockReject> {
@@ -345,7 +404,7 @@ pub fn activate_best_chain(node: &mut LocalNode) -> Result<TipChange, BlockRejec
         if node.tree.is_allowed(&old_tip) {
             fork_h == active_h || node.tree.work(last) > node.tree.work(&old_tip)
         } else {
-            // Chaîne choisie à la main : y passer dès que le bloc choisi est là, travail ou non.
+            // Changement interrompu : revenir au bloc définitif dès qu'il est là, travail ou non.
             node.tree.is_allowed(last)
         }
     });
@@ -571,6 +630,13 @@ fn switch_to(
         }
     }
     res?;
+    if old.len() >= DEEP_REORG {
+        eprintln!(
+            "ATTENTION : {} blocs remplacés par ceux d'une autre chaîne. Voir getchains et \
+             choosechain",
+            old.len()
+        );
+    }
     for hash in path {
         node.side_blocks.remove(hash);
     }

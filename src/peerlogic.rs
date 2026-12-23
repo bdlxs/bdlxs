@@ -104,6 +104,9 @@ pub struct PeerInfo {
     pub wants_headers: bool,
     /// Meilleur en-tête que le pair nous a montré.
     pub best_known: Option<Hash256>,
+    /// Dernier bloc connu qu'il a annoncé : sa chaîne, même si elle a moins de travail (choix
+    /// manuel).
+    last_known: Option<Hash256>,
     /// Blocs demandés à ce pair, avec l'heure de la demande.
     pub in_flight: HashMap<Hash256, Instant>,
     got_version: bool,
@@ -129,6 +132,19 @@ pub struct PeerInfo {
     useful: bool,
     /// Branche trop longue pour l'arbre, en cours de vérification.
     probe: Option<HeaderProbe>,
+}
+
+impl PeerInfo {
+    /// Ce qu'il a annoncé montre qu'il a ce bloc.
+    fn has(&self, tree: &crate::headertree::HeaderTree, hash: &Hash256) -> bool {
+        let known = [self.best_known, self.last_known];
+        tree.height_of(hash).is_some_and(|h| {
+            known
+                .iter()
+                .flatten()
+                .any(|tip| tree.ancestor(tip, h) == Some(*hash))
+        })
+    }
 }
 
 pub struct Protocol {
@@ -293,6 +309,7 @@ impl Protocol {
                 handshake_done: false,
                 wants_headers: false,
                 best_known: None,
+                last_known: None,
                 in_flight: HashMap::new(),
                 got_version: false,
                 got_verack: false,
@@ -413,6 +430,7 @@ impl Protocol {
                         // Il n'a pas ce qu'il annonçait : plus rien à lui demander avant sa
                         // prochaine annonce (sinon la même demande repartirait en boucle).
                         p.best_known = None;
+                        p.last_known = None;
                     }
                 }
                 if !asked {
@@ -594,6 +612,7 @@ impl Protocol {
         if let Some(last) = last {
             let p = self.peers.get_mut(&id).unwrap();
             p.unconnecting = 0;
+            p.last_known = Some(last);
             let better = match p.best_known {
                 Some(b) => n.tree.work(&last) > n.tree.work(&b),
                 None => true,
@@ -640,11 +659,15 @@ impl Protocol {
     /// Demande les blocs manquants de la meilleure branche aux pairs qui les ont, au plus
     /// `BLOCKS_IN_FLIGHT_PER_PEER` en vol par pair.
     fn request_blocks(&mut self, n: &LocalNode, now: Instant) -> Vec<Action> {
-        if n.tree.best_tip() == n.tree.active_tip() {
+        let up_to_date = n.tree.best_tip() == n.tree.active_tip();
+        if up_to_date && n.tree.chosen().is_none() {
             return vec![];
         }
-        let missing = chainstate::missing_blocks(n, MAX_MISSING);
-        let already: HashSet<Hash256> = self
+        let mut missing = chainstate::missing_chosen(n, MAX_MISSING);
+        if !up_to_date {
+            missing.extend(chainstate::missing_blocks(n, MAX_MISSING));
+        }
+        let mut already: HashSet<Hash256> = self
             .peers
             .values()
             .flat_map(|p| p.in_flight.keys().copied())
@@ -652,19 +675,10 @@ impl Protocol {
         let mut ids: Vec<PeerId> = self.peers.keys().copied().collect();
         ids.sort_unstable();
         let mut asks: HashMap<PeerId, Vec<Inv>> = HashMap::new();
-        // Hauteur jusqu'à laquelle chaque pair a la meilleure chaîne.
-        let common: HashMap<PeerId, u32> = self
-            .peers
-            .iter()
-            .filter_map(|(pid, p)| Some((*pid, n.tree.common_with_best(&p.best_known?)?)))
-            .collect();
         for hash in missing {
             if already.contains(&hash) {
                 continue;
             }
-            let Some(height) = n.tree.height_of(&hash) else {
-                continue;
-            };
             let chosen = ids
                 .iter()
                 .copied()
@@ -673,10 +687,11 @@ impl Protocol {
                     p.handshake_done
                         && !p.closing
                         && p.in_flight.len() < BLOCKS_IN_FLIGHT_PER_PEER
-                        && common.get(pid).is_some_and(|h| *h >= height)
+                        && p.has(&n.tree, &hash)
                 })
                 .min_by_key(|pid| self.peers[pid].in_flight.len());
             if let Some(pid) = chosen {
+                already.insert(hash);
                 self.peers
                     .get_mut(&pid)
                     .unwrap()
@@ -739,7 +754,10 @@ impl Protocol {
         // ne presque rien coûter. Si sa branche devient la meilleure, il sera demandé.
         let work = n.tree.work(&b.header.prev_block);
         let work = work.map(|w| w.add(crate::headertree::block_work(b.header.bits)));
-        if !requested && work.is_some_and(|w| Some(w) < n.tree.work(&n.tree.active_tip())) {
+        // De même sur une branche refusée.
+        let useless = work.is_some_and(|w| Some(w) < n.tree.work(&n.tree.active_tip()))
+            || (work.is_some() && n.tree.is_refused(&b.header.prev_block));
+        if !requested && useless && !chainstate::wanted(&n.tree, &hash) {
             return self.request_blocks(&n, now);
         }
         // Pas de priorité pour l'en-tête d'un bloc reçu, contrairement à un bloc miné ici.
@@ -930,6 +948,8 @@ impl Protocol {
                 InvKind::Block => {
                     if n.tree.get(&inv.hash).is_none() {
                         unknown_block = true;
+                    } else if let Some(p) = self.peers.get_mut(&id) {
+                        p.last_known = Some(inv.hash);
                     }
                 }
                 InvKind::Tx => {
@@ -1072,7 +1092,15 @@ impl Protocol {
                 ));
             }
         }
-        if chainstate::retry(&mut n).is_some() {
+        let choice = n.tree.chosen();
+        let changed = chainstate::retry(&mut n).is_some();
+        if n.tree.chosen() != choice {
+            let LocalNode { finality, tree, .. } = &mut *n;
+            if let Err(e) = finality.save(tree) {
+                eprintln!("chaîne choisie pas enregistrée : {e}");
+            }
+        }
+        if changed {
             acts.push(Action::TipChanged);
         }
         if now.duration_since(self.last_reannounce) >= t.reannounce {
@@ -1104,9 +1132,6 @@ impl Protocol {
         }
         let mut acts = Vec::new();
         for (id, hash) in late {
-            let Some(height) = n.tree.height_of(&hash) else {
-                continue;
-            };
             let other = self
                 .peers
                 .iter()
@@ -1115,8 +1140,7 @@ impl Protocol {
                         && q.handshake_done
                         && !q.closing
                         && q.in_flight.len() < BLOCKS_IN_FLIGHT_PER_PEER
-                        && q.best_known
-                            .is_some_and(|b| n.tree.ancestor(&b, height) == Some(hash))
+                        && q.has(&n.tree, &hash)
                 })
                 .min_by_key(|(o, q)| (q.in_flight.len(), **o))
                 .map(|(o, _)| *o);
@@ -2340,5 +2364,91 @@ mod tests {
             .side_blocks
             .contains(&blocks[0].header.hash());
         assert!(kept, "bloc demandé, puis jeté");
+    }
+
+    #[test]
+    fn peer_moved_to_a_lighter_chain_is_asked_for_its_blocks() {
+        let mut a = side("lighter", 0);
+        let t = Instant::now();
+        let mk = |tag: u8, c: usize| -> Vec<Block> {
+            let o = side(&format!("lighter{tag}"), 0);
+            let mut n = o.node.lock().unwrap();
+            let mut tip = g();
+            (0..c)
+                .map(|_| {
+                    let b = block_on(&n, &tip, vec![], tag);
+                    tip = b.header.hash();
+                    chainstate::add_block(&mut n, b.clone()).unwrap();
+                    b
+                })
+                .collect()
+        };
+        let (heavy, light) = (mk(9, 8), mk(1, 5));
+        handshake(&mut a, 1, "203.0.113.5:5000", t);
+        a.proto.on_message(
+            &a.node,
+            1,
+            NetMsg::Headers(heavy.iter().map(|b| b.header).collect()),
+            t,
+        );
+        for b in &heavy {
+            a.proto.on_message(&a.node, 1, NetMsg::Block(b.clone()), t);
+        }
+        assert_eq!(
+            a.node.lock().unwrap().tree.active_tip(),
+            heavy[7].header.hash()
+        );
+        // Son opérateur le fait passer sur la chaîne légère : il l'annonce.
+        a.proto.on_message(
+            &a.node,
+            1,
+            NetMsg::Headers(light.iter().map(|b| b.header).collect()),
+            t,
+        );
+        {
+            let mut n = a.node.lock().unwrap();
+            assert!(n.tree.choose(&light[4].header.hash()));
+        }
+        let mut asked = false;
+        for s in 1..5u64 {
+            let now = t + Duration::from_secs(s);
+            let acts = a.proto.on_tick(&a.node, now);
+            asked |= acts
+                .iter()
+                .any(|x| matches!(x, Action::Send(1, NetMsg::GetData(_))));
+            a.proto.on_message(
+                &a.node,
+                1,
+                NetMsg::Headers(light.iter().map(|b| b.header).collect()),
+                now,
+            );
+        }
+        assert!(asked, "blocs de la chaîne choisie jamais demandés");
+    }
+
+    #[test]
+    fn unrequested_block_of_a_refused_branch_is_dropped() {
+        let mut a = side("refused-block", 5);
+        let t = Instant::now();
+        handshake(&mut a, 1, "203.0.113.5:5000", t);
+        let blocks: Vec<Block> = {
+            let mut n = a.node.lock().unwrap();
+            let ours = n.tree.active_tip();
+            n.tree.raise_final(&ours);
+            let mut tip = g();
+            (0..8)
+                .map(|_| {
+                    let b = block_on(&n, &tip, vec![], 9);
+                    tip = b.header.hash();
+                    let now = crate::consensus::now();
+                    n.tree.accept_header(b.header, now).unwrap();
+                    b
+                })
+                .collect()
+        };
+        a.proto
+            .on_message(&a.node, 1, NetMsg::Block(blocks[7].clone()), t);
+        assert!(a.node.lock().unwrap().side_blocks.is_empty());
+        assert!(!a.proto.peers[&1].closing, "pair honnête gardé");
     }
 }

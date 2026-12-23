@@ -81,12 +81,23 @@ lui-même, pas de la hausse limitée.
 > contient pas, quel que soit son travail. Seul compte le temps passé avec au moins un pair
 > connecté : un nœud isolé ne fige rien, et rejoint les autres à son retour.
 
-- Le bloc définitif est gardé dans le fichier `final` du dossier de données. Après un redémarrage,
-  l'attente des blocs plus récents recommence à zéro.
+- Le fichier `final` du dossier de données garde le bloc définitif, le choix manuel en attente et
+  l'heure d'arrivée des blocs récents. Après un redémarrage, l'attente reprend où elle en était, à
+  une minute près ; le temps éteint ne compte pas.
 - `--max-split SECONDES` change le délai, pour les essais. Refusé sur le réseau principal.
-- `getchains` montre les chaînes connues. `choosechain HASH` passe sur la chaîne qui contient ce
-  bloc, même si elle a moins de travail. Le journal avertit quand une chaîne plus lourde est refusée.
-- `python3 tests/e2e_split.py` : attaque, redémarrage, nœud isolé et choix manuel sur cinq nœuds.
+- `getchains` montre les chaînes connues. `choosechain HASH` choisit la chaîne qui contient ce bloc,
+  même si elle a moins de travail. Le nœud garde sa chaîne, et mine dessus, jusqu'à avoir tous les
+  blocs de l'autre. Chaîne invalide : rien ne change. Bloc de sa propre chaîne : annule seulement un
+  choix en attente.
+- Changement de chaîne coupé par un arrêt brutal : le nœud ne mine plus et n'accepte rien d'autre
+  avant d'avoir retrouvé la chaîne choisie ou son bloc définitif.
+- Le journal avertit quand une chaîne plus lourde est refusée, et quand 10 blocs ou plus sont
+  remplacés.
+- `python3 tests/e2e_split.py` (attaque, redémarrage, nœud isolé) et `python3 tests/e2e_choose.py`
+  (passage à la main sur une chaîne plus légère), sur de vrais nœuds.
+
+Troisième relecture indépendante du 23/12/2026 : 7 défauts importants, surtout du choix manuel,
+corrigés avec un test pour chacun.
 
 `research/sim/hidden.py` avait comparé huit protections ([hidden.md](../research/sim/hidden.md)) :
 
@@ -104,7 +115,12 @@ Prix à payer :
   croient pas isolés, et figent leur chaîne après 2 h ;
 - un attaquant peut viser la limite des 2 h pour séparer les nœuds ;
 - un nœud neuf n'a rien vu en direct : il choisirait la chaîne au bloc secret pendant 6 jours environ ;
-- redémarrer un nœud plus souvent que toutes les 2 h l'empêche de rien figer de nouveau.
+- un nœud qui télécharge pendant plus de 2 h une meilleure chaîne fige la sienne : il faut alors
+  choisir à la main (le journal le signale) ;
+- après un choix manuel, les blocs quittés restent sur le disque jusqu'au changement de chaîne ou au
+  redémarrage suivant : ensuite, revenir en arrière demande un pair qui les a encore ;
+- un programme local peut appeler `choosechain` : le RPC n'a pas de mot de passe, il doit en avoir un
+  avant le réseau principal.
 
 Attendre plus de 2 h avant de considérer un paiement comme sûr.
 

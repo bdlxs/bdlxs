@@ -1,7 +1,7 @@
 //! Arbre des en-têtes connus (toutes branches) et choix de la meilleure chaîne par travail cumulé.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, VecDeque};
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -93,6 +93,8 @@ pub struct HeaderTree {
     leaf_scans: usize,
     /// Bloc que la meilleure chaîne doit contenir (voir `finality`).
     last_final: Option<Hash256>,
+    /// Bloc choisi à la main, pas encore sur la chaîne active (en-tête peut-être inconnu).
+    chosen: Option<Hash256>,
     /// Dernier avertissement sur une branche refusée.
     refusal_warned: Option<Instant>,
 }
@@ -137,6 +139,7 @@ impl HeaderTree {
             weakest: None,
             leaf_scans: 0,
             last_final: None,
+            chosen: None,
             refusal_warned: None,
         }
     }
@@ -189,7 +192,9 @@ impl HeaderTree {
             .entry(header.prev_block)
             .or_default()
             .push(hash);
-        if work > self.entries[&self.best].work {
+        if self.last_final == Some(hash) {
+            self.choose_best(); // il manquait (voir `restore_final`)
+        } else if work > self.entries[&self.best].work {
             if !self.is_allowed(&hash) {
                 self.warn_refused(height);
                 return hash;
@@ -224,17 +229,85 @@ impl HeaderTree {
             .is_some_and(|h| self.ancestor(hash, h) == Some(last))
     }
 
-    /// La meilleure chaîne devra contenir `hash` (connu et valide).
-    pub fn set_final(&mut self, hash: &Hash256) -> bool {
+    /// La branche de `hash` écarte le bloc définitif. Faux si celui-ci est encore inconnu.
+    pub fn is_refused(&self, hash: &Hash256) -> bool {
+        self.last_final
+            .is_some_and(|f| self.entries.contains_key(&f))
+            && !self.is_allowed(hash)
+            && !self.leads_to_chosen(hash)
+    }
+
+    pub fn chosen(&self) -> Option<Hash256> {
+        self.chosen
+    }
+
+    /// `hash` est le bloc choisi à la main ou un de ses ancêtres.
+    pub fn leads_to_chosen(&self, hash: &Hash256) -> bool {
+        self.chosen.is_some_and(|c| {
+            self.height_of(hash)
+                .is_some_and(|h| self.ancestor(&c, h) == Some(*hash))
+        })
+    }
+
+    /// Au démarrage : bloc définitif et choix en attente, dont les en-têtes peuvent manquer si un
+    /// changement de chaîne a été interrompu. Rien n'est alors permis avant de les retrouver.
+    pub fn restore_final(&mut self, last: Option<Hash256>, chosen: Option<Hash256>) {
+        self.last_final = last;
+        self.chosen = chosen;
+        self.apply_chosen();
+    }
+
+    /// Rend définitif `hash`, de la chaîne active, sans jamais revenir en arrière.
+    pub fn raise_final(&mut self, hash: &Hash256) {
+        let newer = match self.last_final {
+            Some(f) => self.is_active(&f) && self.height_of(&f) < self.height_of(hash),
+            None => self.height_of(hash) > Some(0),
+        };
+        if newer && self.is_active(hash) {
+            self.last_final = Some(*hash);
+            if !self.is_allowed(&self.best) {
+                self.warn_refused(self.entries[&self.best].height);
+            }
+            self.choose_best();
+        }
+    }
+
+    /// Choix manuel : la chaîne devra contenir `hash`, même avec moins de travail, dès que ses
+    /// blocs sont là (voir `chainstate`). Un bloc de la chaîne active annule un choix en attente,
+    /// et ne change rien d'autre. Faux : bloc inconnu ou invalide.
+    pub fn choose(&mut self, hash: &Hash256) -> bool {
         if self.entries.get(hash).is_none_or(|e| e.invalid) {
             return false;
         }
-        self.last_final = Some(*hash);
-        self.choose_best();
+        self.weakest = None;
+        if !self.is_active(hash) {
+            self.chosen = Some(*hash);
+            return true;
+        }
+        self.chosen = None;
+        if self.last_final.is_some_and(|f| !self.is_active(&f)) {
+            self.last_final = Some(*hash); // changement interrompu : on reste ici
+            self.choose_best();
+        }
         true
     }
 
-    /// Bouts des branches connues, la chaîne active puis les autres, par travail décroissant.
+    /// Le bloc choisi est sur la chaîne active : il devient définitif, sauf si un bloc plus haut de
+    /// cette chaîne l'est déjà.
+    pub fn apply_chosen(&mut self) {
+        let Some(c) = self.chosen.filter(|c| self.is_active(c)) else {
+            return;
+        };
+        self.chosen = None;
+        let higher = |f: Hash256| self.is_active(&f) && self.height_of(&f) >= self.height_of(&c);
+        if !self.last_final.is_some_and(higher) {
+            self.last_final = Some(c);
+        }
+        self.choose_best();
+    }
+
+    /// Bouts des branches connues, la chaîne active puis les autres, par travail décroissant. Une
+    /// seule ligne par bloc de séparation : de petites branches ne peuvent pas cacher les autres.
     pub fn tips(&self, max: usize) -> Vec<ChainTip> {
         let active = self.active_tip();
         let mut leaves: Vec<(&Hash256, &Entry)> = self
@@ -246,20 +319,37 @@ impl HeaderTree {
             })
             .collect();
         leaves.sort_unstable_by_key(|(_, e)| Reverse(e.work));
-        let tip = |hash: &Hash256, e: &Entry| ChainTip {
-            hash: *hash,
-            height: e.height,
-            fork_height: self.common_with_active(hash).unwrap_or(0),
-            work: e.work,
-        };
-        std::iter::once((&active, &self.entries[&active]))
-            .chain(leaves)
-            .take(max)
-            .map(|(h, e)| tip(h, e))
-            .collect()
+        let mut out = vec![ChainTip {
+            hash: active,
+            height: self.entries[&active].height,
+            fork_height: self.entries[&active].height,
+            work: self.entries[&active].work,
+        }];
+        let mut splits = HashSet::new();
+        for (hash, e) in leaves {
+            if out.len() >= max {
+                break;
+            }
+            let fork_height = self.common_with_active(hash).unwrap_or(0);
+            if splits.insert(self.ancestor(hash, fork_height + 1)) {
+                out.push(ChainTip {
+                    hash: *hash,
+                    height: e.height,
+                    fork_height,
+                    work: e.work,
+                });
+            }
+        }
+        out
     }
 
     fn warn_refused(&mut self, height: u32) {
+        if self
+            .last_final
+            .is_some_and(|f| !self.entries.contains_key(&f))
+        {
+            return; // déjà signalé au démarrage
+        }
         let recent = |t: Instant| t.elapsed() < Duration::from_secs(600);
         if !self.refusal_warned.is_some_and(recent) {
             self.refusal_warned = Some(Instant::now());
@@ -315,7 +405,16 @@ impl HeaderTree {
 
     /// Pointe d'une branche accordée : ni elle ni ses ancêtres ne sont évincés.
     fn is_pinned(&self, hash: &Hash256) -> bool {
-        self.grants.values().any(|g| g.next == *hash)
+        self.chosen == Some(*hash) || self.grants.values().any(|g| g.next == *hash)
+    }
+
+    /// Travail qui compte pour garder une feuille : aucun si sa branche est refusée.
+    fn worth(&self, hash: &Hash256, work: U256) -> U256 {
+        if self.is_refused(hash) {
+            U256::ZERO
+        } else {
+            work
+        }
     }
 
     /// Les deux feuilles évinçables les plus faibles, lues dans le cache si l'arbre n'a pas
@@ -334,10 +433,11 @@ impl HeaderTree {
             if self.active.get(e.height as usize) == Some(hash) || self.is_pinned(hash) {
                 continue;
             }
-            let leaf = Some((*hash, e.work));
-            if found[0].is_none_or(|(_, w)| e.work < w) {
+            let worth = self.worth(hash, e.work);
+            let leaf = Some((*hash, worth));
+            if found[0].is_none_or(|(_, w)| worth < w) {
                 found = [leaf, found[0]];
-            } else if found[1].is_none_or(|(_, w)| e.work < w) {
+            } else if found[1].is_none_or(|(_, w)| worth < w) {
                 found[1] = leaf;
             }
         }
@@ -393,7 +493,7 @@ impl HeaderTree {
             .entries
             .iter()
             .filter(|(hash, e)| is_leaf(self, hash) && evictable(self, hash, e))
-            .map(|(hash, e)| Reverse((e.work, *hash)))
+            .map(|(hash, e)| Reverse((self.worth(hash, e.work), *hash)))
             .collect();
         while self.side_count() > self.max_side {
             let Some(Reverse((_, hash))) = leaves.pop() else {
@@ -403,7 +503,7 @@ impl HeaderTree {
             self.remove_entry(&hash);
             if let Some(e) = self.entries.get(&parent) {
                 if is_leaf(self, &parent) && evictable(self, &parent, e) {
-                    leaves.push(Reverse((e.work, parent)));
+                    leaves.push(Reverse((self.worth(&parent, e.work), parent)));
                 }
             }
         }
@@ -473,7 +573,11 @@ impl HeaderTree {
             "time-too-new" => HeaderReject::TimeTooNew,
             e => HeaderReject::Invalid(e),
         })?;
-        let worth = if first { U256([u64::MAX; 4]) } else { work };
+        let worth = if first {
+            U256([u64::MAX; 4])
+        } else {
+            self.worth(&h.prev_block, work)
+        };
         if !granted
             && h.prev_block != self.best
             && self.side_count() >= self.max_side
@@ -509,7 +613,7 @@ impl HeaderTree {
     /// produire, ni gêner la branche accordée à un autre.
     pub fn grant(&mut self, peer: u64, probe: &HeaderProbe) -> bool {
         // Une branche refusée se sépare avant le bloc définitif : son point de départ aussi.
-        let better = probe.work > self.entries[&self.best].work && self.is_allowed(&probe.start);
+        let better = probe.work > self.entries[&self.best].work && !self.is_refused(&probe.start);
         if better && self.entries.contains_key(&probe.start) {
             let mut checkpoints = probe.checkpoints.clone();
             checkpoints.push(probe.tip);
@@ -616,6 +720,10 @@ impl HeaderTree {
         if e.invalid || self.active.get(e.height as usize) == Some(hash) {
             return;
         }
+        let height = e.height;
+        let chosen_too = self
+            .chosen
+            .is_some_and(|c| self.ancestor(&c, height) == Some(*hash));
         let mut stack: Vec<Hash256> = self.children.remove(hash).unwrap_or_default();
         while let Some(cur) = stack.pop() {
             if let Some(kids) = self.children.remove(&cur) {
@@ -630,9 +738,9 @@ impl HeaderTree {
             let old = self.invalid_order.pop_front().unwrap();
             self.remove_entry(&old);
         }
-        let gone = |h: &Hash256| self.entries.get(h).is_none_or(|e| e.invalid);
-        if self.last_final.as_ref().is_some_and(gone) {
-            self.last_final = None; // chaîne choisie à la main, mais invalide
+        if chosen_too {
+            self.chosen = None;
+            eprintln!("ATTENTION : la chaîne choisie contient un bloc invalide, choix abandonné");
         }
         self.choose_best();
     }
@@ -643,7 +751,7 @@ impl HeaderTree {
         self.weakest = None;
         let active = self.active_tip();
         let start = match self.last_final {
-            Some(last) if !self.is_allowed(&active) => last,
+            Some(last) if self.entries.contains_key(&last) && !self.is_allowed(&active) => last,
             _ => active,
         };
         let mut best = start;

@@ -216,6 +216,13 @@ impl TemplateSource for LocalTemplateSource {
         // Garde d'IBD : on ne mine que sur la meilleure chaîne connue. Une fois l'attente du
         // premier pair passée, perdre ses pairs n'arrête pas le minage.
         let (best, active) = (n.tree.best_tip(), n.tree.active_tip());
+        if !n.tree.is_allowed(&active) {
+            return Err(
+                "changement de chaîne interrompu : attente du bloc définitif ou de la chaîne \
+                 choisie (voir getchains et choosechain)"
+                    .into(),
+            );
+        }
         if best == active {
             n.sync_watch = None;
         } else {
@@ -303,6 +310,11 @@ impl TemplateSource for LocalTemplateSource {
             return Err("prev_block ne prolonge pas la pointe".into());
         }
         match crate::chainstate::add_block(&mut n, block.clone()) {
+            Ok(crate::chainstate::BlockOutcome::Connected(_))
+                if !n.tree.is_active(&block.header.hash()) =>
+            {
+                Err("la chaîne vient de changer : bloc écarté".into())
+            }
             Ok(crate::chainstate::BlockOutcome::Connected(_)) => {
                 n.pending_relay.push(block.clone());
                 Ok(())
@@ -548,6 +560,7 @@ pub(crate) fn dispatch_rpc(
                 "bestblockhash": internal_to_hex(&n.utxo.tip()),
                 "initialblockdownload": n.waiting_for_peers()
                     || n.tree.best_tip() != n.tree.active_tip()
+                    || !n.tree.is_allowed(&n.tree.active_tip())
                     || n.utxo.height() != HeaderSink::height(&n.headers),
             }))
         }
@@ -559,19 +572,22 @@ pub(crate) fn dispatch_rpc(
         "getchains" => {
             let n = node.lock().unwrap();
             let last = n.tree.final_block();
+            let max = params_val[0].as_u64().unwrap_or(10).min(1_000) as usize;
             Ok(json!({
                 "final": last.map(|h| internal_to_hex(&h)),
-                "chains": n.tree.tips(10).into_iter().map(|t| json!({
+                "chosen": n.tree.chosen().map(|h| internal_to_hex(&h)),
+                "chains": n.tree.tips(max).into_iter().map(|t| json!({
                     "hash": internal_to_hex(&t.hash),
                     "height": t.height,
                     "fork_height": t.fork_height,
                     "work": to_hex(&t.work.to_be_bytes()),
                     "active": t.hash == n.tree.active_tip(),
-                    "refused": !n.tree.is_allowed(&t.hash),
+                    "refused": n.tree.is_refused(&t.hash),
                 })).collect::<Vec<_>>(),
             }))
         }
-        // Choix manuel : le nœud passe sur la chaîne qui contient ce bloc.
+        // Choix manuel : le nœud passe sur la chaîne qui contient ce bloc dès qu'il en a tous les
+        // blocs. Un bloc de sa propre chaîne annule un choix en attente, rien d'autre.
         "choosechain" => {
             if params::max_split().is_none() {
                 return Err("choosechain : réservé au regtest".into());
@@ -579,11 +595,14 @@ pub(crate) fn dispatch_rpc(
             let hash = params_val[0].as_str().and_then(crate::finality::parse_hash);
             let hash = hash.ok_or("hash de bloc attendu")?;
             let mut n = node.lock().unwrap();
-            let LocalNode { finality, tree, .. } = &mut *n;
-            if !finality.choose(tree, &hash) {
+            if !n.tree.choose(&hash) {
                 return Err("bloc inconnu ou invalide".into());
             }
             crate::chainstate::retry(&mut n);
+            let LocalNode { finality, tree, .. } = &mut *n;
+            finality
+                .save(tree)
+                .map_err(|e| format!("choix pris en compte, mais perdu au redémarrage : {e}"))?;
             Ok(json!({
                 "tip": internal_to_hex(&n.tree.active_tip()),
                 "done": n.tree.is_active(&hash),
