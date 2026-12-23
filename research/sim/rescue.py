@@ -14,12 +14,12 @@ HOUR, FLOOR = 3600, 1 / 13970
 
 
 class Rule:
-    def __init__(self, base, start=1200, step=600, rise=None, mono=False, future=600):
+    def __init__(self, base, start=1200, step=600, rise=None, mono=False, future=600, ceil=None):
         """`rise` : hausse maximale de la difficulté d'un bloc au suivant. `mono` : chaque bloc
         doit être daté après son parent (sinon : après la médiane des 11 derniers).
-        `future` : avance permise sur l'horloge."""
+        `future` : avance permise sur l'horloge. `ceil` : difficulté maximale."""
         self.base, self.start, self.step, self.rise = base, start, step, rise
-        self.mono, self.future = mono, future
+        self.mono, self.future, self.ceil = mono, future, ceil
 
 
 # « … » : la règle de la branche `asert-regtest`, avec ce changement.
@@ -77,6 +77,8 @@ class Chain:
                 d = 60 * 61 * 30 / weighted / (sum(1 / x.w for x in b[1:]) / 60)
             if self.r.rise:
                 d = min(d, p.w * self.r.rise)
+            if self.r.ceil:
+                d = min(d, self.r.ceil)
             p.base = max(d, FLOOR)
         return p.base
 

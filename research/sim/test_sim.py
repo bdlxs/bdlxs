@@ -6,6 +6,7 @@ import struct
 import unittest
 
 from engine import Miner, start
+import hidden
 import rescue
 from scenarios import stamps
 from rules import LIMIT, Asert, Lwma, Rescue, from_compact, to_compact
@@ -81,6 +82,21 @@ class Tests(unittest.TestCase):
         self.assertGreater(max(rescue.lies("… hausse ×2", h, 1, 0) for h in rescue.LIES), 5)
         for h in rescue.LIES:
             self.assertLess(rescue.lies(new, h, 1, 0), 1.05, h)
+
+    def test_late_branch_policy(self):
+        names = list(hidden.POLICIES)
+        none, late = names.index("Aucune"), names.index("Séparation vue depuis 2 h, sauf nœud isolé")
+        got = [hidden.secret(18000, 12 * 3600, s)[0] for s in range(4)]
+        self.assertGreater(min(g[none] for g in got), 30)
+        self.assertEqual(max(g[late] for g in got), 0)
+        # Des dates récentes trompent un contrôle des dates, pas celui de ce que le nœud a vu.
+        dated = names.index("Daté de plus de 2 h")
+        got = [hidden.fresh(18000, 6 * 3600, s)[0] for s in range(4)]
+        self.assertGreater(min(g[dated] for g in got), 100)
+        self.assertEqual(max(g[late] for g in got), 0)
+        # Un mineur isolé rejoint les autres ; deux grandes moitiés, non.
+        self.assertFalse(any(hidden.split(0.1, 12 * 3600, s, True)[late] for s in range(6)))
+        self.assertTrue(all(hidden.split(0.5, 12 * 3600, s, False)[late] for s in range(6)))
 
     def test_run_limit_stops_a_lonely_algorithm(self):
         rules = {"sha": Asert(120, 3600), "rx": Asert(120, 3600)}

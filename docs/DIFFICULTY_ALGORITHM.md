@@ -75,6 +75,31 @@ lui-même, pas de la hausse limitée. La correction changerait le choix entre de
 simuler, puis accord du propriétaire. En attendant, compter les confirmations en travail et non en
 nombre de blocs.
 
+### Protection conseillée (simulée, pas programmée)
+
+`research/sim/hidden.py` compare huit protections ([hidden.md](../research/sim/hidden.md)). La
+meilleure ne change pas la validité des blocs, seulement le choix entre deux chaînes :
+
+> Un nœud refuse de quitter sa chaîne pour une branche qui s'en est séparée depuis plus de 2 h,
+> comptées depuis l'arrivée chez lui de son propre premier bloc après la séparation. Exception : il
+> n'avait aucun pair pendant ce temps (panne d'Internet).
+
+- Se fier à la **date** écrite dans la branche ne suffit pas : une ferme qui date ses blocs de
+  maintenant efface encore 6 h de chaîne.
+- Le bloc caché n'efface plus que 2 blocs en moyenne, et une ferme qui revient 2 h au plus, environ
+  115 blocs. Sans protection, elle refait 48 h (2 900 blocs) en 10 s de travail. **C'est déjà vrai
+  avec la règle LWMA du réseau principal.**
+
+Prix à payer :
+
+- deux groupes de nœuds coupés l'un de l'autre plus de 2 h restent séparés : il faut choisir une
+  chaîne à la main. Il faut donc une commande pour le faire ;
+- un attaquant peut viser la limite des 2 h pour séparer les nœuds ;
+- un nœud neuf n'a rien vu en direct : il choisirait la chaîne au bloc secret pendant 6 jours environ ;
+- l'heure d'arrivée des blocs doit survivre à un redémarrage du nœud.
+
+Attendre plus de 2 h avant de considérer un paiement comme sûr.
+
 ## Autres limites connues
 
 - une ferme de passage prend environ 850 blocs en une heure ;
