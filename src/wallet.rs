@@ -52,6 +52,10 @@ pub struct Wallet {
     /// Les premières : réserve d'avant le mot de passe, présente en clair dans d'anciennes
     /// sauvegardes. Surveillées, mais plus jamais données.
     retired: usize,
+    /// `used` au dernier chiffrement, que le mot de passe protège : `used` ne peut pas être moindre.
+    sealed_used: usize,
+    /// Fichier de la version 2 : `retired` et `sealed_used` n'y étaient pas protégés.
+    unbound: bool,
     lock: Option<Lock>,
 }
 
@@ -209,6 +213,8 @@ impl Wallet {
             keys: Vec::new(),
             used: secrets.len(),
             retired: 0,
+            sealed_used: 0,
+            unbound: false,
             lock: None,
         };
         w.add_keys(keys);
@@ -239,7 +245,7 @@ impl Wallet {
     }
 
     fn parse(v: &Value, network: &str) -> Result<Wallet, String> {
-        if v["version"] != 1 && v["version"] != 2 {
+        if ![1, 2, 3].iter().any(|n| v["version"] == *n) {
             return Err("version de portefeuille inconnue".into());
         }
         let found = v["network"].as_str().unwrap_or("?");
@@ -247,7 +253,7 @@ impl Wallet {
             return Err(format!("portefeuille du réseau {found}, pas {network}"));
         }
         let hex = |v: &Value| v.as_str().and_then(crate::mining::from_hex);
-        if v["version"] == 2 {
+        if v["version"] != 1 {
             let mut public = Vec::new();
             for k in v["public"].as_array().ok_or("liste de clés absente")? {
                 let k = hex(k).and_then(|b| PublicKey::from_slice(&b).ok());
@@ -256,13 +262,23 @@ impl Wallet {
             let number = |name: &str| v[name].as_u64().map(|n| n as usize);
             let used = number("used").filter(|n| *n <= public.len());
             let used = used.ok_or("nombre de clés invalide")?;
-            let retired = number("retired").filter(|n| *n <= used);
+            let unbound = v["version"] == 2;
+            let sealed = if unbound {
+                Some(used)
+            } else {
+                number("sealed_used")
+            };
+            let sealed = sealed.filter(|n| *n <= used);
+            let sealed_used = sealed.ok_or("nombre de clés invalide")?;
+            let retired = number("retired").filter(|n| *n <= sealed_used);
             return Ok(Wallet {
                 network: network.to_string(),
                 public,
                 keys: Vec::new(),
                 used,
                 retired: retired.ok_or("nombre de clés invalide")?,
+                sealed_used,
+                unbound,
                 lock: Some(Lock::from_json(&v["lock"]).ok_or("protection illisible")?),
             });
         }
@@ -291,9 +307,16 @@ impl Wallet {
         self.lock.as_ref().is_some_and(|l| !l.is_open())
     }
 
-    /// Ce que le chiffrement lie aux clés privées : une adresse changée dans le fichier se voit.
+    /// Ce que le chiffrement lie aux clés privées : une adresse changée dans le fichier, ou un
+    /// compteur qui ferait resservir une ancienne clé, se voit.
     fn public_bytes(&self) -> Vec<u8> {
         let mut out = self.network.as_bytes().to_vec();
+        if !self.unbound {
+            out.extend_from_slice(b"\0v3");
+            for n in [self.retired, self.sealed_used, self.public.len()] {
+                out.extend_from_slice(&(n as u64).to_le_bytes());
+            }
+        }
         for k in &self.public {
             out.extend_from_slice(&k.serialize());
         }
@@ -400,6 +423,9 @@ impl Wallet {
 
     /// Contenu du fichier ; les clés privées sont chiffrées de nouveau si elles sont connues.
     fn to_text(&mut self) -> Result<Zeroizing<String>, String> {
+        if self.has_password() && !self.is_locked() {
+            (self.sealed_used, self.unbound) = (self.used, false);
+        }
         let bound = self.public_bytes();
         if let Some(lock) = &mut self.lock {
             if lock.is_open() {
@@ -408,7 +434,8 @@ impl Wallet {
             }
             let public: Vec<String> = self.public.iter().map(|k| to_hex(&k.serialize())).collect();
             return Ok(Zeroizing::new(
-                json!({"version": 2, "network": self.network, "public": public,
+                json!({"version": if self.unbound { 2 } else { 3 },
+                    "network": self.network, "public": public, "sealed_used": self.sealed_used,
                     "used": self.used, "retired": self.retired, "lock": lock.to_json()})
                 .to_string(),
             ));
@@ -1345,6 +1372,75 @@ mod tests {
                 assert!(w.is_locked(), "cas {i}");
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Compteurs baissés dans le fichier : la monnaie rendue irait à une clé que d'anciennes
+    /// sauvegardes ont en clair.
+    #[test]
+    fn counters_cannot_be_lowered_to_reuse_old_keys() {
+        let (dir, path, _) = protected("passcount");
+        let mut w = Wallet::load(&path, "regtest").unwrap();
+        w.new_address(&path).unwrap(); // verrouillé : seul `used` avance
+        let good: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            (good["used"].as_u64(), good["sealed_used"].as_u64()),
+            (Some(101), Some(100))
+        );
+        assert!(w.unlock(PASS).is_ok());
+        for (retired, sealed, used, loads) in [
+            (97, 100, 50, false),
+            (0, 0, 5, true),
+            (97, 98, 98, true),
+            (5, 100, 101, true),
+            (100, 97, 101, false),
+        ] {
+            let mut v = good.clone();
+            (v["retired"], v["sealed_used"], v["used"]) =
+                (json!(retired), json!(sealed), json!(used));
+            for version in [3, 2] {
+                v["version"] = json!(version); // ni en se faisant passer pour un ancien fichier
+                std::fs::write(&path, v.to_string()).unwrap();
+                let w = Wallet::load(&path, "regtest");
+                assert!(
+                    version == 2 || w.is_ok() == loads,
+                    "{retired} {sealed} {used}"
+                );
+                assert!(w.map_or(true, |mut w| w.unlock(PASS).is_err()));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn version_2_file_still_opens_and_is_upgraded() {
+        let (dir, path, secrets) = protected("passv2");
+        let mut w = Wallet::load(&path, "regtest").unwrap();
+        w.unlock(PASS).unwrap();
+        w.unbound = true;
+        let raw: Vec<u8> = w.keys.iter().flat_map(|k| k.secret_bytes()).collect();
+        let bound = w.public_bytes();
+        w.lock.as_mut().unwrap().seal(&raw, &bound).unwrap();
+        let public: Vec<String> = w.public.iter().map(|k| to_hex(&k.serialize())).collect();
+        let v2 = json!({"version": 2, "network": "regtest", "public": public, "used": w.used,
+            "retired": w.retired, "lock": w.lock.as_ref().unwrap().to_json()});
+        std::fs::write(&path, v2.to_string()).unwrap();
+        let version = || -> Value {
+            let v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            v["version"].clone()
+        };
+        let mut w = Wallet::load(&path, "regtest").unwrap();
+        w.new_address(&path).unwrap();
+        assert_eq!(version(), 2, "verrouillé : rien n'est rechiffré");
+        let mut w = Wallet::load(&path, "regtest").unwrap();
+        w.unlock(PASS).unwrap();
+        assert_eq!(w.secrets_hex(), secrets);
+        w.save(&path).unwrap();
+        assert_eq!(version(), 3);
+        Wallet::load(&path, "regtest")
+            .unwrap()
+            .unlock(PASS)
+            .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

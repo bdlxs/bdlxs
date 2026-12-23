@@ -700,7 +700,12 @@ impl App {
 fn password_field(ui: &mut egui::Ui, name: &str, text: &mut Secret) {
     let label = ui.label(name);
     let edit = egui::TextEdit::singleline(&mut *text.0).password(true);
-    ui.add(edit.desired_width(360.0)).labelled_by(label.id);
+    let field = ui.add(edit.desired_width(360.0)).labelled_by(label.id);
+    // Sans historique : sinon Ctrl+Z ferait revenir un mot de passe déjà effacé.
+    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), field.id) {
+        state.clear_undoer();
+        egui::TextEdit::store_state(ui.ctx(), field.id, state);
+    }
 }
 
 fn primary(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Response {
@@ -772,6 +777,36 @@ mod tests {
             assert!(read_form(&a, "1", fee).is_err(), "{fee}");
         }
         assert!(read_form("bxl1qfaux", "1", "").is_err());
+    }
+
+    #[test]
+    fn undo_never_brings_a_password_back() {
+        let mut h = Harness::builder().build_ui_state(
+            |ui, text: &mut Secret| password_field(ui, "Mot de passe", text),
+            Secret::default(),
+        );
+        let field = |h: &Harness<Secret>| {
+            let role = egui::accesskit::Role::PasswordInput;
+            h.get_by_role(role).focus();
+        };
+        field(&h);
+        h.step();
+        for part in ["premier", "second"] {
+            h.event(egui::Event::Text(part.into()));
+            for _ in 0..90 {
+                h.step(); // assez longtemps pour entrer dans l'historique
+            }
+        }
+        assert_eq!(*h.state().0, "premiersecond");
+        *h.state_mut() = Secret::default(); // envoyé
+        h.step();
+        field(&h);
+        h.step();
+        for _ in 0..3 {
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+            h.step();
+            assert!(h.state().0.is_empty(), "mot de passe revenu");
+        }
     }
 
     /// Clics d'un bout à l'autre, avec un vrai nœud.
