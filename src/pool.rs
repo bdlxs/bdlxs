@@ -9,8 +9,9 @@ use crate::pow::{pow_hash, U256};
 use crate::tx::{Transaction, TxOut};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::{IpAddr, Shutdown, TcpListener, TcpStream};
+use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -35,11 +36,13 @@ pub const DUPLICATE_SHARE_CODE: i64 = 22;
 pub const MAX_CLIENTS: usize = 256;
 pub const MAX_CLIENTS_PER_IP: usize = 64;
 /// Ligne la plus longue acceptée d'un mineur (un message normal tient en 500 octets).
-const MAX_LINE: u64 = 16 * 1024;
+const MAX_LINE: usize = 16 * 1024;
+/// Messages en attente au plus pour un mineur ; au-delà, il est coupé.
+const MAX_QUEUED: usize = 64;
 /// Temps laissé pour s'identifier. Ensuite le silence est permis : un ESP32 peut rester des jours
 /// sans trouver de part.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
-/// Un mineur qui ne lit plus ses messages est coupé, au lieu de faire attendre les autres.
+/// Temps au plus pour qu'un mineur reçoive un message entier.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 /// Mineurs suivis au plus dans les statistiques.
 const MAX_MINERS: usize = 1_000;
@@ -243,7 +246,74 @@ impl PoolAccounting {
 // Serveur Stratum v1
 // ---------------------------------------------------------------------------------------------
 
-pub type SharedWriter = Arc<Mutex<TcpStream>>;
+/// Messages à envoyer à un mineur. Son propre fil les écrit : le serveur n'attend jamais le réseau.
+pub struct Outbox {
+    queue: SyncSender<Vec<u8>>,
+    stream: TcpStream,
+}
+
+pub type SharedWriter = Arc<Outbox>;
+
+impl Outbox {
+    pub fn start(stream: TcpStream) -> std::io::Result<SharedWriter> {
+        let (queue, messages) = std::sync::mpsc::sync_channel::<Vec<u8>>(MAX_QUEUED);
+        let mut out = stream.try_clone()?;
+        std::thread::spawn(move || {
+            for m in messages {
+                if write_before(&mut out, &m, Instant::now() + WRITE_TIMEOUT).is_err() {
+                    // Message coupé en route : la suite serait illisible.
+                    let _ = out.shutdown(Shutdown::Both);
+                    return;
+                }
+            }
+        });
+        Ok(Arc::new(Outbox { queue, stream }))
+    }
+}
+
+/// Temps restant avant `deadline`, ou l'erreur d'attente trop longue.
+fn time_left(deadline: Instant) -> std::io::Result<Duration> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(std::io::ErrorKind::TimedOut.into());
+    }
+    Ok(left)
+}
+
+fn write_before(s: &mut TcpStream, mut data: &[u8], deadline: Instant) -> std::io::Result<()> {
+    while !data.is_empty() {
+        s.set_write_timeout(Some(time_left(deadline)?))?;
+        match s.write(data)? {
+            0 => return Err(std::io::ErrorKind::WriteZero.into()),
+            n => data = &data[n..],
+        }
+    }
+    Ok(())
+}
+
+/// Ligne suivante, entière avant `deadline` ; `None` à la fin de la connexion ou si elle est trop
+/// longue.
+fn read_line_before(
+    r: &mut BufReader<TcpStream>,
+    deadline: Option<Instant>,
+) -> std::io::Result<Option<String>> {
+    let mut line = Vec::new();
+    loop {
+        r.get_ref()
+            .set_read_timeout(deadline.map(time_left).transpose()?)?;
+        let got = r.fill_buf()?;
+        let end = got.iter().position(|b| *b == b'\n');
+        let n = end.map_or(got.len(), |i| i + 1);
+        line.extend_from_slice(&got[..n]);
+        r.consume(n);
+        if n == 0 || line.len() > MAX_LINE {
+            return Ok(None);
+        }
+        if end.is_some() {
+            return Ok(Some(String::from_utf8_lossy(&line).into_owned()));
+        }
+    }
+}
 
 #[derive(Clone)]
 struct SessionJob {
@@ -690,16 +760,14 @@ fn negotiate_version_mask(options: &Value) -> u32 {
     requested & params::VERSION_ROLLING_MASK
 }
 
+/// Met le message dans la file du mineur, sans attendre. File pleine : il ne lit plus, il est coupé.
 fn send_json(w: &SharedWriter, v: &Value) -> std::io::Result<()> {
     let mut line = v.to_string();
     line.push('\n');
-    let mut s = w.lock().unwrap();
-    let sent = s.write_all(line.as_bytes());
-    if sent.is_err() {
-        // Message coupé en route : la suite serait illisible. Le fil de ce mineur s'arrête.
-        let _ = s.shutdown(Shutdown::Both);
-    }
-    sent
+    w.queue.try_send(line.into_bytes()).map_err(|_| {
+        let _ = w.stream.shutdown(Shutdown::Both);
+        std::io::ErrorKind::BrokenPipe.into()
+    })
 }
 
 /// Connexions ouvertes par machine ; chaque place est rendue quand son `Slot` disparaît.
@@ -779,8 +847,9 @@ fn accept_clients(listener: TcpListener, state: Arc<Mutex<PoolState>>) {
         let state = Arc::clone(&state);
         std::thread::spawn(move || {
             let _slot = slot;
-            let writer = stream.try_clone().map(|w| Arc::new(Mutex::new(w)));
-            let Ok(writer) = writer else { return };
+            let Ok(writer) = stream.try_clone().and_then(Outbox::start) else {
+                return;
+            };
             let _ = handle_stratum_client(stream, Arc::clone(&writer), &state);
             // Quelle que soit la raison de l'arrêt, plus aucun travail pour ce mineur.
             let mut st = state.lock().unwrap();
@@ -796,8 +865,7 @@ fn handle_stratum_client(
     state: &Arc<Mutex<PoolState>>,
 ) -> std::io::Result<()> {
     stream.set_nodelay(true).ok();
-    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
-    let opened = Instant::now();
+    let login_before = Instant::now() + LOGIN_TIMEOUT;
     let mut reader = BufReader::new(stream);
     // Extranonce unique dès subscribe : Stratum exige sa valeur dans la réponse subscribe.
     let connection_extranonce1 = state.lock().unwrap().alloc_extranonce1();
@@ -807,19 +875,10 @@ fn handle_stratum_client(
     // mining.configure arrive en général avant authorize : garder le masque négocié.
     let mut version_mask: u32 = 0;
     loop {
-        let wait = match session_id {
-            Some(_) => None,
-            None => match LOGIN_TIMEOUT.checked_sub(opened.elapsed()) {
-                Some(left) if !left.is_zero() => Some(left),
-                _ => break,
-            },
-        };
-        reader.get_ref().set_read_timeout(wait)?;
-        let mut line = String::new();
-        let read = (&mut reader).take(MAX_LINE).read_line(&mut line)?;
-        if read == 0 || (read as u64 == MAX_LINE && !line.ends_with('\n')) {
+        let deadline = session_id.is_none().then_some(login_before);
+        let Some(line) = read_line_before(&mut reader, deadline)? else {
             break;
-        }
+        };
         let Ok(req) = serde_json::from_str::<Value>(line.trim()) else {
             continue;
         };
@@ -1032,7 +1091,7 @@ mod tests {
         let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (server, _) = listener.accept().unwrap();
         let sid = pool.add_session(
-            Arc::new(Mutex::new(server)),
+            Outbox::start(server).unwrap(),
             "a.w".into(),
             vec![0x51],
             [0, 0, 0, 1],
@@ -1078,7 +1137,7 @@ mod tests {
         let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (server, _) = listener.accept().unwrap();
         let sid = pool.add_session(
-            Arc::new(Mutex::new(server)),
+            Outbox::start(server).unwrap(),
             "a.w".into(),
             vec![0x51],
             [0, 0, 0, 1],
@@ -1133,7 +1192,12 @@ mod tests {
         let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (server, _) = listener.accept().unwrap();
         let en1 = [0, 0, 0, 9];
-        let sid = pool.add_session(Arc::new(Mutex::new(server)), "m.w".into(), vec![0x51], en1);
+        let sid = pool.add_session(
+            Outbox::start(server).unwrap(),
+            "m.w".into(),
+            vec![0x51],
+            en1,
+        );
         let job = pool.sessions[&sid]
             .jobs
             .values()
@@ -1230,7 +1294,12 @@ mod tests {
         let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (server, _) = listener.accept().unwrap();
         let en1 = [0, 0, 0, 3];
-        let sid = pool.add_session(Arc::new(Mutex::new(server)), "m.w".into(), vec![0x51], en1);
+        let sid = pool.add_session(
+            Outbox::start(server).unwrap(),
+            "m.w".into(),
+            vec![0x51],
+            en1,
+        );
         let job = pool.sessions[&sid]
             .jobs
             .values()
@@ -1383,6 +1452,13 @@ mod tests {
         assert!(start.elapsed() >= LOGIN_TIMEOUT);
         std::thread::sleep(LOGIN_TIMEOUT);
         assert_eq!(state.lock().unwrap().sessions.len(), 1);
+        // Au compte-gouttes : coupé quand même, à l'heure.
+        let start = Instant::now();
+        let mut drip = TcpStream::connect(addr).unwrap();
+        while drip.write_all(b" ").is_ok() {
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(start.elapsed() < 4 * LOGIN_TIMEOUT, "toujours là");
+        }
         // Une machine ne prend pas toutes les places, et les rend en partant.
         let mut all: Vec<_> = (1..MAX_CLIENTS_PER_IP).map(|_| login(addr)).collect();
         for c in &mut all {
@@ -1402,12 +1478,28 @@ mod tests {
         eventually("session", || state.lock().unwrap().sessions.len() == 1);
         let mut good = login(addr);
         read_until(&mut good, |v| v["method"] == "mining.notify").unwrap();
-        // Lit tout ce que reçoit le bon mineur, pendant que l'autre laisse ses messages s'entasser.
-        let reader = std::thread::spawn(move || read_until(&mut good, |v| v["fin"] == true));
-        let start = Instant::now();
+        // Le bon mineur lit tout, pendant que l'autre laisse ses messages s'entasser.
+        let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&seen);
+        let reader = std::thread::spawn(move || {
+            read_until(&mut good, |v| {
+                if v["method"] == "mining.notify" {
+                    count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                v["fin"] == true
+            })
+        });
+        let (start, mut sent) = (Instant::now(), 0);
         while state.lock().unwrap().sessions.len() > 1 {
-            state.lock().unwrap().refresh_job().unwrap();
             assert!(start.elapsed() < Duration::from_secs(60), "toujours là");
+            if sent > seen.load(std::sync::atomic::Ordering::Relaxed) + 10 {
+                std::thread::yield_now();
+                continue;
+            }
+            let one = Instant::now();
+            state.lock().unwrap().refresh_job().unwrap();
+            assert!(one.elapsed() < WRITE_TIMEOUT / 2, "le serveur a attendu");
+            sent += 1;
         }
         let st = state.lock().unwrap();
         let writer = &st.sessions.values().next().unwrap().writer;
@@ -1449,7 +1541,7 @@ mod tests {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
             let (server, _) = listener.accept().unwrap();
-            (Arc::new(Mutex::new(server)), client)
+            (Outbox::start(server).unwrap(), client)
         };
 
         let (writer1, _client1) = make_writer();
@@ -1545,7 +1637,12 @@ mod tests {
         let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (server, _) = listener.accept().unwrap();
         let en1 = [0, 0, 0, 9];
-        let sid = pool.add_session(Arc::new(Mutex::new(server)), "m.w".into(), vec![0x51], en1);
+        let sid = pool.add_session(
+            Outbox::start(server).unwrap(),
+            "m.w".into(),
+            vec![0x51],
+            en1,
+        );
         let sj = pool.sessions[&sid].jobs.values().next().unwrap().clone();
         let job = sj.job;
 
