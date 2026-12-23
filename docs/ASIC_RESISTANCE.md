@@ -1,6 +1,6 @@
 # Minage domestique et résistance à la centralisation : audit et choix
 
-État : **phases A et B (audit, étude comparative)**. Aucune règle de consensus n'est modifiée.
+État : **phases A, B et C (audit, étude comparative, simulateur)**. Aucune règle de consensus n'est modifiée.
 BDLXS n'est pas « ASIC-resistant » et ce document ne prétend pas qu'elle puisse le devenir.
 
 ## 1. État actuel
@@ -25,21 +25,10 @@ Tests existants : 247 unitaires, 3 jeux de vecteurs, 2 essais de bout en bout, t
 
 ### 2.1 Passage éclair d'une grosse ferme (le plus grave)
 
-La difficulté monte en moins d'une heure, puis la ferme part et la laisse très haute.
-`research/difficulty_shock.py` (médianes de 12 tirages, réseau de 1,1 TH/s) :
-
-| Choc | Règle | Plus long trou entre deux blocs | Retour à la normale (± 50 %) |
-|---|---|---:|---:|
-| 200 TH/s pendant 1 h | LWMA actuel | 4,6 h | 27 h |
-| | ASERT, demi-vie 1 h | 2,7 h | 7 h |
-| 20 PH/s pendant 1 h | LWMA actuel | **546 h (23 jours)** | 2 867 h (4 mois) |
-| | ASERT, demi-vie 1 h | 131 h | 133 h |
-| | ASERT, demi-vie 6 h | 21 h | 72 h |
-| Départ de 99 % | LWMA actuel | 3,0 h | 19 h |
-| | ASERT, demi-vie 1 h | 2,8 h | 7 h |
-
-ASERT aide beaucoup mais ne suffit pas seul, et laisse la ferme prendre plus de blocs pendant son
-passage (853 en une heure avec 1 h de demi-vie, 4 008 avec 6 h, contre 206 avec LWMA).
+La difficulté monte en moins d'une heure, puis la ferme part et la laisse très haute. Avec 20 PH/s
+pendant une heure (environ 27 $ de location), la règle actuelle laisse la chaîne **plus de deux
+semaines sans bloc**, et il lui faut près de quatre mois pour retrouver son rythme. Le détail et les
+remèdes sont en section 4.
 
 ### 2.2 Attaque à 51 %
 
@@ -84,9 +73,9 @@ indispensable à corriger avant toute pool avec partage. Pas de limite de connex
 - **Il plafonne la part des récompenses** d'un type de matériel. C'est son vrai bénéfice.
 - **Il garde la chaîne en vie** quand un algorithme s'arrête.
 - **Il n'empêche pas une attaque à 51 %.** Avec la moyenne géométrique des travaux (DigiByte,
-  Myriadcoin) et deux algorithmes à 50 %, un attaquant sur SHA-256d seul doit avoir environ
-  4 fois la puissance SHA honnête au lieu de 1 (estimation, difficulté de l'autre algorithme
-  supposée figée). Une ferme de 20 PH/s en a 18 000 fois plus que nous.
+  Myriadcoin) et deux algorithmes à 50 %, il suffit d'environ 2 fois la puissance SHA honnête, au
+  lieu de 1, pour annuler 10 blocs en moins de 6 h dans 72 % des cas simulés, et de 4 fois pour
+  réussir toujours. Une ferme de 20 PH/s en a 18 000 fois plus que nous.
 - **Exiger des blocs de tous les algorithmes** ferme cette porte mais bloque la chaîne si un
   algorithme n'a plus de mineur.
 - Verge (2018) : horodatages manipulés et un seul algorithme ont suffi à prendre la chaîne malgré
@@ -106,44 +95,78 @@ CPU, bien plus rapide. Un algorithme « pour ESP32 » serait donc, selon toute v
 GPU, et 20 % des blocs iraient au premier serveur venu. À garder comme sujet de recherche, jamais
 sur la chaîne principale sans preuve du contraire. La pool est la bonne réponse pour ces appareils.
 
-## 4. Recommandation
+## 4. Simulateur
 
-**A maintenant, B seulement si le simulateur le justifie, C écartée pour la chaîne principale.**
+`research/sim/` : `python3 research/sim/run.py` refait tous les tableaux de
+[results.md](../research/sim/results.md) en moins d'une minute. `test_sim.py` vérifie que sa copie de
+la règle actuelle retrouve exactement la difficulté des blocs 61 à 999 de la vraie chaîne.
 
-1. Réparer la difficulté : c'est le danger réel. Comparer ASERT, plusieurs demi-vies, et un
-   mécanisme de secours quand aucun bloc n'arrive, y compris ses abus possibles.
-2. Construire la pool domestique (PPLNS, parts fractionnaires, refus des doublons). Aucun
-   changement de consensus. Une limite de 10 TH/s par connexion resterait une politique de pool,
-   contournable en ouvrant plusieurs connexions.
-3. Simuler B. Critères pour continuer : aucune chaîne figée dans les scénarios, attaque plus chère
-   qu'avec A dans tous les cas étudiés, synchronisation acceptable sur un petit PC.
+« Secours » : si aucun bloc du même algorithme n'est venu depuis 20 min, la cible double, puis
+double encore toutes les 10 min.
+
+| Règle (option A) | Trou après 20 PH/s | Retour au rythme | Blocs pris par la ferme en 1 h | Horodatages truqués |
+|---|---:|---:|---:|---|
+| LWMA (actuel) | 420 h | 2 723 h | 205 | jamais trop de blocs |
+| LWMA + secours | 1,8 h | 13 h | 205 | **53 fois trop de blocs** |
+| ASERT 1 h | 120 h | 120 h | 854 | jamais trop de blocs |
+| **ASERT 1 h + secours** | **1,7 h** | **14 h** | 854 | jamais trop de blocs |
+| ASERT 3 h + secours | 1,6 h | 36 h | 2 203 | 1 % de trop au plus |
+
+- **LWMA + secours est à proscrire.** Un mineur seul maître du SHA-256d date un bloc sur sept au plus
+  tard et les autres au plus tôt : le secours se déclenche en boucle et la difficulté s'effondre.
+  C'est le type de faille qui a touché Verge.
+- **ASERT résiste** car il suit un horaire absolu : ce qui est pris en avance est rendu ensuite.
+- Prix à payer : une ferme de passage prend 854 blocs au lieu de 205 avec la règle actuelle.
+- Aucune règle de l'option A ne change la réussite d'une chaîne privée : à 1,2 fois la puissance
+  honnête, elle réussit toujours en 6 h.
+
+Option B (SHA-256d + RandomX) :
+
+- La chaîne ne se fige pas : 20 min de trou au plus dans tous les départs, même si un algorithme
+  disparaît.
+- Une ferme SHA-256d installée prend 50 % des récompenses au lieu de 99 %. Mais une ferme qui ajoute
+  un seul Antminer X9 reprend 99 % du tout (réseau d'un Bitaxe et d'un CPU).
+- Limiter à 6 blocs de suite par algorithme bloque l'attaque par SHA-256d seul, mais **arrête la
+  chaîne** dès qu'un algorithme n'a plus de mineur. Et 1,2 fois la puissance honnête sur les deux
+  suffit alors à gagner : à notre taille, un Bitaxe et un PC.
+- Un mineur majoritaire sur SHA-256d y trouve la moitié des blocs, assez pour un minage égoïste.
+
+Couper une ferme en 100 identités ne change rien à sa part : les limites par connexion ou par
+adresse ne protègent pas le consensus.
+
+## 5. Recommandation et suite
+
+**Option A, avec ASERT (demi-vie 1 h) et secours. Option B gardée en réserve, option C écartée.**
+
+B ne remplit pas les critères fixés : elle n'est pas plus sûre contre un attaquant qui a les deux
+matériels, et coûte une dépendance C++, de la mémoire et beaucoup de code sensible. À revoir si de
+vrais mineurs CPU rejoignent le réseau.
 
 Tout changement de difficulté est un hard fork : activation à une hauteur annoncée, blocs passés
-validés avec les règles actuelles, genesis intact. C'est aujourd'hui, avant l'arrivée d'autres
-nœuds, que cela coûte le moins.
-
-## 5. Plan
+validés avec les règles actuelles, genesis intact. C'est avant l'arrivée d'autres nœuds que cela
+coûte le moins.
 
 | Phase | Contenu | Consensus modifié ? |
 |---|---|---|
-| A, B | ce document | non |
-| C | simulateur : difficulté, attaques, options A et B | non |
-| D | `CONSENSUS_SPEC.md`, `DIFFICULTY_ALGORITHM.md`, `THREAT_MODEL.md` | non |
+| A, B, C | ce document et le simulateur | non |
 | — | **validation du propriétaire** | — |
-| E | règle choisie, en regtest seulement | regtest |
+| D | `CONSENSUS_SPEC.md`, `DIFFICULTY_ALGORITHM.md`, `THREAT_MODEL.md` | non |
+| E | ASERT + secours en regtest, vecteurs communs Rust et Python | regtest |
 | F | pool domestique, essais Bitaxe et ESP32 | non |
 | G à I | testnet privé, essais adverses, relecture indépendante | testnet |
 | J, K | testnet public, puis activation à une hauteur annoncée | principal, sur accord |
 
-Fichiers qui changeraient. Difficulté : `consensus.rs`, `params.rs`. Multi-PoW en plus :
-`header.rs`, `pow.rs`, `headertree.rs` (travail), `mining.rs`, `pool.rs`, `p2p.rs`. Pool :
-`pool.rs` et un module de comptabilité.
+Fichiers concernés par A : `consensus.rs`, `params.rs`, et `mining.rs` et `pool.rs`, car avec le
+secours la difficulté dépend de l'heure du bloc : le serveur doit envoyer un nouveau travail à
+chaque palier et refuser les parts datées d'un autre.
 
 ## 6. Limites de cette étude
 
-Modèle de choc simplifié : horodatages honnêtes, un seul mineur à la fois, pas de réseau. Prix et
+Simulation simplifiée : pas de délai de réseau, donc aucun bloc orphelin ; 60 tirages par attaque
+(± 6 points environ) ; quelques stratégies de triche seulement, pas toutes. L'essai a porté sur un
+réseau minuscule. Prix et
 puissances issus d'annonces et de sites spécialisés, non mesurés. Aucun essai matériel n'a été fait
-pour ce document. Le coût exact d'une attaque sur B reste à simuler.
+pour ce document.
 
 ## Sources
 
