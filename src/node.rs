@@ -88,21 +88,28 @@ pub fn open_node(dir: &Path) -> Result<LocalNode, String> {
     })
 }
 
-/// Refuse une chaîne construite avec d'autres règles de difficulté (nœud mis à jour après
-/// l'activation, ou autre `--asert-height`) : il minerait à l'écart des autres.
+/// Refuse une chaîne construite avec d'autres règles de difficulté ou de date (nœud mis à jour
+/// après l'activation, ou autre `--asert-height`) : il minerait à l'écart des autres. En regtest,
+/// où la hauteur se choisit à chaque démarrage, toute la chaîne est vérifiée.
 fn check_asert_history(headers: &mut HeaderStore) -> Result<(), String> {
     use crate::pow::HeaderHistory;
-    let Some(activation) = crate::params::asert_height() else {
-        return Ok(());
+    let first = match crate::params::chain().network {
+        crate::params::Network::Regtest => 1,
+        crate::params::Network::Main => match crate::params::asert_height() {
+            Some(activation) => activation,
+            None => return Ok(()),
+        },
     };
-    for h in activation..=HeaderSink::height(headers) {
+    for h in first..=HeaderSink::height(headers) {
         let header = HeaderHistory::header_at(headers, h);
         let header = header.ok_or_else(|| format!("en-tête {h} illisible"))?;
-        if crate::consensus::required_bits(headers, h - 1, header.time) != header.bits {
+        if crate::consensus::required_bits(headers, h - 1, header.time) != header.bits
+            || header.time < crate::consensus::min_time(headers, h - 1)
+        {
             return Err(format!(
-                "le bloc {h} ne suit pas la difficulté ASERT activée au bloc {activation} : \
-                 ces données viennent d'autres règles, repartir d'un dossier neuf \
-                 (garder wallet.json)"
+                "le bloc {h} ne suit pas les règles actuelles (activation d'ASERT : {}) : ces \
+                 données viennent d'autres règles, repartir d'un dossier neuf (garder wallet.json)",
+                crate::params::asert_height().map_or("aucune".into(), |a| format!("bloc {a}"))
             ));
         }
     }
@@ -360,6 +367,76 @@ mod tests {
         params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(131)));
         assert!(open_node(&dir).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_check_covers_dates_and_every_height() {
+        use crate::chainstate::{add_block, testutil::block_after};
+        let dir = temp_dir("r2hist");
+        {
+            let mut n = open_node(&dir).unwrap();
+            let mut tip = n.tree.active_tip();
+            for i in 0..30 {
+                let b = block_after(&n, &tip, vec![], 1, 60);
+                let mut b = b;
+                if i == 29 {
+                    b.header.time -= 120;
+                    while !b.header.check_pow() {
+                        b.header.nonce += 1;
+                    }
+                }
+                tip = b.header.hash();
+                add_block(&mut n, b).unwrap();
+            }
+        }
+        params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(30)));
+        let r = open_node(&dir).err();
+        let _ = std::fs::remove_dir_all(&dir);
+        // Chaîne construite avec ASERT dès le bloc 5, rouverte sans, puis avec une autre hauteur.
+        let dir = temp_dir("r2hist2");
+        params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(5)));
+        {
+            let mut n = open_node(&dir).unwrap();
+            let mut tip = n.tree.active_tip();
+            for _ in 0..200 {
+                let b = block_after(&n, &tip, vec![], 1, 30);
+                tip = b.header.hash();
+                add_block(&mut n, b).unwrap();
+            }
+        }
+        params::TEST_ASERT_HEIGHT.with(|c| c.set(None));
+        let r2 = open_node(&dir).err();
+        params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(300)));
+        let r3 = open_node(&dir).err();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            r.is_some() && r2.is_some() && r3.is_some(),
+            "{r:?} {r2:?} {r3:?}"
+        );
+    }
+
+    #[test]
+    fn no_template_while_its_block_would_be_refused() {
+        use crate::chainstate::{add_block, testutil::block_after};
+        let dir = temp_dir("r2future");
+        let (node, mut src) = source(&dir);
+        params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(3)));
+        {
+            let mut n = node.lock().unwrap();
+            n.solo = true;
+            let now = crate::consensus::now();
+            let tip = n.tree.active_tip();
+            let gt = n.tree.get(&tip).unwrap().time;
+            let b = block_after(&n, &tip, vec![], 1, now - 60 - gt);
+            let tip = b.header.hash();
+            add_block(&mut n, b).unwrap();
+            let b = block_after(&n, &tip, vec![], 1, 60 + 590); // dernier bloc avant ASERT
+            add_block(&mut n, b).unwrap();
+        }
+        let tpl = src.get_block_template();
+        let _ = std::fs::remove_dir_all(&dir);
+        let err = tpl.err().expect("aucun travail");
+        assert!(err.contains("horloge"), "{err}");
     }
 
     #[test]

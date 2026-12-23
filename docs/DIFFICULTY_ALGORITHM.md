@@ -54,12 +54,39 @@ Avec la règle retenue, plus aucun bloc n'est remplacé, et la reprise est plus 
 12 h au lieu de 37. Les points 4 et 6 vont ensemble : sans dates croissantes, limiter la hausse
 laisse un mineur seul créer plus de 100 fois trop de blocs.
 
-Limites connues :
+## Défaut ouvert : le bloc caché
+
+**Cette règle ne doit pas être activée sur le réseau principal tant que ce défaut n'est pas réglé.**
+Deuxième relecture indépendante du 23/12/2026, reproduit sur un vrai nœud de test.
+
+Une ferme fait monter la difficulté pendant une heure, mine un bloc de plus, le garde secret et s'en
+va. Le réseau repart grâce au secours, avec des blocs très faciles. Ce seul bloc secret contient plus
+de travail que tous ceux-là : publié plus tard, il les efface.
+
+| Publié après | Blocs honnêtes effacés (ferme de 20 PH/s, 6 tirages) |
+|---:|---:|
+| 12 h | 58 à 68 |
+| 48 h | environ 2 100 |
+| 120 h | environ 6 400 |
+
+Le bloc secret coûte environ 28 s de travail à la ferme, et le danger dure environ 6 jours. Une ferme
+900 fois plus forte que le réseau ou moins n'efface rien après 12 h. Le défaut vient du secours
+lui-même, pas de la hausse limitée. La correction changerait le choix entre deux chaînes : à
+simuler, puis accord du propriétaire. En attendant, compter les confirmations en travail et non en
+nombre de blocs.
+
+## Autres limites connues
 
 - une ferme de passage prend environ 850 blocs en une heure ;
-- le calcul ignore les délais du réseau et le minage égoïste ;
-- si le bloc `A - 1` est daté dans le futur, le bloc `A` peut devoir attendre jusqu'à 8 min ;
-- en regtest, `generate` échoue après environ 120 blocs d'un coup : chaque bloc avance d'une
+- le calcul ignore les délais du réseau ;
+- minage égoïste pendant la reprise : 40 % de la puissance donne 53 % des blocs, 33 % ne rapporte
+  rien (stratégie simple du relecteur, 3 000 tirages) ;
+- remplacer un bloc de secours isolé coûte plus que miner à sa suite, sauf tout près de la difficulté
+  minimale. Remplacer plusieurs blocs d'un coup peut coûter moins : cela sert à un mineur
+  majoritaire, pas à une minorité de 20 à 45 % dans les essais ;
+- si le bloc `A - 1` est daté dans le futur, le serveur ne donne pas de nouveau travail pendant
+  8 min au plus ;
+- en regtest, `generate` s'arrête après environ 120 blocs d'un coup : chaque bloc avance d'une
   seconde, et les dates finissent par dépasser l'horloge de 2 min.
 
 ## Vérifications
@@ -70,5 +97,5 @@ Limites connues :
 - `MONNAIE_ASERT=50 python3 tests/e2e_regtest.py` et `e2e_p2p.py` : essais sur de vrais nœuds, avec
   activation au bloc 50.
 
-Reste à faire avant toute activation : nouvelle relecture indépendante, retour automatique sur la bonne chaîne
+Reste à faire avant toute activation : règle contre le bloc caché, retour automatique sur la bonne chaîne
 d'un nœud mis à jour trop tard, essai avec un Bitaxe, réseau de test privé, puis accord du propriétaire sur la hauteur.

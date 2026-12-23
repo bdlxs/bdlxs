@@ -48,6 +48,10 @@ pub const MAX_ADDR_PER_PEER: usize = 1_000;
 const MAX_ANNOUNCE: usize = 8;
 /// Réponses `headers` qui ne se raccrochent pas à notre arbre tolérées avant déconnexion.
 const MAX_UNCONNECTING: u32 = 10;
+/// Délai avant de redemander des en-têtes datés trop loin dans le futur.
+const TOO_NEW_RETRY: Duration = Duration::from_secs(10);
+/// Avertissements sur l'horloge : pas plus d'un par période.
+const CLOCK_WARN_EVERY: Duration = Duration::from_secs(600);
 /// Version minimale de protocole acceptée.
 const MIN_PROTOCOL: i32 = 70015;
 /// Au-delà de cet âge de la pointe, le nœud se considère en synchronisation : il n'annonce
@@ -113,6 +117,8 @@ pub struct PeerInfo {
     addr_served: bool,
     addr_received: usize,
     unconnecting: u32,
+    /// Dernier en-tête reçu daté trop loin dans le futur : les en-têtes seront redemandés.
+    too_new: Option<Instant>,
     /// Dernier bloc demandé reçu de lui : un pair lent mais qui avance n'est pas coupé.
     last_block: Instant,
     /// Blocs qu'il a demandés, pas encore envoyés.
@@ -135,6 +141,8 @@ pub struct Protocol {
     nonce: u64,
     pub timeouts: Timeouts,
     last_reannounce: Instant,
+    /// Dernier avertissement sur l'horloge.
+    clock_warned: Option<Instant>,
 }
 
 fn random_nonce() -> u64 {
@@ -192,6 +200,7 @@ impl Protocol {
             nonce: random_nonce(),
             timeouts: Timeouts::default(),
             last_reannounce: Instant::now(),
+            clock_warned: None,
         }
     }
 
@@ -295,6 +304,7 @@ impl Protocol {
                 addr_served: false,
                 addr_received: 0,
                 unconnecting: 0,
+                too_new: None,
                 last_block: now,
                 serving: VecDeque::new(),
                 queued: Arc::new(AtomicUsize::new(0)),
@@ -497,6 +507,10 @@ impl Protocol {
             match probe.push(h, now_s) {
                 Ok(()) => {}
                 Err(HeaderReject::Invalid(r)) => return self.ban(id, r),
+                Err(HeaderReject::TimeTooNew) => {
+                    self.note_too_new(id, h.time, Instant::now());
+                    return vec![];
+                }
                 Err(_) => return vec![],
             }
         }
@@ -570,7 +584,10 @@ impl Protocol {
                     too_long = n.tree.probe(&h.prev_block).map(|x| (x, i));
                     break;
                 }
-                Err(HeaderReject::TimeTooNew) => break,
+                Err(HeaderReject::TimeTooNew) => {
+                    self.note_too_new(id, h.time, now);
+                    break;
+                }
             }
         }
         let mut acts = Vec::new();
@@ -599,6 +616,25 @@ impl Protocol {
         }
         acts.extend(self.request_blocks(&n, now));
         acts
+    }
+
+    /// Un en-tête du pair est daté trop loin dans le futur : il sera valable bientôt, ou l'horloge
+    /// de ce nœud retarde.
+    fn note_too_new(&mut self, id: PeerId, time: u32, now: Instant) {
+        if let Some(p) = self.peers.get_mut(&id) {
+            p.too_new = Some(now);
+        }
+        let warned = self.clock_warned;
+        if warned.map_or(true, |t| {
+            now.saturating_duration_since(t) > CLOCK_WARN_EVERY
+        }) {
+            self.clock_warned = Some(now);
+            let ahead = time.saturating_sub(crate::consensus::now());
+            eprintln!(
+                "bloc du pair {id} daté {ahead} s en avance : mis en attente. Si cela se répète, \
+                 vérifier l'heure de cette machine"
+            );
+        }
     }
 
     /// Demande les blocs manquants de la meilleure branche aux pairs qui les ont, au plus
@@ -689,9 +725,11 @@ impl Protocol {
         let hash = b.header.hash();
         let mut requested = false;
         for (pid, p) in self.peers.iter_mut() {
-            if p.in_flight.remove(&hash).is_some() {
+            if p.in_flight.contains_key(&hash) {
                 requested = true;
+                // Les autres pairs gardent leur demande : cette copie est peut-être mauvaise.
                 if *pid == id {
+                    p.in_flight.remove(&hash);
                     p.last_block = now;
                 }
             }
@@ -705,15 +743,22 @@ impl Protocol {
             return self.request_blocks(&n, now);
         }
         // Pas de priorité pour l'en-tête d'un bloc reçu, contrairement à un bloc miné ici.
-        let full = n
+        let header = n
             .tree
-            .accept_header_from(id, b.header, crate::consensus::now())
-            == Err(HeaderReject::TooManySideHeaders);
-        if full {
-            return self.request_blocks(&n, now);
+            .accept_header_from(id, b.header, crate::consensus::now());
+        match header {
+            Err(HeaderReject::TooManySideHeaders) => return self.request_blocks(&n, now),
+            Err(HeaderReject::TimeTooNew) => self.note_too_new(id, b.header.time, now),
+            _ => {}
         }
         let mut acts = Vec::new();
-        match chainstate::add_block(&mut n, b) {
+        let added = chainstate::add_block(&mut n, b);
+        if matches!(added, Ok(_) | Err(BlockReject::Missing(_))) {
+            for p in self.peers.values_mut() {
+                p.in_flight.remove(&hash);
+            }
+        }
+        match added {
             Ok(BlockOutcome::Connected(change)) => {
                 if let Some(p) = self.peers.get_mut(&id) {
                     p.useful = true;
@@ -1011,6 +1056,19 @@ impl Protocol {
             }
         }
         let mut n = node.lock().unwrap();
+        for (id, p) in self.peers.iter_mut() {
+            let due = |at: Instant| now.saturating_duration_since(at) >= TOO_NEW_RETRY;
+            if p.handshake_done && !p.closing && p.too_new.is_some_and(due) {
+                p.too_new = None;
+                acts.push(Action::Send(
+                    *id,
+                    NetMsg::GetHeaders {
+                        locator: n.tree.locator(&n.tree.best_tip()),
+                        stop: [0; 32],
+                    },
+                ));
+            }
+        }
         if chainstate::retry(&mut n).is_some() {
             acts.push(Action::TipChanged);
         }
@@ -2186,5 +2244,98 @@ mod tests {
             n.side_blocks.contains(&rival.header.hash()),
             "aussi fort que la pointe"
         );
+    }
+
+    #[test]
+    fn too_new_header_is_asked_again() {
+        use crate::chainstate::testutil::block_after;
+        params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(5)));
+        let mut a = side("r2toonew", 0);
+        let t = Instant::now();
+        let b = {
+            let mut n = a.node.lock().unwrap();
+            let gt = n.tree.get(&g()).unwrap().time;
+            let b0 = block_after(&n, &g(), vec![], 1, crate::consensus::now() - 3000 - gt);
+            let mut tip = b0.header.hash();
+            chainstate::add_block(&mut n, b0).unwrap();
+            for _ in 0..9 {
+                let b = block_after(&n, &tip, vec![], 1, 300);
+                tip = b.header.hash();
+                chainstate::add_block(&mut n, b).unwrap();
+            }
+            let pt = n.tree.get(&tip).unwrap().time;
+            block_after(&n, &tip, vec![], 2, crate::consensus::now() + 121 - pt)
+        };
+        handshake(&mut a, 1, "203.0.113.5:5000", t);
+        a.proto
+            .on_message(&a.node, 1, NetMsg::Headers(vec![b.header]), t);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(
+            b.header.time <= crate::consensus::now() + 120,
+            "valable maintenant"
+        );
+        let mut asked = false;
+        for s in 0..600u64 {
+            for x in a.proto.on_tick(&a.node, t + Duration::from_secs(4 + s)) {
+                asked |= matches!(
+                    x,
+                    Action::Send(_, NetMsg::GetHeaders { .. })
+                        | Action::Send(_, NetMsg::GetData(_))
+                );
+            }
+        }
+        assert!(asked, "bloc devenu valable, jamais redemandé");
+    }
+
+    #[test]
+    fn corrupt_copy_does_not_drop_the_requested_block() {
+        let mut a = side("r2corrupt", 20);
+        let t = Instant::now();
+        handshake(&mut a, 1, "203.0.113.5:5000", t);
+        handshake(&mut a, 2, "198.51.100.5:5000", t);
+        // Branche rivale depuis le bloc 10, plus longue, construite dans un autre nœud.
+        let o = side("r2corrupt2", 0);
+        let blocks: Vec<Block> = {
+            let old: Vec<Block> = {
+                let mut n = a.node.lock().unwrap();
+                (1..=10)
+                    .map(|h| Block::parse(&n.blocks.get(h).unwrap().unwrap()).unwrap())
+                    .collect()
+            };
+            let mut n = o.node.lock().unwrap();
+            for b in old {
+                chainstate::add_block(&mut n, b).unwrap();
+            }
+            let mut tip = n.tree.active_tip();
+            (0..15)
+                .map(|_| {
+                    let b = block_on(&n, &tip, vec![], 9);
+                    tip = b.header.hash();
+                    chainstate::add_block(&mut n, b.clone()).unwrap();
+                    b
+                })
+                .collect()
+        };
+        let acts = a.proto.on_message(
+            &a.node,
+            1,
+            NetMsg::Headers(blocks.iter().map(|b| b.header).collect()),
+            t,
+        );
+        assert!(acts
+            .iter()
+            .any(|x| matches!(x, Action::Send(1, NetMsg::GetData(_)))));
+        let mut bad = blocks[0].clone();
+        bad.txs[0].outputs[0].value -= 1;
+        a.proto.on_message(&a.node, 2, NetMsg::Block(bad), t);
+        a.proto
+            .on_message(&a.node, 1, NetMsg::Block(blocks[0].clone()), t);
+        let kept = a
+            .node
+            .lock()
+            .unwrap()
+            .side_blocks
+            .contains(&blocks[0].header.hash());
+        assert!(kept, "bloc demandé, puis jeté");
     }
 }

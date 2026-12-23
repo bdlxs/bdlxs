@@ -911,8 +911,10 @@ mod tests {
         hb.shared.fail_spawn.store(true, Ordering::SeqCst);
         let mut s = TcpStream::connect(hb.local_addr().unwrap()).unwrap();
         assert!(closed_within(&mut s, Duration::from_secs(3)));
-        assert_eq!(hb.peer_count(), 0);
-        assert_eq!(hb.shared.proto.lock().unwrap().peer_count(), 0);
+        // La coupure est visible un instant avant la fin du nettoyage.
+        wait_until("place libérée", Duration::from_secs(5), || {
+            hb.peer_count() == 0 && hb.shared.proto.lock().unwrap().peer_count() == 0
+        });
         hb.stop();
     }
 

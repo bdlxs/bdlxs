@@ -75,7 +75,8 @@ fn aserti3_2d(bits: u32, late: i64, half_life: u32, limit_bits: u32) -> u32 {
 }
 
 /// Hausse limitée : avant secours, la difficulté dépasse d'au plus 20 % celle du parent (secours
-/// compris). Remplacer un bloc de secours ne coûte alors pas moins cher que miner à sa suite.
+/// compris). Remplacer un bloc de secours isolé coûte alors plus cher que miner à sa suite, sauf
+/// tout près de la difficulté minimale.
 fn capped_bits(bits: u32, parent_bits: u32, limit_bits: u32) -> u32 {
     let floor = U256::from_compact(parent_bits).div_u64(6).mul_u64(5);
     let floor = floor.min(U256::from_compact(limit_bits));
@@ -185,6 +186,14 @@ fn lwma_bits<H: HeaderHistory>(history: &mut H, prev_height: u32) -> Option<u32>
     })
 }
 
+/// Avance permise à l'heure du bloc `height` sur l'horloge locale.
+pub fn max_future(height: u32) -> u32 {
+    match params::asert_height() {
+        Some(a) if height >= a => params::ASERT_MAX_FUTURE,
+        _ => MAX_FUTURE_BLOCK_TIME,
+    }
+}
+
 /// Heure la plus ancienne permise au bloc qui suit `prev_height` : après la médiane des 11
 /// derniers ; avec ASERT, après son parent aussi.
 pub fn min_time<H: HeaderHistory>(history: &mut H, prev_height: u32) -> u32 {
@@ -220,11 +229,7 @@ pub fn check_header_contextual<H: HeaderHistory>(
     if header.time < min_time(history, prev) {
         return Err("time-too-old");
     }
-    let future = match params::asert_height() {
-        Some(a) if height >= a => params::ASERT_MAX_FUTURE,
-        _ => MAX_FUTURE_BLOCK_TIME,
-    };
-    if header.time > now.saturating_add(future) {
+    if header.time > now.saturating_add(max_future(height)) {
         return Err("time-too-new");
     }
     Ok(())

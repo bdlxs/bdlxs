@@ -242,6 +242,9 @@ impl TemplateSource for LocalTemplateSource {
             .map(|d| d.as_secs() as u32)
             .unwrap_or(min_time);
         let curtime = now.max(min_time);
+        if curtime > now.saturating_add(crate::consensus::max_future(height)) {
+            return Err("dernier bloc daté trop loin devant l'horloge : attente".into());
+        }
 
         let version = params::VERSION_TOP_BITS as i32;
         // Avec le secours (ASERT), `bits` ne vaut que pour une plage d'heures.

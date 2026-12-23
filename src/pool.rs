@@ -533,7 +533,8 @@ impl PoolState {
         let nonce = u32::from_str_radix(nonce_hex, 16).map_err(|_| "bad-nonce")?;
         // Hors de ces heures, le bloc exigerait une autre difficulté : le nœud le refuserait.
         if job.template.maxtime != u32::MAX
-            && !(job.template.mintime..=job.template.maxtime).contains(&ntime)
+            && (!(job.template.mintime..=job.template.maxtime).contains(&ntime)
+                || ntime > crate::consensus::now().saturating_add(params::ASERT_MAX_FUTURE))
         {
             self.accounting.record_rejected(&miner);
             return Err("time-out-of-range".into());
