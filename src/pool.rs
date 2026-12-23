@@ -258,7 +258,7 @@ impl Outbox {
     pub fn start(stream: TcpStream) -> std::io::Result<SharedWriter> {
         let (queue, messages) = std::sync::mpsc::sync_channel::<Vec<u8>>(MAX_QUEUED);
         let mut out = stream.try_clone()?;
-        std::thread::spawn(move || {
+        std::thread::Builder::new().spawn(move || {
             for m in messages {
                 if write_before(&mut out, &m, Instant::now() + WRITE_TIMEOUT).is_err() {
                     // Message coupé en route : la suite serait illisible.
@@ -266,7 +266,7 @@ impl Outbox {
                     return;
                 }
             }
-        });
+        })?;
         Ok(Arc::new(Outbox { queue, stream }))
     }
 }
@@ -845,12 +845,15 @@ fn accept_clients(listener: TcpListener, state: Arc<Mutex<PoolState>>) {
             continue;
         };
         let state = Arc::clone(&state);
-        std::thread::spawn(move || {
+        // Plus de fil disponible : cette connexion est fermée, les autres continuent.
+        let _ = std::thread::Builder::new().spawn(move || {
             let _slot = slot;
             let Ok(writer) = stream.try_clone().and_then(Outbox::start) else {
                 return;
             };
             let _ = handle_stratum_client(stream, Arc::clone(&writer), &state);
+            // Le fil d'envoi s'arrête aussitôt, sans finir sa file.
+            let _ = writer.stream.shutdown(Shutdown::Both);
             // Quelle que soit la raison de l'arrêt, plus aucun travail pour ce mineur.
             let mut st = state.lock().unwrap();
             st.sessions.retain(|_, s| !Arc::ptr_eq(&s.writer, &writer));
