@@ -1,7 +1,8 @@
 # Plan des réseaux de test
 
 But : essayer ASERT, le secours et la protection de 2 h avec de vraies machines et du vrai temps, avant
-de décider pour le réseau principal. **État au 24/12/2026 : `--testnet` est programmé et installé sur nos
+de décider pour le réseau principal (décision finalement prise avant la fin des essais, voir
+[ACTIVATION.md](ACTIVATION.md)). **État au 24/12/2026 : `--testnet` est programmé et installé sur nos
 deux machines (étape 1).**
 
 ## Pourquoi pas le regtest

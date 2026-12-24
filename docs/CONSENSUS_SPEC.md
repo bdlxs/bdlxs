@@ -1,9 +1,8 @@
 # Règles de consensus de BDLXS (réseau principal)
 
-Ce que tout nœud doit vérifier pour rester sur la même chaîne. Relevé dans le code le 23/12/2026
-(version installée `8912af6`). En cas de doute, le code fait foi. Les règles à l'essai (ASERT,
-secours, protection de 2 h) n'existent qu'en regtest : voir
-[DIFFICULTY_ALGORITHM.md](DIFFICULTY_ALGORITHM.md).
+Ce que tout nœud doit vérifier pour rester sur la même chaîne. À jour le 24/12/2026
+(version `e8fb63d`). En cas de doute, le code fait foi. **La difficulté change au bloc 2100** : LWMA
+avant, ASERT et secours ensuite. Raisons : [DIFFICULTY_ALGORITHM.md](DIFFICULTY_ALGORITHM.md).
 
 ## Monnaie
 
@@ -30,9 +29,10 @@ moins : la différence est perdue pour toujours.
 2. **Difficulté** : `bits` est exactement la valeur calculée ci-dessous (`bad-diffbits`).
 3. **Preuve de travail** : SHA-256d de l'en-tête, au plus la cible (`high-hash`).
 4. **Heure** : strictement après la médiane des 11 blocs précédents (`time-too-old`), et au plus
-   600 s après l'horloge du nœud (`time-too-new`, le bloc peut être accepté plus tard).
+   600 s après l'horloge du nœud (`time-too-new`, le bloc peut être accepté plus tard). Dès le bloc
+   2100 : aussi strictement après le bloc précédent, et au plus 120 s après l'horloge.
 
-### Difficulté : LWMA-1
+### Difficulté jusqu'au bloc 2099 : LWMA-1
 
 - Blocs 1 à 60 : `1b04b0ed` (difficulté 13 970 environ).
 - Ensuite, avec `N = 60` et `T = 60` s, sur les 60 blocs précédents :
@@ -43,6 +43,19 @@ moins : la différence est perdue pour toujours.
   - `K = 60 × 61 × 60 / 2 = 109 800` ;
   - `cible = (M div K) × S`, au plus celle de `1d00ffff`, arrondie au format compact.
 - Divisions entières, dans cet ordre exact : un autre ordre donne parfois un autre résultat.
+
+### Difficulté dès le bloc 2100 : ASERT et secours
+
+L'ancre est le bloc 2099, avec la difficulté que LWMA donnait au bloc 2100. Pour le bloc suivant un parent de
+hauteur `h` et d'heure `t` :
+
+1. `retard = t - heure de l'ancre - 60 × (h - 2099)` ; `cible = cible de l'ancre × 2^(retard / 3600)`, avec le
+   calcul entier `aserti3-2d` de Bitcoin Cash ;
+2. la cible vaut au moins `(cible du parent div 6) × 5` : la difficulté monte d'au plus 20 % par bloc ;
+3. secours, avec `e` = heure du bloc moins `t` : si `e > 1200`, la cible double `1 + (e - 1200) div 600` fois ;
+4. jamais plus facile que `1d00ffff`.
+
+La cible est arrondie au format compact après chaque étape.
 
 ## Bloc
 
@@ -67,6 +80,10 @@ moins : la différence est perdue pour toujours.
 
 La chaîne valide qui a le plus de travail, soit la somme des `2^256 / (cible + 1)`. À égalité, la
 première reçue. Aucun point de contrôle, aucune clé d'administrateur.
+
+Exception locale : un bloc que le nœud a depuis 2 h, avec d'autres nœuds connectés, devient définitif. Une
+chaîne plus lourde qui l'efface est refusée, sauf choix à la main (`monnaie chain choose`). Aucun bloc ne
+devient invalide pour autant.
 
 ## Ce qui n'est pas du consensus
 

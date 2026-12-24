@@ -1,6 +1,9 @@
-# Difficulté : ASERT avec secours (à l'essai)
+# Difficulté : ASERT avec secours
 
-État : **programmé en regtest seulement**. Sur le réseau principal, la règle reste LWMA-1 et le
+> **24/12/2026 : activé sur le réseau principal au bloc 2100**, par décision du propriétaire. La protection de
+> 2 h y est active depuis ce jour. La suite décrit l'étude, faite avant cette décision.
+
+État pendant l'étude : **programmé en regtest seulement**. Sur le réseau principal, la règle reste LWMA-1 et le
 nœud refuse l'option. Pourquoi ce choix : [ASIC_RESISTANCE.md](ASIC_RESISTANCE.md), section 4.
 
 Essayer : `monnaie --node --regtest --asert-height 50`. Tous les nœuds de test doivent donner la
@@ -73,7 +76,7 @@ Le bloc secret coûte environ 28 s de travail à la ferme, et le danger dure env
 900 fois plus forte que le réseau ou moins n'efface rien après 12 h. Le défaut vient du secours
 lui-même, pas de la hausse limitée.
 
-### Protection programmée (regtest seulement)
+### Protection programmée
 
 `src/finality.rs`. Elle ne change pas la validité des blocs, seulement le choix entre deux chaînes :
 

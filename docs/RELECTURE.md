@@ -2,12 +2,12 @@
 
 Merci de votre aide. BDLXS (BXL) est une petite monnaie SHA-256d expérimentale, sans valeur, écrite en
 Rust en partant de zéro et inspirée de Bitcoin. **Le code a été écrit par une IA et relu par d'autres IA.
-Aucun humain compétent ne l'a encore examiné.** Trouver une raison de ne pas activer les nouvelles règles
-est un résultat utile.
+Aucun humain compétent ne l'a encore examiné.** Les nouvelles règles
+sont activées sur le réseau principal depuis le bloc 2100 : y trouver un défaut est un résultat utile.
 
 ## La question
 
-Peut-on activer sur le réseau principal :
+Peut-on garder sur le réseau principal :
 
 1. ASERT (demi-vie 1 h), hausse limitée à 20 % par bloc, avec un « secours » qui double la cible après
    20 min sans bloc, puis toutes les 10 min ;
@@ -71,4 +71,4 @@ Voir [THREAT_MODEL.md](THREAT_MODEL.md) et [SECURITY_ANALYSIS.md](SECURITY_ANALY
 ## Rendre l'avis
 
 Pour chaque défaut : l'endroit, comment le provoquer, l'effet, la gravité. À la fin, une réponse claire :
-**activer, corriger d'abord, ou renoncer**.
+**garder, corriger, ou remplacer**.

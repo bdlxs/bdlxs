@@ -10,7 +10,7 @@ de commande en Rust, dans un seul programme (`monnaie`).
 ## Documents
 
 [Installer un nœud](docs/INSTALLER-UN-NOEUD.md) · [Miner à la maison](docs/HOME_MINING.md) ·
-[Règles exactes](docs/CONSENSUS_SPEC.md) · [Difficulté à l'essai](docs/DIFFICULTY_ALGORITHM.md) ·
+[Règles exactes](docs/CONSENSUS_SPEC.md) · [Difficulté](docs/DIFFICULTY_ALGORITHM.md) ·
 [Résistance à la centralisation](docs/ASIC_RESISTANCE.md) · [Menaces](docs/THREAT_MODEL.md) ·
 [Sécurité](docs/SECURITY_ANALYSIS.md) · [Mesures](docs/BENCHMARKS.md) ·
 [Réseaux de test](docs/TESTNET_PLAN.md) · [Activation](docs/ACTIVATION.md) ·
@@ -20,7 +20,10 @@ de commande en Rust, dans un seul programme (`monnaie`).
 
 - **PoW** : sha256d sur l'en-tête de 80 octets, comme Bitcoin. Pas d'autre algorithme.
 - **Temps de bloc visé** : 60 secondes.
-- **Difficulté** : LWMA-1 réajustée à chaque bloc, fenêtre de 60 blocs, temps de résolution
+- **Difficulté dès le bloc 2100** : ASERT (demi-vie 1 h), avec un secours quand aucun bloc ne vient
+  pendant 20 min ; voir les [règles exactes](docs/CONSENSUS_SPEC.md).
+- **Blocs définitifs** : un bloc connu depuis 2 h ne peut plus être effacé par une chaîne publiée tard.
+- **Difficulté jusqu'au bloc 2099** : LWMA-1 réajustée à chaque bloc, fenêtre de 60 blocs, temps de résolution
   plafonné à 6 × 60 s. Difficulté de départ 13 970 (~1 TH/s pour un bloc par minute) pendant
   les 60 premiers blocs ; limite basse : difficulté 1 (`0x1d00ffff`).
 - **Version des blocs** : les 3 bits de tête valent `001` (`version & 0xE0000000 ==

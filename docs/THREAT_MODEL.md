@@ -1,6 +1,6 @@
 # Ce qui menace BDLXS, et ce qui l'arrête
 
-État au 23/12/2026. « Installé » : sur les deux vrais nœuds. « Prêt » : programmé et testé, pas installé.
+État au 24/12/2026. « Installé » : sur les deux vrais nœuds. « Prêt » : programmé et testé, pas installé.
 
 **À retenir : BDLXS est aujourd'hui protégée surtout par son absence de valeur.** N'importe qui peut
 louer plus de puissance que tout le réseau pour quelques centimes. Aucun réglage ne corrige cela.
@@ -20,8 +20,8 @@ Les points 1 et 2 tiennent même face à une majorité de la puissance : chaque 
 | Attaque | Effet | État |
 |---|---|---|
 | Louer plus de puissance que le réseau (51 %) | Annuler ses propres paiements, refaire des heures d'histoire | **Pas de parade.** Attendre longtemps avant de croire un gros paiement |
-| Ferme de passage, qui part ensuite | Chaîne figée des jours ou des semaines | Prêt en regtest : ASERT et secours |
-| Bloc caché publié plus tard | Des heures de blocs effacées | Prêt en regtest : protection de 2 h |
+| Ferme de passage, qui part ensuite | Chaîne figée des jours ou des semaines | Installé, actif au bloc 2100 : ASERT et secours. **Pas encore éprouvé en conditions réelles** |
+| Bloc caché publié plus tard | Des heures de blocs effacées | Installé : protection de 2 h |
 | Heures truquées | Difficulté faussée | LWMA avec heures croissantes et intervalles plafonnés ; pas d'emballement dans le simulateur |
 | Minage égoïste | Un gros mineur prend plus que sa part | Pas de parade particulière |
 | Refus d'inclure une transaction | Paiement retardé | Un autre mineur l'inclut, s'il y en a un |
@@ -46,7 +46,7 @@ Une attaque qui sature la ligne Internet de la maison n'a pas de parade dans le 
 | Attaque | Parade |
 |---|---|
 | Commandes du nœud (port 39736) | Écoute sur la machine seulement. **Ne jamais ouvrir ce port sur la box** |
-| Serveur de minage (port 39737) | Réservé au réseau local. Prêt : parts en double refusées, nombre de connexions limité, mineur bloqué coupé |
+| Serveur de minage (port 39737) | Réservé au réseau local. Installé : parts en double refusées, nombre de connexions limité, mineur bloqué coupé |
 | Voisin de réseau qui détourne le minage | Aucune : Stratum V1 n'est ni chiffré ni signé. Ne brancher que des appareils de confiance |
 
 ## Attaques sur le portefeuille
