@@ -444,7 +444,7 @@ struct MinerSession {
     /// Bits de version que ce mineur peut rouler (BIP310), 0 sans mining.configure.
     version_mask: u32,
     /// Venu par un relais, et heure de sa dernière part (de son arrivée sinon).
-    relayed: bool,
+    door: Door,
     active: Instant,
 }
 
@@ -554,7 +554,7 @@ impl PoolState {
             jobs: HashMap::new(),
             shares: HashSet::new(),
             version_mask: 0,
-            relayed: false,
+            door: Door::Home,
             active: Instant::now(),
         };
         self.accounting
@@ -582,12 +582,12 @@ impl PoolState {
         self.clients.retain(|w| !Arc::ptr_eq(w, writer));
     }
 
-    /// Coupe le mineur venu par un relais qui n'a rien trouvé depuis le plus longtemps.
-    fn cut_idle_relayed(&self) -> bool {
+    /// Coupe le mineur entré par `door` qui n'a rien trouvé depuis le plus longtemps.
+    fn cut_idle(&self, door: Door) -> bool {
         let idle = self
             .sessions
             .values()
-            .filter(|s| s.relayed && s.active.elapsed() >= RELAYED_IDLE)
+            .filter(|s| s.door == door && s.active.elapsed() >= RELAYED_IDLE)
             .min_by_key(|s| s.active);
         idle.is_some_and(|s| s.writer.stream.shutdown(Shutdown::Both).is_ok())
     }
@@ -1013,50 +1013,80 @@ pub fn start_stratum(state: Arc<Mutex<PoolState>>) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Par où un mineur est entré. Hors de la maison, il a des limites plus strictes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Door {
+    Home,
+    Relay,
+    /// Directement d'Internet.
+    Internet,
+}
+
+/// Places d'une porte d'écoute.
+#[derive(Default)]
+struct Places {
+    each: Slots,
+    /// Visiteurs d'Internet comptés ensemble, pour laisser des places à la maison.
+    strangers: Slots,
+}
+
+impl Places {
+    /// `Err(true)` : la part des visiteurs est pleine, un inactif peut laisser sa place. Celui qui
+    /// dépasse sa propre limite ne fait couper personne.
+    fn take(&self, ip: IpAddr, door: Door) -> Result<(Slot, Option<Slot>), bool> {
+        let shared = match door {
+            Door::Internet => {
+                let all = Ipv4Addr::UNSPECIFIED.into();
+                Some(self.strangers.take(all, MAX_RELAYED).ok_or(true)?)
+            }
+            _ => None,
+        };
+        let max_here = match door {
+            Door::Relay => MAX_RELAYED,
+            _ => MAX_CLIENTS_PER_IP,
+        };
+        let slot = self.each.take(ip, max_here).ok_or(door == Door::Relay)?;
+        Ok((slot, shared))
+    }
+}
+
 /// Venu d'Internet, sans relais.
 fn is_stranger(ip: &IpAddr) -> bool {
     !crate::addrbook::is_home(ip)
 }
 
 fn accept_clients(listener: TcpListener, state: Arc<Mutex<PoolState>>, relayed: bool) {
-    let slots = Slots::default();
-    // Visiteurs venus directement d'Internet : comptés ensemble, pour laisser des places à la maison.
-    let strangers = Slots::default();
+    let places = Places::default();
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         let Ok(peer) = stream.peer_addr() else {
             continue;
         };
-        // Refusé : la connexion est fermée tout de suite.
-        let max_here = if relayed {
-            MAX_RELAYED
-        } else {
-            MAX_CLIENTS_PER_IP
-        };
         let ip = peer.ip().to_canonical();
-        let stranger = is_stranger(&ip);
-        // Hors de la maison, mêmes limites que par un relais.
-        let strict = relayed || stranger;
-        let all = stranger.then(|| strangers.take(Ipv4Addr::UNSPECIFIED.into(), MAX_RELAYED));
-        let slot = match &all {
-            Some(None) => None,
-            _ => slots.take(ip, max_here),
+        let door = match relayed {
+            true => Door::Relay,
+            false if is_stranger(&ip) => Door::Internet,
+            false => Door::Home,
         };
-        let Some(slot) = slot else {
-            // La place rendue servira au suivant : un mineur réessaie de lui-même.
-            if strict {
-                state.lock().unwrap().cut_idle_relayed();
+        // Refusé : la connexion est fermée tout de suite.
+        let slots = match places.take(ip, door) {
+            Ok(slots) => slots,
+            Err(full) => {
+                // La place rendue servira au suivant : un mineur réessaie de lui-même.
+                if full {
+                    state.lock().unwrap().cut_idle(door);
+                }
+                continue;
             }
-            continue;
         };
         let state = Arc::clone(&state);
         // Plus de fil disponible : cette connexion est fermée, les autres continuent.
         let _ = std::thread::Builder::new().spawn(move || {
-            let _slots = (slot, all);
+            let _slots = slots;
             let Ok(writer) = stream.try_clone().and_then(Outbox::start) else {
                 return;
             };
-            let _ = handle_stratum_client(stream, Arc::clone(&writer), &state, strict);
+            let _ = handle_stratum_client(stream, Arc::clone(&writer), &state, door);
             // Le fil d'envoi s'arrête aussitôt, sans finir sa file.
             let _ = writer.stream.shutdown(Shutdown::Both);
             // Quelle que soit la raison de l'arrêt, plus aucun travail pour ce mineur.
@@ -1069,15 +1099,11 @@ fn handle_stratum_client(
     stream: TcpStream,
     writer: SharedWriter,
     state: &Arc<Mutex<PoolState>>,
-    relayed: bool,
+    door: Door,
 ) -> std::io::Result<()> {
+    let strict = door != Door::Home;
     stream.set_nodelay(true).ok();
-    let login_before = Instant::now()
-        + if relayed {
-            RELAYED_LOGIN
-        } else {
-            LOGIN_TIMEOUT
-        };
+    let login_before = Instant::now() + if strict { RELAYED_LOGIN } else { LOGIN_TIMEOUT };
     let mut bad_shares = 0;
     let connected = Instant::now();
     let (mut period, mut messages) = (connected, 0);
@@ -1098,7 +1124,7 @@ fn handle_stratum_client(
             (period, messages) = (Instant::now(), 0);
         }
         messages += 1;
-        if relayed && messages > MAX_MESSAGES {
+        if strict && messages > MAX_MESSAGES {
             break;
         }
         let Ok(req) = serde_json::from_str::<Value>(line.trim()) else {
@@ -1149,7 +1175,7 @@ fn handle_stratum_client(
                             let sid = st.add_session(w, name, script, connection_extranonce1);
                             st.set_version_mask(sid, version_mask);
                             let session = st.sessions.get_mut(&sid).unwrap();
-                            (session.relayed, session.active) = (relayed, active);
+                            (session.door, session.active) = (door, active);
                             session.shares = shares;
                             sid
                         };
@@ -1226,7 +1252,7 @@ fn handle_stratum_client(
                     Err(e) if e == "stale" => {}
                     Err(_) => bad_shares += 1,
                 }
-                if relayed && bad_shares > MAX_BAD_SHARES {
+                if strict && bad_shares > MAX_BAD_SHARES {
                     break;
                 }
                 let resp = match result {
@@ -2068,6 +2094,43 @@ mod tests {
         // Sous la limite, tout va bien ; le travail périmé seul ne coupe personne.
         assert!(!is_cut(&mut login(addr), (10..150).map(bad_share)));
         assert!(is_cut(&mut login(addr), (10..MAX_MESSAGES + 15).map(ping)));
+    }
+
+    /// Dépasser sa propre limite ne fait couper personne ; seule la part commune pleine le permet.
+    #[test]
+    fn only_a_full_share_may_cut_someone() {
+        let places = Places::default();
+        let ip = |a: u8, b: u8| IpAddr::from([203, 0, a, b]);
+        let one: Vec<_> = (0..MAX_CLIENTS_PER_IP)
+            .map(|_| places.take(ip(1, 1), Door::Internet).ok().unwrap())
+            .collect();
+        for _ in 0..500 {
+            assert_eq!(places.take(ip(1, 1), Door::Internet).err(), Some(false));
+        }
+        let others: Vec<_> = (0..MAX_RELAYED - one.len())
+            .map(|n| places.take(ip(2, n as u8), Door::Internet).ok().unwrap())
+            .collect();
+        assert_eq!(places.take(ip(3, 1), Door::Internet).err(), Some(true));
+        // La maison garde ses places, et une place rendue sert de nouveau.
+        let home: IpAddr = "192.168.1.9".parse().unwrap();
+        assert!(places.take(home, Door::Home).is_ok());
+        drop(others);
+        assert!(places.take(ip(3, 1), Door::Internet).is_ok());
+    }
+
+    /// Une porte pleine ne coupe que ses propres inactifs.
+    #[test]
+    fn a_door_cuts_only_its_own_visitors() {
+        let (addr, state) = server_with(true);
+        let mut c = login(addr);
+        assert!(read_until(&mut c, |v| v["id"] == 2).is_some());
+        let Some(old) = Instant::now().checked_sub(RELAYED_IDLE) else {
+            return;
+        };
+        let mut st = state.lock().unwrap();
+        st.sessions.values_mut().for_each(|s| s.active = old);
+        assert!(!st.cut_idle(Door::Internet));
+        assert!(st.cut_idle(Door::Relay));
     }
 
     #[test]
