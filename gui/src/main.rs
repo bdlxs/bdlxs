@@ -6,13 +6,12 @@
 
 mod app;
 mod engine;
-mod lang;
 mod look;
 mod own_node;
 mod settings;
 
 use engine::{Config, Engine, OwnNode, View};
-use lang::tr;
+use monnaie::lang::{self, tr};
 use monnaie::params::{self, Network};
 use monnaie::rpc_client::{RpcClient, RpcConfig};
 use std::path::PathBuf;
@@ -155,4 +154,46 @@ fn start(config: Config) -> Result<(), String> {
         }),
     )
     .map_err(|e| format!("fenêtre impossible à ouvrir : {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    /// Tout texte français écrit dans la fenêtre a sa traduction.
+    #[test]
+    fn nothing_is_left_in_french() {
+        const INTERNAL: &[&str] = &[
+            "une adresse tient dans un code QR",
+            "icône {name}",
+            "icône intégrée",
+            // Dans le terminal seulement, montrés tels quels, ou identiques en anglais.
+            "nœud : {why}",
+            "réglages : {e}",
+            "(mot de passe)",
+            "(24 mots)",
+            "mot de passe",
+            "Français",
+            "{}.{frac} BXL",
+            "{out},{frac} BXL",
+            " BXL",
+            "{:>2}. {word}",
+            "actions adresses",
+            "actions transactions",
+            "a propos",
+            "Copyright © 2026 The BDLXS developers",
+            "{n} confirmation",
+            "{n} confirmations",
+            "{} {amount} {}",
+        ];
+        let missing = monnaie::lang::untranslated(
+            &[
+                include_str!("app.rs"),
+                include_str!("engine.rs"),
+                include_str!("look.rs"),
+                include_str!("main.rs"),
+                include_str!("own_node.rs"),
+            ],
+            INTERNAL,
+        );
+        assert!(missing.is_empty(), "sans traduction : {missing:#?}");
+    }
 }

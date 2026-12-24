@@ -47,7 +47,7 @@ def main():
         time.sleep(2)
         assert a.rpc("getbestblockhash") == ours and b.rpc("getbestblockhash") == ours
         assert seen(a)[0]["refused"] and seen(a)[0]["fork_height"] == 0, seen(a)
-        assert any("trop tard" in l for l in a.log), a.log
+        assert any("too late" in l for l in a.log), a.log
         assert a.rpc("getblockchaininfo")["initialblockdownload"] is False
         ours = mine(a, 1)
         wait_for("a et b continuent", lambda: b.rpc("getbestblockhash") == ours, 10, nodes)
@@ -69,7 +69,7 @@ def main():
             a.rpc("choosechain", [secret])
             raise SystemExit("choosechain accepté sans mot de passe")
         except RuntimeError as e:
-            assert "mot de passe" in str(e), e
+            assert "password" in str(e), e
         for n in (a, b):
             r = n.choose(secret)
             wait_for("chaîne choisie", lambda: n.rpc("getbestblockhash") == secret, 15, nodes)

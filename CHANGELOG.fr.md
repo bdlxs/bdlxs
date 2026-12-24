@@ -6,6 +6,8 @@
 
 - Fenêtre du portefeuille en anglais par défaut, quelle que soit la langue de l'ordinateur. Le français reste dans
   « Settings ».
+- Programme en ligne de commande (`monnaie`) : messages, journal du nœud et réponses en anglais. `BDLXS_LANG=fr`
+  rend le français.
 - README, journal des versions et site en anglais par défaut.
 
 ## 1.1.0

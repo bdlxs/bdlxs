@@ -38,6 +38,10 @@ static PATTERNS: LazyLock<Vec<(Vec<&str>, &str)>> = LazyLock::new(|| {
 });
 
 fn to_english(text: &str) -> String {
+    if text.contains('\n') {
+        let lines: Vec<_> = text.split('\n').map(to_english).collect();
+        return lines.join("\n");
+    }
     if let Some(e) = EXACT.get(text) {
         return e.to_string();
     }
@@ -337,7 +341,6 @@ const TABLE: &[(&str, &str)] = &[
     ("ce portefeuille est déjà ouvert dans une autre fenêtre", "this wallet is already open in another window"),
     ("fenêtre impossible à ouvrir : {}", "the window could not be opened: {}"),
     ("dossier personnel introuvable : donnez --datadir", "home folder not found: use --datadir"),
-    ("{} attend une valeur\n{}", "{} needs a value\n{}"),
     ("usage : bdlxs-wallet [--datadir DOSSIER] [--rpc IP:PORT] [--node] [--testnet|--regtest]", "usage: bdlxs-wallet [--datadir FOLDER] [--rpc IP:PORT] [--node] [--testnet|--regtest]"),
     // Messages du portefeuille.
     ("transaction refusée", "transaction rejected"),
@@ -369,7 +372,7 @@ const TABLE: &[(&str, &str)] = &[
     ("réponse du nœud : txid invalide", "node answer: invalid txid"),
     ("vout invalide", "invalid vout"),
     ("frais trop bas : le nœud demande au moins {} unité(s) par vB en ce moment", "fee too low: the node currently asks for at least {} unit(s) per vB"),
-    ("frais très élevés en ce moment : au moins {} unités par vB. Attendez, ou choisissez-les avec --fee-rate N", "fees are very high right now: at least {} units per vB. Wait, or choose “Custom”"),
+    ("frais très élevés en ce moment : au moins {} unités par vB. Attendez, ou choisissez-les avec --fee-rate N", "fees are very high right now: at least {} units per vB. Wait, or set the fee yourself (“Custom” in the window, --fee-rate N on the command line)"),
     ("montant trop petit : au moins {}", "amount too small: at least {}"),
     ("trop de petites pièces pour un seul envoi : au plus {} en une fois. Faites plusieurs envois", "too many small coins for one payment: {} at most at once. Make several payments"),
     ("fonds insuffisants : {} disponible(s) pour {} plus les frais ; {} en maturation (récompenses de moins de {} confirmations)", "not enough funds: {} available for {} plus the fee; {} maturing (rewards with fewer than {} confirmations)"),
@@ -384,6 +387,203 @@ const TABLE: &[(&str, &str)] = &[
     ("{} mots attendus, {} reçus", "{} words expected, {} given"),
     ("le mot n° {} n'est pas dans la liste", "word no. {} is not in the list"),
     ("ces mots ne vont pas ensemble : l'un est faux, ou l'ordre est mauvais", "these words do not fit together: one is wrong, or the order is"),
+    // Ligne de commande.
+    ("portefeuille : {}", "wallet: {}"),
+    ("chaîne : {}", "chain: {}"),
+    ("page de la pool sur http://{}", "pool website on http://{}"),
+    ("{} : {} (attendu IP:PORT, par exemple 0.0.0.0:{})", "{}: {} (expected IP:PORT, for example 0.0.0.0:{})"),
+    ("--stratum-relay : 127.0.0.1:PORT attendu, avec --stratum", "--stratum-relay: expected 127.0.0.1:PORT, together with --stratum"),
+    ("{} attend une valeur", "{} needs a value"),
+    ("{} attend une hauteur de bloc", "{} needs a block height"),
+    ("{} attend un nombre de secondes", "{} needs a number of seconds"),
+    ("{} attend un horodatage Unix", "{} needs a Unix timestamp"),
+    ("{} attend HAUTEUR:HASH", "{} needs HEIGHT:HASH"),
+    ("{} attend un nombre", "{} needs a number"),
+    ("--mine-genesis demande --time et --message", "--mine-genesis needs --time and --message"),
+    ("--asert-height n'existe qu'en --regtest", "--asert-height only exists with --regtest"),
+    ("--asert-height commence à 1", "--asert-height starts at 1"),
+    ("--max-split n'existe qu'en --regtest", "--max-split only exists with --regtest"),
+    ("--fee-rate attend un nombre entier d'unités par vB (1 ou plus)", "--fee-rate needs a whole number of units per vB (1 or more)"),
+    ("usage : monnaie --node [--testnet | --regtest [--asert-height N] [--max-split SECONDES]] [--datadir DOSSIER] [--rpc-listen IP:PORT] [--stratum IP:PORT --stratum-relay 127.0.0.1:PORT --payout ADRESSE --diff N --min-diff N]", "usage: monnaie --node [--testnet | --regtest [--asert-height N] [--max-split SECONDS]] [--datadir FOLDER] [--rpc-listen IP:PORT] [--stratum IP:PORT --stratum-relay 127.0.0.1:PORT --payout ADDRESS --diff N --min-diff N]"),
+    ("               [--listen IP:PORT] [--max-inbound N] [--peer IP:PORT]... [--only-peers] [--relay-listen 127.0.0.1:PORT] [--trusted-block HAUTEUR:HASH]", "               [--listen IP:PORT] [--max-inbound N] [--peer IP:PORT]... [--only-peers] [--relay-listen 127.0.0.1:PORT] [--trusted-block HEIGHT:HASH]"),
+    ("        monnaie --mine-genesis --main|--testnet|--regtest --time UNIX --message TEXTE", "        monnaie --mine-genesis --main|--testnet|--regtest --time UNIX --message TEXT"),
+    ("        monnaie wallet new|address|balance|password|words|move|restore|search|send ADRESSE MONTANT [--fee-rate N] [--testnet|--regtest] [--datadir D] [--rpc IP:PORT]", "        monnaie wallet new|address|balance|password|words|move|restore|search|send ADDRESS AMOUNT [--fee-rate N] [--testnet|--regtest] [--datadir D] [--rpc IP:PORT]"),
+    ("        monnaie web IP:PORT [SERVEUR_DE_MINAGE:PORT] [--testnet|--regtest] [--rpc IP:PORT]", "        monnaie web IP:PORT [MINING_SERVER:PORT] [--testnet|--regtest] [--rpc IP:PORT]"),
+    ("usage : monnaie wallet new|address|balance|password|words|move|restore|search|send ADRESSE MONTANT [--fee-rate UNITÉS_PAR_VB]", "usage: monnaie wallet new|address|balance|password|words|move|restore|search|send ADDRESS AMOUNT [--fee-rate UNITS_PER_VB]"),
+    ("attention : de nouvelles clés ont été ajoutées, vos sauvegardes ne les ont pas. Refaites une sauvegarde de wallet.json", "warning: new keys were added and your backups do not have them. Back up wallet.json again"),
+    ("montant invalide : {} (ex. 1.5, au plus 8 décimales)", "invalid amount: {} (e.g. 1.5, at most 8 decimals)"),
+    ("aucun portefeuille, lancez wallet new ({})", "no wallet, run wallet new ({})"),
+    ("rien n'a été envoyé : un envoi en attente utilise déjà ces pièces. Attendez le prochain bloc, puis recommencez", "nothing was sent: a pending payment already uses these coins. Wait for the next block, then try again"),
+    ("réponse du nœud perdue, l'envoi {} est peut-être parti : vérifiez le solde après le prochain bloc avant de recommencer ({})", "the node's answer was lost and payment {} may have gone out: check the balance after the next block before trying again ({})"),
+    ("mot de passe à taper dans un terminal : {}", "the password must be typed in a terminal: {}"),
+    ("Mot n° {} sur {}", "Word no. {} of {}"),
+    ("Pas dans la liste. Mot n° {}, encore une fois", "Not in the list. Word no. {} again"),
+    ("Mot de passe du portefeuille", "Wallet password"),
+    ("nœud injoignable (--rpc)", "node unreachable (--rpc)"),
+    ("portefeuille créé : {}", "wallet created: {}"),
+    ("Sauvegardez ce fichier maintenant : il contient les {} prochaines adresses et monnaies rendues.", "Back up this file now: it holds the next {} addresses and change outputs."),
+    ("disponible    : {}", "available : {}"),
+    ("en maturation : {}", "maturing  : {}"),
+    ("Le mot de passe sera demandé à chaque envoi. Oublié, personne ne peut le retrouver : les pièces seraient perdues.", "The password will be asked for every payment. If you forget it, nobody can recover it and the coins are lost."),
+    ("les deux mots de passe sont différents : rien n'a changé", "the two passwords are different: nothing changed"),
+    ("les deux mots de passe sont différents : rien n'a été créé", "the two passwords are different: nothing was created"),
+    ("les anciennes ne sont pas protégées", "older ones are not protected"),
+    ("les anciennes gardent l'ancien mot de passe", "older ones keep the old password"),
+    ("mot de passe enregistré", "password saved"),
+    ("Refaites une sauvegarde de {} : {}.", "Back up {} again: {}."),
+    ("mettez d'abord un mot de passe : monnaie wallet password", "set a password first: monnaie wallet password"),
+    ("Entrée pour finir", "Press Enter to finish"),
+    ("Écrivez ces 24 mots sur papier, dans l'ordre. Qui les a peut prendre vos pièces : ni photo, ni fichier, ni message.", "Write these 24 words on paper, in order. Anyone who has them can take your coins: no photo, no file, no message."),
+    ("Entrée quand c'est écrit", "Press Enter once they are written"),
+    ("Vérification, mot n° {}", "Check, word no. {}"),
+    ("ce n'est pas le bon mot : rien n'a changé. Ces 24 mots ne servent à rien, jetez-les et recommencez", "that is not the right word: nothing changed. These 24 words are useless, throw them away and start again"),
+    ("24 mots enregistrés", "24 words saved"),
+    ("Votre nouvelle adresse :", "Your new address:"),
+    ("Ils ne couvrent PAS les adresses déjà données. Déplacez vos pièces avec « wallet move », donnez la nouvelle adresse à vos mineurs, et gardez pour toujours une sauvegarde du fichier : un paiement peut encore arriver sur une ancienne adresse.", "They do NOT cover addresses already given out. Move your coins with “wallet move”, give your miners the new address, and always keep a backup of the file: a payment can still arrive at an old address."),
+    ("{} déplacé(s) vers {}, frais {}, txid {}", "{} moved to {}, fee {}, txid {}"),
+    ("Recommencez après le prochain bloc s'il en reste.", "Run it again after the next block if any are left."),
+    ("aucune autre pièce trouvée", "no other coins found"),
+    ("{} pièce(s) trouvée(s)", "{} coin(s) found"),
+    ("portefeuille refait : {}", "wallet rebuilt: {}"),
+    ("AUCUNE PIÈCE TROUVÉE : vérifiez vos mots, ou cherchez plus loin avec « wallet search »", "NO COINS FOUND: check your words, or search further with “wallet search”"),
+    ("envoyé, txid {}", "sent, txid {}"),
+    ("pas de 24 mots", "no 24 words"),
+    ("{} : {} (nœud arrêté, ou autre --datadir ?)", "{}: {} (node stopped, or another --datadir?)"),
+    ("clé impossible à calculer", "key cannot be computed"),
+    ("trop de clés", "too many keys"),
+    // Adresses.
+    ("adresse invalide (Base58Check attendu, pas bech32)", "invalid address (expected Base58Check, not bech32)"),
+    ("préfixe d'adresse {} inconnu sur ce réseau", "address prefix {} unknown on this network"),
+    ("bech32 : casse mélangée", "bech32: mixed case"),
+    ("bech32 : adresse trop longue", "bech32: address too long"),
+    ("bech32 : séparateur absent", "bech32: missing separator"),
+    ("bech32 : préfixe '{}' au lieu de '{}'", "bech32: prefix '{}' instead of '{}'"),
+    ("bech32 : adresse trop courte", "bech32: address too short"),
+    ("bech32 : caractère invalide", "bech32: invalid character"),
+    ("bech32 : somme de contrôle invalide (bech32m / taproot non géré)", "bech32: invalid checksum (bech32m / taproot not supported)"),
+    ("bech32 : données vides", "bech32: no data"),
+    ("bech32 : version de témoin {} non gérée", "bech32: witness version {} not supported"),
+    ("bech32 : bourrage invalide", "bech32: invalid padding"),
+    ("bech32 : programme de {} octets non géré (20 ou 32 attendus)", "bech32: {}-byte program not supported (expected 20 or 32)"),
+    // Journal du nœud.
+    ("nouvelle pointe : hauteur {}", "new tip: height {}"),
+    ("nouveau template hauteur {}", "new template, height {}"),
+    ("mode solo : ni pair ni écoute configurés, le nœud mine seul", "solo mode: no peer and no listening port, this node mines alone"),
+    ("reprise : {} en-têtes, UTXO à la hauteur {}", "resuming: {} headers, UTXO set at height {}"),
+    ("reprise : {} en-tête(s) non connecté(s) retiré(s)", "resuming: {} unconnected header(s) removed"),
+    ("reprise : en-tête {} reconstruit depuis le bloc", "resuming: header {} rebuilt from its block"),
+    ("RPC à l'écoute sur {}", "RPC listening on {}"),
+    ("P2P à l'écoute sur {}", "P2P listening on {}"),
+    ("relais attendu sur {}", "waiting for a relay on {}"),
+    ("stratum SOLO à l'écoute sur {}", "SOLO stratum listening on {}"),
+    ("mineurs du relais attendus sur {}", "waiting for relayed miners on {}"),
+    ("serveur RPC : {}", "RPC server: {}"),
+    ("source de templates indisponible : {}", "no block template available: {}"),
+    ("BLOC SOLO trouvé par {} à la hauteur {} : {}", "SOLO BLOCK found by {} at height {}: {}"),
+    ("rafraîchissement après bloc impossible : {}", "refresh after a block failed: {}"),
+    ("bloc trouvé mais submitblock a échoué : {}", "block found but submitblock failed: {}"),
+    ("ATTENTION : choix manuel de chaîne impossible : {}", "WARNING: choosing a chain by hand is not possible: {}"),
+    ("ATTENTION : {} blocs remplacés par ceux d'une autre chaîne. Voir `monnaie chain`", "WARNING: {} blocks replaced by those of another chain. See `monnaie chain`"),
+    ("ATTENTION : {} illisible, plus aucun bloc n'est définitif", "WARNING: {} cannot be read, no block is final any more"),
+    ("ATTENTION : {} : {}, plus aucun bloc n'est définitif", "WARNING: {}: {}, no block is final any more"),
+    ("ATTENTION : deux chaînes se contredisent depuis le bloc {}, et ce nœud est trop neuf pour savoir laquelle est la bonne. Ne pas miner ni accepter de paiement avant d'avoir comparé `monnaie chain list` avec un nœud de confiance, puis lancé `monnaie chain choose` avec la bonne chaîne", "WARNING: two chains contradict each other since block {}, and this node is too new to know which one is right. Do not mine or accept payments before comparing `monnaie chain list` with a node you trust, then running `monnaie chain choose` with the right chain"),
+    ("ATTENTION : pas de minage avant d'avoir retrouvé le bloc définitif {} (hauteur {}). S'il ne revient pas : `monnaie chain list`, puis `monnaie chain choose` avec la chaîne à garder", "WARNING: no mining until final block {} (height {}) is found again. If it does not come back: `monnaie chain list`, then `monnaie chain choose` with the chain to keep"),
+    ("ATTENTION : une autre chaîne (hauteur {}) a plus de travail, mais arrive trop tard : refusée. Attaque, ou réseau coupé en deux trop longtemps. Voir `monnaie chain`", "WARNING: another chain (height {}) has more work but arrives too late: rejected. Either an attack, or the network was split for too long. See `monnaie chain`"),
+    ("ATTENTION : la chaîne choisie contient un bloc invalide, choix abandonné", "WARNING: the chosen chain contains an invalid block, choice dropped"),
+    ("chaîne choisie en attente : {}", "waiting for the chosen chain: {}"),
+    ("ce nœud suit une chaîne qui ne contient pas le bloc de confiance {} : vérifier son empreinte, puis `monnaie chain choose`, ou repartir d'un dossier neuf (garder wallet.json)", "this node follows a chain that does not contain trusted block {}: check its hash, then use `monnaie chain choose`, or start from a new folder (keep wallet.json)"),
+    ("ce nœud a déjà des blocs définitifs, et pas encore le bloc {} : relancer sans --trusted-block, qui sert au premier démarrage", "this node already has final blocks, but not block {} yet: restart without --trusted-block, which is for the first start"),
+    ("le bloc {} ne suit pas les règles actuelles (activation d'ASERT : {}) : ces données viennent d'autres règles, repartir d'un dossier neuf (garder wallet.json)", "block {} does not follow the current rules (ASERT activation: {}): this data comes from other rules, start from a new folder (keep wallet.json)"),
+    ("en-tête {} illisible", "header {} cannot be read"),
+    ("headers.dat : retour à la hauteur {} impossible", "headers.dat: cannot go back to height {}"),
+    ("headers.dat : pointe de l'UTXO introuvable", "headers.dat: UTXO tip not found"),
+    ("headers.dat : fin abîmée retirée après la hauteur {}", "headers.dat: damaged end removed after height {}"),
+    ("bloc {} absent : impossible de reconstruire les en-têtes", "block {} missing: headers cannot be rebuilt"),
+    ("bloc {} illisible : {}", "block {} cannot be read: {}"),
+    ("bloc {} absent", "block {} missing"),
+    ("bloc {} à garder : {}", "keeping block {}: {}"),
+    ("bloc en attente non gardé : {}", "pending block not kept: {}"),
+    ("lecture bloc {} : {}", "reading block {}: {}"),
+    ("reprise de la chaîne : {} ; nouvel essai dans {} s", "chain recovery: {}; trying again in {} s"),
+    ("reprise de la chaîne : {}", "chain recovery: {}"),
+    ("restauration de l'ancienne chaîne : {}", "restoring the old chain: {}"),
+    ("retrait du bloc non écrit : {}", "block removal not written: {}"),
+    ("stockage du bloc : {}", "storing the block: {}"),
+    ("bloc du pair {} daté {} s en avance : mis en attente. Si cela se répète, vérifier l'heure de cette machine", "block from peer {} dated {} s ahead: put on hold. If this keeps happening, check this machine's clock"),
+    ("bloc invalide du pair {} : {}", "invalid block from peer {}: {}"),
+    ("chaîne choisie pas enregistrée : {}", "chosen chain not saved: {}"),
+    ("chaîne choisie pas enregistrée, nouvel essai plus tard : {}", "chosen chain not saved, trying again later: {}"),
+    ("choix abandonné, impossible de l'écrire : {}", "choice dropped, it cannot be written: {}"),
+    ("pair {} : file d'envoi pleine, coupé", "peer {}: send queue full, cut off"),
+    ("pair {} banni : {}", "peer {} banned: {}"),
+    ("pair {} : {}", "peer {}: {}"),
+    ("visiteur du relais {} coupé : {}", "relay visitor {} cut off: {}"),
+    ("entrant {} refusé : {}", "inbound {} refused: {}"),
+    ("entrant {} : {}", "inbound {}: {}"),
+    ("sortant {} : {}", "outbound {}: {}"),
+    ("écoute P2P : {}", "P2P listening: {}"),
+    ("trop de visiteurs du relais", "too many relay visitors"),
+    ("trop de connexions depuis cette adresse", "too many connections from this address"),
+    ("trop de pairs entrants", "too many inbound peers"),
+    ("l'écoute du relais doit rester sur cette machine (127.0.0.1)", "the relay port must stay on this machine (127.0.0.1)"),
+    ("--relay-listen demande aussi --only-peers", "--relay-listen also needs --only-peers"),
+    ("genesis du réseau {} pas encore miné : lancer --mine-genesis et recopier les valeurs", "genesis of network {} not mined yet: run --mine-genesis and copy the values"),
+    ("message du genesis trop long (255 octets au plus)", "genesis message too long (255 bytes at most)"),
+    ("genesis publié incohérent avec ses paramètres", "published genesis does not match its parameters"),
+    // Réponses du nœud.
+    ("changement de chaîne interrompu par une erreur de disque", "chain switch interrupted by a disk error"),
+    ("en attente d'un premier pair avant de miner", "waiting for a first peer before mining"),
+    ("attente du bloc définitif ou de la chaîne choisie (voir `monnaie chain list`)", "waiting for the final block or the chosen chain (see `monnaie chain list`)"),
+    ("nœud pas à jour : synchronisation en cours", "node not up to date: synchronizing"),
+    ("synchronisation en cours (UTXO à {}, en-têtes à {})", "synchronizing (UTXO set at {}, headers at {})"),
+    ("dernier bloc daté trop loin devant l'horloge : attente", "last block dated too far ahead of the clock: waiting"),
+    ("prev_block ne prolonge pas la pointe", "prev_block does not extend the tip"),
+    ("la chaîne vient de changer : bloc écarté", "the chain just changed: block discarded"),
+    ("bloc gardé hors de la chaîne active", "block kept outside the active chain"),
+    ("{} : mot de passe du nœud requis, passer par `monnaie chain`", "{}: node password required, use `monnaie chain`"),
+    ("{} : réservé au regtest", "{}: regtest only"),
+    ("hash de bloc attendu", "block hash expected"),
+    ("bloc inconnu ou invalide", "unknown or invalid block"),
+    ("hauteur inconnue", "unknown height"),
+    ("transaction illisible : {}", "transaction cannot be read: {}"),
+    ("transaction refusée : {}", "transaction rejected: {}"),
+    ("méthode RPC inconnue : {}", "unknown RPC method: {}"),
+    ("RPC {} error: {}", "RPC {} error: {}"),
+    ("nom trop long ou caractère interdit", "name too long or forbidden character"),
+    ("bits invalide", "invalid bits"),
+    ("height attendu", "height expected"),
+    ("nombre de blocs attendu", "number of blocks expected"),
+    ("adresse attendue", "address expected"),
+    ("liste de scripts hex attendue", "list of hex scripts expected"),
+    ("script hex invalide", "invalid hex script"),
+    ("au plus {} scripts par appel", "at most {} scripts per call"),
+    ("generate : au plus {} blocs par appel", "generate: at most {} blocks per call"),
+    ("hex de transaction attendu", "transaction hex expected"),
+    ("hex bloc attendu", "block hex expected"),
+    ("hex invalide", "invalid hex"),
+    ("parse bloc: {}", "parsing block: {}"),
+    ("trop de demandes, réessayez", "too many requests, try again"),
+    ("nœud indisponible", "node unavailable"),
+    ("blocs inconnus", "unknown blocks"),
+    ("bloc inconnu", "unknown block"),
+    ("adresse invalide", "invalid address"),
+    ("en-tête absent", "header missing"),
+    ("bloc absent", "block missing"),
+    ("hauteur ou empreinte attendue", "height or hash expected"),
+    ("hauteur invalide", "invalid height"),
+    ("consensus: parent invalide", "consensus: invalid parent"),
+    ("trop d'en-têtes hors chaîne", "too many headers outside the chain"),
+    ("descend d'un bloc invalide", "descends from an invalid block"),
+    ("hauteur {} absente de la chaîne active", "height {} is not in the active chain"),
+    ("en-tête {} manquant", "header {} missing"),
+    ("en-tête {} mal chaîné", "header {} badly linked"),
+    ("fichier d'en-têtes invalide", "invalid header file"),
+    ("en-tête manquant pour MTP", "header missing for the median time"),
+    ("en-tête qui ne prolonge pas la pointe", "header does not extend the tip"),
+    ("enregistrement de bloc corrompu", "corrupted block record"),
+    ("fsync raté", "fsync failed"),
+    ("format attendu ADRESSE.worker", "expected ADDRESS.worker"),
+    ("worker vide ou adresse absente", "empty worker name or missing address"),
     // Messages du nœud.
     ("{} : dossier de données d'un autre réseau ({}, attendu {})", "{}: data folder of another network ({}, expected {})"),
     ("en-têtes incohérents avec l'UTXO (pointes différentes)", "headers do not match the UTXO set (different tips)"),
@@ -395,12 +595,81 @@ const TABLE: &[(&str, &str)] = &[
     ("nœud : {}", "node: {}"),
     ("réseau : {}", "network: {}"),
     ("bloc {} : {}", "block {}: {}"),
+    ("bloc {}", "block {}"),
+    ("aucune", "none"),
     // Les plus vagues.
     ("{} illisible : {}", "{} cannot be read: {}"),
     ("{} mots sur {}", "{} of {} words"),
     ("{} : {}", "{}: {}"),
     ("{} ; {}", "{}; {}"),
 ];
+
+/// Pour les essais : textes français de ces sources que la table ne connaît pas.
+#[doc(hidden)]
+pub fn untranslated(sources: &[&str], internal: &[&str]) -> Vec<String> {
+    let mut missing = Vec::new();
+    for source in sources {
+        let code = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+        let code = code
+            .split("#[cfg(test)]\npub(crate) mod tests")
+            .next()
+            .unwrap();
+        for text in literals(code) {
+            let french = text.chars().any(|c| "éèêàçœÉÀ«".contains(c)) || text.contains(' ');
+            let french = french && !text.starts_with('%') && text != " ";
+            let filled = fill(&text);
+            if french && !internal.contains(&text.as_str()) && to_english(&filled) == filled {
+                missing.push(text);
+            }
+        }
+    }
+    missing
+}
+
+fn literals(code: &str) -> Vec<String> {
+    let (mut out, mut chars) = (Vec::new(), code.lines());
+    let mut code = String::new();
+    for line in chars.by_ref().filter(|l| !l.trim_start().starts_with("//")) {
+        code += line;
+        code.push('\n');
+    }
+    let mut c = code.chars().peekable();
+    while let Some(x) = c.next() {
+        if x == '\'' && c.peek() == Some(&'"') {
+            c.next(); // le caractère '"'
+        }
+        if x != '"' {
+            continue;
+        }
+        let mut text = String::new();
+        while let Some(x) = c.next() {
+            match x {
+                '"' => break,
+                '\\' => match c.next() {
+                    Some('\n') => while c.next_if(|x| x.is_whitespace()).is_some() {},
+                    Some('n') => text.push('\n'),
+                    Some(x) => text.push(x),
+                    None => {}
+                },
+                x => text.push(x),
+            }
+        }
+        out.push(text);
+    }
+    out
+}
+
+/// `{…}` remplacé par une valeur.
+fn fill(text: &str) -> String {
+    let mut out = String::new();
+    let mut parts = text.split('{');
+    out += parts.next().unwrap();
+    for p in parts {
+        out.push('7');
+        out += p.split_once('}').map_or(p, |(_, after)| after);
+    }
+    out
+}
 
 #[cfg(test)]
 mod tests {
@@ -426,99 +695,57 @@ mod tests {
         }
     }
 
-    /// Tout texte français écrit dans la fenêtre a sa traduction.
+    /// Ce que le programme affiche a sa traduction : tout texte français de ces fichiers.
     #[test]
     fn nothing_is_left_in_french() {
         const INTERNAL: &[&str] = &[
-            "une adresse tient dans un code QR",
-            "icône {name}",
-            "icône intégrée",
-            // Dans le terminal seulement, montrés tels quels, ou identiques en anglais.
-            "nœud : {why}",
-            "réglages : {e}",
-            "(mot de passe)",
-            "(24 mots)",
-            "mot de passe",
-            "Français",
-            "{}.{frac} BXL",
-            "{out},{frac} BXL",
-            " BXL",
-            "{:>2}. {word}",
-            "actions adresses",
-            "actions transactions",
-            "a propos",
-            "Copyright © 2026 The BDLXS developers",
-            "{n} confirmation",
-            "{n} confirmations",
-            "{} {amount} {}",
+            "genesis_time: {time},",
+            "genesis_nonce: {nonce},",
+            "genesis_message: {message:?},",
+            "genesis_merkle_root: \"{}\",",
+            "genesis_hash: \"{}\",",
+            "Wallet {{ network: {}, keys: {} }}",
+            "32 octets",
+            "{:>2}. {w:<10}{end}",
+            "toute longueur",
+            "Bitcoin seed",
+            "{}: {e}",
+            "final {} {}\n",
+            "chosen {}\n",
+            "clock {}\n",
+            "seen {} {}\n",
+            "cb parse: {e}",
+            "unknown method",
+            "check_basic: {e}",
+            "consensus: {r}",
+            "consensus: {e}",
+            "connect_block: {e}",
+            "BDLXS testnet 24/12/2026",
+            "Euronews 22/12/2026 L'Europe durcit le ton face à la Chine, mais est-elle prête à en payer le prix ?",
         ];
-        let mut missing = Vec::new();
-        for source in [
-            include_str!("app.rs"),
-            include_str!("engine.rs"),
-            include_str!("look.rs"),
-            include_str!("main.rs"),
-            include_str!("own_node.rs"),
-        ] {
-            let code = source.split("#[cfg(test)]\nmod tests").next().unwrap();
-            let code = code
-                .split("#[cfg(test)]\npub(crate) mod tests")
-                .next()
-                .unwrap();
-            for text in literals(code) {
-                let french = text.chars().any(|c| "éèêàçœÉÀ«".contains(c)) || text.contains(' ');
-                let french = french && !text.starts_with('%') && text != " ";
-                let filled = fill(&text);
-                if french && !INTERNAL.contains(&text.as_str()) && to_english(&filled) == filled {
-                    missing.push(text);
-                }
-            }
-        }
+        let missing = untranslated(
+            &[
+                include_str!("main.rs"),
+                include_str!("wallet.rs"),
+                include_str!("walletlock.rs"),
+                include_str!("words.rs"),
+                include_str!("address.rs"),
+                include_str!("node.rs"),
+                include_str!("net.rs"),
+                include_str!("finality.rs"),
+                include_str!("rpcauth.rs"),
+                include_str!("pool.rs"),
+                include_str!("explorer.rs"),
+                include_str!("params.rs"),
+                include_str!("genesis.rs"),
+                include_str!("chainstate.rs"),
+                include_str!("headertree.rs"),
+                include_str!("peerlogic.rs"),
+                include_str!("store.rs"),
+                include_str!("mempool.rs"),
+            ],
+            INTERNAL,
+        );
         assert!(missing.is_empty(), "sans traduction : {missing:#?}");
-    }
-
-    fn literals(code: &str) -> Vec<String> {
-        let (mut out, mut chars) = (Vec::new(), code.lines());
-        let mut code = String::new();
-        for line in chars.by_ref().filter(|l| !l.trim_start().starts_with("//")) {
-            code += line;
-            code.push('\n');
-        }
-        let mut c = code.chars().peekable();
-        while let Some(x) = c.next() {
-            if x == '\'' && c.peek() == Some(&'"') {
-                c.next(); // le caractère '"'
-            }
-            if x != '"' {
-                continue;
-            }
-            let mut text = String::new();
-            while let Some(x) = c.next() {
-                match x {
-                    '"' => break,
-                    '\\' => match c.next() {
-                        Some('\n') => while c.next_if(|x| x.is_whitespace()).is_some() {},
-                        Some('n') => text.push('\n'),
-                        Some(x) => text.push(x),
-                        None => {}
-                    },
-                    x => text.push(x),
-                }
-            }
-            out.push(text);
-        }
-        out
-    }
-
-    /// `{…}` remplacé par une valeur.
-    fn fill(text: &str) -> String {
-        let mut out = String::new();
-        let mut parts = text.split('{');
-        out += parts.next().unwrap();
-        for p in parts {
-            out.push('7');
-            out += p.split_once('}').map_or(p, |(_, after)| after);
-        }
-        out
     }
 }

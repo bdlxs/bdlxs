@@ -3,6 +3,7 @@
 
 use crate::address::{p2wpkh_address, p2wpkh_script, script_from_address};
 use crate::header::{hex_to_internal, internal_to_hex};
+use crate::lang::tr;
 use crate::mempool::{dust_threshold, DEFAULT_MIN_RELAY_FEE_PER_KB, MAX_STANDARD_TX_WEIGHT};
 use crate::mining::to_hex;
 use crate::params::{self, COIN};
@@ -1119,7 +1120,12 @@ fn explain(tx: &Transaction, e: &str) -> String {
 
 /// Demande un mot de passe dans le terminal, sans l'afficher.
 fn ask_terminal(question: &str) -> Result<Password, String> {
-    let answer = rpassword::prompt_password(format!("{question} : "))
+    // Avec les 24 mots, la phrase est déjà traduite : ils ne passent pas par la table.
+    let shown = match question.contains('\n') {
+        true => Zeroizing::new(question.to_string()),
+        false => Zeroizing::new(tr(question)),
+    };
+    let answer = rpassword::prompt_password(format!("{} : ", *shown))
         .map(Zeroizing::new)
         .map_err(|e| format!("mot de passe à taper dans un terminal : {e}"));
     // Les 24 mots (seule question sur plusieurs lignes) ne restent ni à l'écran ni dans l'historique.
@@ -1260,16 +1266,18 @@ fn run_command_asking(
             }
             unlock(&mut w)?;
             if let Some(words) = w.words() {
-                ask(&format!("{}\nEntrée pour finir", *numbered(&words)))?;
+                let end = tr("Entrée pour finir");
+                ask(&format!("{}\n{end}", *numbered(&words)))?;
                 return Ok(String::new());
             }
             let entropy = Wallet::new_words()?;
             let words = words::phrase(&entropy);
-            ask(&format!(
+            let first = tr(
                 "Écrivez ces 24 mots sur papier, dans l'ordre. Qui les a peut prendre vos pièces : ni \
-                 photo, ni fichier, ni message.\n\n{}\nEntrée quand c'est écrit",
-                *numbered(&words)
-            ))?;
+                 photo, ni fichier, ni message.",
+            );
+            let end = tr("Entrée quand c'est écrit");
+            ask(&format!("{first}\n\n{}\n{end}", *numbered(&words)))?;
             for n in quiz()? {
                 let answer = ask(&format!("Vérification, mot n° {}", n + 1))?;
                 if Some(answer.trim().to_lowercase().as_str()) != words.split(' ').nth(n) {

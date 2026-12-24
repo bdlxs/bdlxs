@@ -450,7 +450,9 @@ pub(crate) fn handle_rpc_conn(
     };
     let resp = match res {
         Ok(res) => json!({ "result": res, "error": null, "id": id }),
-        Err(msg) => json!({ "result": null, "error": { "code": -1, "message": msg }, "id": id }),
+        Err(msg) => {
+            json!({ "result": null, "error": { "code": -1, "message": crate::lang::tr(msg) }, "id": id })
+        }
     };
     let payload = resp.to_string();
     let http = format!(

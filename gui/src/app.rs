@@ -8,10 +8,10 @@ use eframe::egui::{self, Color32, RichText};
 use monnaie::wallet::{format_amount, parse_amount};
 
 use crate::engine::{now, Command, Config, Secret, SendState, View, WalletState};
-use crate::lang::{self, tr};
 use crate::look::{self, bad, good, gray, muted, warn};
 use crate::own_node;
 use crate::settings::Settings;
+use monnaie::lang::{self, tr};
 
 pub const LOGO: &[u8] = include_bytes!("../assets/bdlxs.png");
 

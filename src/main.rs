@@ -2,6 +2,11 @@
 use monnaie::{header::internal_to_hex, node, params, pool::PoolConfig};
 use std::net::{SocketAddr, ToSocketAddrs};
 
+/// Comme celle de Rust, dans la langue choisie.
+macro_rules! eprintln {
+    ($($t:tt)*) => { ::std::eprintln!("{}", monnaie::lang::tr(::std::format!($($t)*))) };
+}
+
 struct NodeArgs {
     /// Écoute du Stratum (`--stratum`).
     listen: Option<String>,
@@ -233,7 +238,7 @@ fn run_wallet(args: Vec<String>) -> ! {
     let words: Vec<&str> = a.words.iter().map(String::as_str).collect();
     match monnaie::wallet::run_command(&words, &path, a.network.name(), Some(&rpc)) {
         Ok(out) => {
-            print!("{out}");
+            print!("{}", monnaie::lang::tr(out));
             std::process::exit(0)
         }
         Err(e) => {
@@ -244,6 +249,9 @@ fn run_wallet(args: Vec<String>) -> ! {
 }
 
 fn main() {
+    // Anglais, sauf demande : `BDLXS_LANG=fr`.
+    let french = std::env::var("BDLXS_LANG").is_ok_and(|l| l.to_lowercase().starts_with("fr"));
+    monnaie::lang::set_english(!french);
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if raw.first().map(String::as_str) == Some("wallet") {
         run_wallet(raw[1..].to_vec());

@@ -1193,7 +1193,7 @@ fn handle_stratum_client(
                     }
                     Err(e) => send_json(
                         &writer,
-                        &json!({"id": id, "result": false, "error": [24, e, null]}),
+                        &json!({"id": id, "result": false, "error": [24, crate::lang::tr(e), null]}),
                     )?,
                 }
             }
@@ -1263,7 +1263,7 @@ fn handle_stratum_client(
                             "duplicate-share" => DUPLICATE_SHARE_CODE,
                             _ => 20,
                         };
-                        json!({"id": id, "result": false, "error": [code, e, null]})
+                        json!({"id": id, "result": false, "error": [code, crate::lang::tr(e), null]})
                     }
                 };
                 send_json(&writer, &resp)?;

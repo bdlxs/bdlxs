@@ -76,6 +76,8 @@ Reproductible : `monnaie --mine-genesis --main --time 1797938362 --message "<mes
 | Port RPC (127.0.0.1 seulement) | 39736 |
 | Port Stratum | 39737 |
 
+Le programme en ligne de commande parle anglais. Pour le français : `BDLXS_LANG=fr` devant la commande.
+
 ## Compiler
 
 ```sh

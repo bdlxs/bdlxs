@@ -88,7 +88,7 @@ fn answer(result: Result<Value, String>, missing: &'static str) -> Reply {
         Err(_) => reply(
             "404 Not Found",
             "application/json",
-            json!({ "error": missing }).to_string(),
+            json!({ "error": crate::lang::tr(missing) }).to_string(),
         ),
     }
 }
@@ -151,7 +151,8 @@ impl Site {
             }
             let mine = asked.1.get(&visitor).copied().unwrap_or(0);
             if mine >= MAX_ASKED_EACH || asked.1.values().sum::<u32>() >= MAX_ASKED {
-                let why = json!({ "error": "trop de demandes, réessayez" }).to_string();
+                let why =
+                    json!({ "error": crate::lang::tr("trop de demandes, réessayez") }).to_string();
                 return reply("503 Service Unavailable", "application/json", why);
             }
             asked.1.insert(visitor, mine + 1);
@@ -227,7 +228,7 @@ impl Site {
                     Err(_) => reply(
                         "503 Service Unavailable",
                         "application/json",
-                        json!({ "error": "nœud indisponible" }).to_string(),
+                        json!({ "error": crate::lang::tr("nœud indisponible") }).to_string(),
                     ),
                 }
             }
@@ -338,7 +339,7 @@ fn serve(site: &Site, s: &mut TcpStream) -> io::Result<()> {
     let (method, path, visitor) = read_request(s)?;
     let r = match method.as_str() {
         "GET" | "HEAD" => site.get(&path, visitor),
-        _ => reply("405 Method Not Allowed", "text/plain", "GET seulement"),
+        _ => reply("405 Method Not Allowed", "text/plain", "GET only"),
     };
     let api = path.starts_with("/api/");
     let keep = match (r.status, api) {

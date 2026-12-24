@@ -42,7 +42,7 @@ def main():
         fresh.start([good, bad])
         wait_for("plus lourde suivie", lambda: fresh.rpc("getbestblockhash") == heavy, 15, nodes)
         wait_for("conflit signalé", lambda: fresh.rpc("getchains")["conflict"], 45, nodes)
-        assert any("se contredisent" in l for l in fresh.log), fresh.log
+        assert any("contradict each other" in l for l in fresh.log), fresh.log
         time.sleep(DELAY + 2)
         assert fresh.rpc("getchains")["final"] is None, "rien de définitif dans le doute"
         print("1. nœud neuf : conflit signalé, rien de définitif")
@@ -61,7 +61,7 @@ def main():
         print("3. bloc de confiance : bonne chaîne tout de suite")
 
         good.stop()
-        for block, text in ((f"12:{heavy}", "bloc de confiance"), ("12", "HAUTEUR:HASH")):
+        for block, text in ((f"12:{heavy}", "trusted block"), ("12", "HEIGHT:HASH")):
             r = subprocess.run([BIN, "--node", "--regtest", "--datadir", good.dir, "--trusted-block",
                                 block], capture_output=True, text=True, timeout=20)
             assert r.returncode and text in r.stderr, r.stderr

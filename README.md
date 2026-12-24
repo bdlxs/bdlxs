@@ -33,7 +33,7 @@ Technical documents, in French for now: [Installing a node](docs/INSTALLER-UN-NO
 [Benchmarks](docs/BENCHMARKS.md) · [Test networks](docs/TESTNET_PLAN.md) · [Activation](docs/ACTIVATION.md) ·
 [Review guide](docs/RELECTURE.md) · [Roadmap](docs/ROADMAP.md)
 
-Messages printed by the command-line program and comments in the code are in French.
+The command-line program speaks English; set `BDLXS_LANG=fr` for French. Comments in the code are in French.
 
 ## Coin rules
 

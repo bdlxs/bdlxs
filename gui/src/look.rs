@@ -1,7 +1,7 @@
 //! L'apparence : couleurs, police, icônes et tableaux, sur le modèle de Bitcoin Core.
 
-use crate::lang::{english, tr};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, RichText, Stroke, Vec2};
+use monnaie::lang::{english, tr};
 
 macro_rules! icons {
     ($($name:literal),* $(,)?) => {

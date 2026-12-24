@@ -1,6 +1,11 @@
 //! monnaie : nœud sha256d, Stratum solo et portefeuille (dérivé de lcc-light).
 //! Paramètres de chaîne, consensus, réseau entre nœuds, état persistant, Stratum, portefeuille.
 
+/// Comme celle de Rust, dans la langue choisie (`lang::tr`).
+macro_rules! eprintln {
+    ($($t:tt)*) => { ::std::eprintln!("{}", $crate::lang::tr(::std::format!($($t)*))) };
+}
+
 pub mod addrbook;
 pub mod address;
 pub mod block;
@@ -11,6 +16,7 @@ pub mod finality;
 pub mod genesis;
 pub mod header;
 pub mod headertree;
+pub mod lang;
 pub mod mempool;
 pub mod message;
 pub mod mining;
