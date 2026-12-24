@@ -11,6 +11,7 @@ relu ce code, écrit avec l'aide d'une IA.**
   d'une grosse ferme.
 - Un bloc connu depuis 2 h devient définitif sur un nœud bien relié.
 - `--trusted-block` et avertissement quand un nœud neuf voit deux chaînes qui se contredisent.
+- `--relay-listen` et `--only-peers` : être joignable par un relais sans montrer son adresse.
 - `--testnet` : réseau de test, sans valeur.
 
 Un nœud plus ancien s'arrête au bloc 2100 : il faut le mettre à jour.

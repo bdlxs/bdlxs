@@ -186,6 +186,17 @@ et autorisez-le dans le pare-feu. **Jamais 39736 (RPC) ni 39737 (Stratum).** Un 
 montre son adresse IP publique aux autres nœuds. Limites : 32 pairs entrants
 (`--max-inbound N`), 4 par adresse IP (par /64 en IPv6), 8 sortants.
 
+### Sans montrer son adresse
+
+```sh
+./target/release/monnaie --node --only-peers --relay-listen 127.0.0.1:39745
+```
+
+Un relais (petit serveur loué, service de tunnel) reçoit les visiteurs et les transmet à ce port. Le nœud les
+traite tous comme des inconnus, et `--only-peers` l'empêche d'appeler des adresses apprises, ce qui montrerait la
+sienne. Le relais, lui, connaît votre adresse. Ne donnez pas ce port à un autre programme, et n'envoyez pas le
+relais vers le port de `--listen` : ses visiteurs passeraient pour des machines de la maison.
+
 ## Suivre le nœud (RPC)
 
 ```sh
