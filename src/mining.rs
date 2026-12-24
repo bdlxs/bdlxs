@@ -85,6 +85,8 @@ pub struct LocalNode {
     pub peer_view: Option<crate::net::PeerView>,
     /// Exigé par les commandes RPC sensibles, refusées sans lui (voir `rpcauth`).
     pub rpc_password: Option<String>,
+    /// Statistiques du serveur de minage, pour le RPC.
+    pub pool_stats: Option<Arc<Mutex<crate::pool::PoolAccounting>>>,
     /// Ni pair configuré ni écoute : mode solo de l'étape 1 (aucun thread réseau).
     pub solo: bool,
 }
@@ -640,6 +642,20 @@ pub(crate) fn dispatch_rpc(
                 "tip": internal_to_hex(&n.tree.active_tip()),
                 "done": n.tree.is_active(&hash),
             }))
+        }
+        "getblocks" => crate::explorer::blocks(&mut node.lock().unwrap(), params_val),
+        "getblock" => crate::explorer::block(&mut node.lock().unwrap(), params_val),
+        "getnetworkstats" => crate::explorer::network(&mut node.lock().unwrap()),
+        // Sans adresse : totaux. Avec : appareils de cette adresse.
+        "getpoolstats" => {
+            let address = params_val[0].as_str();
+            if let Some(a) = address {
+                crate::address::script_from_address(a)?;
+            }
+            let stats = node.lock().unwrap().pool_stats.clone();
+            let stats = stats.unwrap_or_default();
+            let report = stats.lock().unwrap().report(address);
+            Ok(report)
         }
         "getconnectioncount" => {
             let view = node.lock().unwrap().peer_view.clone();

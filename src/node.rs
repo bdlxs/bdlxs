@@ -90,6 +90,7 @@ pub fn open_node(dir: &Path) -> Result<LocalNode, String> {
         sync_watch: None,
         peer_view: None,
         rpc_password: None,
+        pool_stats: None,
         solo: true,
     })
 }
@@ -228,6 +229,8 @@ pub fn run(cfg: NodeConfig) -> Result<(), String> {
             pool_cfg,
             Box::new(LocalTemplateSource::new(Arc::clone(&node))),
         )));
+        let stats = Arc::clone(&state.lock().unwrap().accounting);
+        node.lock().unwrap().pool_stats = Some(stats);
         std::thread::spawn(move || {
             if let Err(e) = serve_stratum(state) {
                 eprintln!("serveur stratum : {e}");

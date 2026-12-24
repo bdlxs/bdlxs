@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pool BDLXS (BXL)</title>
+<link rel="icon" href="/bdlxs.png">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fbfaf7,#15171a);--ink:light-dark(#1d2126,#e9e7e1);--soft:light-dark(#5d646c,#a3a9b0);--line:light-dark(#dcd8ce,#33383e);--accent:light-dark(#9a4a00,#ffb15c);--warn:light-dark(#fff1dc,#2c2418)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 system-ui,sans-serif}
+main{max-width:58rem;margin:auto;padding:2.5rem 1.25rem 4rem}
+header{display:flex;gap:1.1rem;align-items:center}
+header img{width:72px;height:72px}
+h1{font-size:2.2rem;line-height:1.1;margin:0}
+h2{font-size:1.3rem;margin:2.5rem 0 .6rem}
+p{margin:.5rem 0}
+.soft{color:var(--soft)}
+dl.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(10.5rem,1fr));gap:1.1rem 1.5rem;margin:1.75rem 0 0}
+dl.facts div{border-top:2px solid var(--line);padding-top:.5rem}
+dt{color:var(--soft);font-size:.9rem}
+dd{margin:0;font-size:1.25rem;font-variant-numeric:tabular-nums}
+.warn{background:var(--warn);border-radius:10px;padding:.9rem 1.15rem}
+.wide{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:.5rem 1rem .5rem 0;border-bottom:1px solid var(--line);vertical-align:top;white-space:nowrap}
+td.long{white-space:normal;overflow-wrap:anywhere}
+th{font-weight:600}
+code{overflow-wrap:anywhere}
+form{display:flex;gap:.6rem;flex-wrap:wrap}
+input{flex:1 1 18rem;min-width:0}
+input,button{font:inherit;color:inherit;background:transparent;border:1px solid var(--soft);border-radius:8px;padding:.5rem .8rem}
+button{cursor:pointer}
+a{color:var(--accent)}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+</style>
+</head>
+<body>
+<main>
+<header>
+<img src="/bdlxs.png" alt="">
+<div><h1><a href="#" style="color:inherit;text-decoration:none">Pool BDLXS</a></h1><p class="soft" style="margin:.25rem 0 0">Minage solo de BXL et explorateur de blocs</p></div>
+</header>
+<p id="state" role="status" class="soft">Chargement…</p>
+<noscript><p class="warn">Cette page a besoin de JavaScript pour afficher les chiffres.</p></noscript>
+
+<section id="home">
+<dl class="facts" id="facts"></dl>
+<h2>Miner</h2>
+<p>Chaque mineur garde la récompense entière des blocs qu'il trouve. La pool ne prend aucun frais et ne garde jamais vos pièces : la récompense part directement à votre adresse.</p>
+<div class="wide"><table>
+<tr><th scope="row">Serveur</th><td class="long"><code id="stratum">pas encore ouvert</code></td></tr>
+<tr><th scope="row">Nom</th><td class="long"><code>VOTRE_ADRESSE_BXL.nom-du-mineur</code></td></tr>
+<tr><th scope="row">Mot de passe</th><td><code>x</code></td></tr>
+<tr><th scope="row">Algorithme</th><td>SHA-256d (Bitaxe, NerdMiner…)</td></tr>
+</table></div>
+<p class="warn">En solo, un petit mineur peut attendre très longtemps avant son premier bloc, ou ne jamais en trouver. BXL n'a pas de prix et ne s'échange sur aucune plateforme.</p>
+<h2>Voir un mineur ou un bloc</h2>
+<form id="search"><input id="wanted" aria-label="Adresse BXL, numéro ou empreinte de bloc" placeholder="Adresse BXL, numéro ou empreinte de bloc" autocomplete="off" spellcheck="false" maxlength="90"><button>Chercher</button></form>
+<h2>Derniers blocs</h2>
+<div class="wide"><table><thead><tr><th scope="col">Bloc</th><th scope="col">Heure</th><th scope="col">Envois</th><th scope="col">Trouvé par</th></tr></thead><tbody id="blocks"></tbody></table></div>
+<p><button id="older" type="button">Blocs plus anciens</button></p>
+</section>
+
+<section id="detail" hidden></section>
+</main>
+<script src="/pool.js"></script>
+</body>
+</html>

@@ -64,13 +64,13 @@ pub fn p2wpkh_script(pubkey_hash: &[u8; 20]) -> Vec<u8> {
 
 /// Adresse bech32 v0 P2WPKH sur le réseau courant.
 pub fn p2wpkh_address(pubkey_hash: &[u8; 20]) -> String {
-    encode_p2wpkh(params::chain().bech32_hrp, pubkey_hash)
+    encode_segwit_v0(params::chain().bech32_hrp, pubkey_hash)
 }
 
-fn encode_p2wpkh(hrp: &str, pubkey_hash: &[u8; 20]) -> String {
+fn encode_segwit_v0(hrp: &str, program: &[u8]) -> String {
     let mut data = vec![0u8]; // version de témoin 0
     let (mut acc, mut bits) = (0u32, 0u32);
-    for &b in pubkey_hash {
+    for &b in program {
         acc = (acc << 8) | b as u32;
         bits += 8;
         while bits >= 5 {
@@ -125,6 +125,23 @@ pub fn p2pkh_script(hash160: &[u8; 20]) -> Vec<u8> {
     s.push(0x88); // OP_EQUALVERIFY
     s.push(0xac); // OP_CHECKSIG
     s
+}
+
+/// Adresse d'un script de sortie, si ce script en a une (P2WPKH, P2WSH, P2PKH, P2SH).
+pub fn address_from_script(s: &[u8]) -> Option<String> {
+    let c = params::chain();
+    let h160 = |b: &[u8]| -> [u8; 20] { b.try_into().unwrap() };
+    match s.len() {
+        22 if s[..2] == [0, 20] => Some(p2wpkh_address(&h160(&s[2..]))),
+        34 if s[..2] == [0, 32] => Some(encode_segwit_v0(c.bech32_hrp, &s[2..])),
+        25 if s[..3] == [0x76, 0xa9, 20] && s[23..] == [0x88, 0xac] => {
+            Some(encode_base58check(c.pubkey_prefix, &h160(&s[3..23])))
+        }
+        23 if s[..2] == [0xa9, 20] && s[22] == 0x87 => {
+            Some(encode_base58check(c.script_prefix, &h160(&s[2..22])))
+        }
+        _ => None,
+    }
 }
 
 /// Convertit une adresse en script de sortie (Base58Check ou SegWit Bech32 v0).
@@ -234,7 +251,7 @@ mod tests {
             .try_into()
             .unwrap();
         assert_eq!(
-            encode_p2wpkh("bc", &h),
+            encode_segwit_v0("bc", &h),
             "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
         );
         assert_eq!(
@@ -292,5 +309,22 @@ mod tests {
         let mut mixed = addr.clone();
         mixed.replace_range(0..1, &addr[0..1].to_uppercase());
         assert!(script_from_address(&mixed).is_err());
+    }
+
+    #[test]
+    fn scripts_give_back_their_address() {
+        let c = params::chain();
+        let all = [
+            p2wpkh_address(&[3; 20]),
+            encode_segwit_v0(c.bech32_hrp, &[4; 32]),
+            encode_base58check(c.pubkey_prefix, &[5; 20]),
+            encode_base58check(c.script_prefix, &[6; 20]),
+        ];
+        for a in all {
+            let script = script_from_address(&a).unwrap();
+            assert_eq!(address_from_script(&script), Some(a));
+        }
+        assert_eq!(address_from_script(&[]), None);
+        assert_eq!(address_from_script(&[0x6a; 25]), None);
     }
 }

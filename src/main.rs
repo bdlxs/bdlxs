@@ -5,6 +5,8 @@ use std::net::{SocketAddr, ToSocketAddrs};
 struct NodeArgs {
     /// Écoute du Stratum (`--stratum`).
     listen: Option<String>,
+    /// Mineurs venus par un relais (`--stratum-relay`).
+    stratum_relay: Option<String>,
     /// Écoute P2P (`--listen`).
     p2p_listen: Option<String>,
     /// Écoute pour un relais (`--relay-listen`).
@@ -25,6 +27,7 @@ impl Default for NodeArgs {
     fn default() -> Self {
         NodeArgs {
             listen: None,
+            stratum_relay: None,
             p2p_listen: None,
             relay_listen: None,
             only_peers: false,
@@ -66,6 +69,12 @@ fn run_node(a: NodeArgs) {
         .relay_listen
         .as_deref()
         .map(|l| address("--relay-listen", l));
+    if let Some(l) = &a.stratum_relay {
+        if !address("--stratum-relay", l).ip().is_loopback() || a.listen.is_none() {
+            eprintln!("--stratum-relay : 127.0.0.1:PORT attendu, avec --stratum");
+            std::process::exit(1);
+        }
+    }
     let stratum = a.listen.clone().map(|listen| {
         let payout_script = a
             .payout
@@ -79,6 +88,7 @@ fn run_node(a: NodeArgs) {
             .unwrap_or_default();
         PoolConfig {
             listen_addr: listen,
+            relay_addr: a.stratum_relay.clone(),
             payout_script,
             share_difficulty: a.diff,
             min_difficulty: a.min_diff,
@@ -107,11 +117,12 @@ fn run_node(a: NodeArgs) {
 fn usage() -> ! {
     eprintln!(
         "usage : monnaie --node [--testnet | --regtest [--asert-height N] [--max-split SECONDES]] [--datadir DOSSIER] [--rpc-listen IP:PORT] \
-         [--stratum IP:PORT --payout ADRESSE --diff N --min-diff N]\n\
+         [--stratum IP:PORT --stratum-relay 127.0.0.1:PORT --payout ADRESSE --diff N --min-diff N]\n\
          \x20              [--listen IP:PORT] [--max-inbound N] [--peer IP:PORT]... [--only-peers] [--relay-listen 127.0.0.1:PORT] [--trusted-block HAUTEUR:HASH]\n\
          \x20       monnaie --mine-genesis --main|--testnet|--regtest --time UNIX --message TEXTE\n\
          \x20       monnaie wallet new|address|balance|password|send ADRESSE MONTANT [--fee-rate N] [--testnet|--regtest] [--datadir D] [--rpc IP:PORT]\n\
-         \x20       monnaie chain list | choose HASH [--testnet|--regtest] [--datadir D] [--rpc IP:PORT]"
+         \x20       monnaie chain list | choose HASH [--testnet|--regtest] [--datadir D] [--rpc IP:PORT]\n\
+         \x20       monnaie web IP:PORT [SERVEUR_DE_MINAGE:PORT] [--testnet|--regtest] [--rpc IP:PORT]"
     );
     std::process::exit(2)
 }
@@ -192,6 +203,23 @@ fn run_chain(args: Vec<String>) -> ! {
     }
 }
 
+/// `monnaie web IP:PORT [ADRESSE_STRATUM_PUBLIQUE] [--testnet|--regtest] [--rpc IP:PORT]`
+fn run_web(args: Vec<String>) -> ! {
+    let a = client_args(args);
+    let (listen, stratum) = match &a.words[..] {
+        [l] => (l, None),
+        [l, s] => (l, Some(s.clone())),
+        _ => usage(),
+    };
+    let listener = std::net::TcpListener::bind(listen).unwrap_or_else(|e| {
+        eprintln!("web {listen} : {e}");
+        std::process::exit(1)
+    });
+    eprintln!("page de la pool sur http://{listen}");
+    monnaie::web::run(listener, a.rpc_addr, stratum);
+    std::process::exit(1)
+}
+
 /// `monnaie wallet COMMANDE... [--testnet|--regtest] [--datadir DOSSIER] [--rpc IP:PORT]`
 fn run_wallet(args: Vec<String>) -> ! {
     let a = client_args(args);
@@ -221,6 +249,9 @@ fn main() {
     }
     if raw.first().map(String::as_str) == Some("chain") {
         run_chain(raw[1..].to_vec());
+    }
+    if raw.first().map(String::as_str) == Some("web") {
+        run_web(raw[1..].to_vec());
     }
     let mut a = NodeArgs::default();
     let mut network = params::Network::Main;
@@ -266,6 +297,7 @@ fn main() {
             "--datadir" => a.datadir = val("--datadir"),
             "--rpc-listen" => a.rpc_listen = Some(val("--rpc-listen")),
             "--stratum" => a.listen = Some(val("--stratum")),
+            "--stratum-relay" => a.stratum_relay = Some(val("--stratum-relay")),
             "--payout" => a.payout = Some(val("--payout")),
             "--peer" => a.peers.push(val("--peer")),
             "--listen" => a.p2p_listen = Some(val("--listen")),

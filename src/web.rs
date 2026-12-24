@@ -1,0 +1,335 @@
+//! Page publique de la pool et explorateur de blocs (`monnaie web`). Programme à part, en lecture
+//! seule : il ne connaît que quelques questions, posées au RPC du nœud, et jamais le portefeuille.
+
+use crate::rpc_client::{RpcClient, RpcConfig};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Connexions traitées à la fois au plus.
+const MAX_CONNECTIONS: usize = 64;
+/// Taille au plus d'une demande.
+const MAX_REQUEST: usize = 8 * 1024;
+/// Temps au plus pour recevoir une demande entière, puis pour envoyer la réponse.
+const DEADLINE: Duration = Duration::from_secs(5);
+/// Une réponse sert de nouveau pendant ce temps : le nœud n'est pas dérangé à chaque visite.
+const FRESH: Duration = Duration::from_secs(5);
+const MAX_CACHED: usize = 500;
+/// Blocs par page.
+const PAGE: u32 = 20;
+
+const HTML: &str = include_str!("../site/pool.html");
+const SCRIPT: &str = include_str!("../site/pool.js");
+const LOGO: &[u8] = include_bytes!("../site/bdlxs.png");
+
+#[derive(Clone)]
+struct Reply {
+    status: &'static str,
+    kind: &'static str,
+    body: Arc<Vec<u8>>,
+}
+
+fn reply(status: &'static str, kind: &'static str, body: impl Into<Vec<u8>>) -> Reply {
+    Reply {
+        status,
+        kind,
+        body: Arc::new(body.into()),
+    }
+}
+
+fn answer(result: Result<Value, String>, missing: &'static str) -> Reply {
+    match result {
+        Ok(v) => reply("200 OK", "application/json", v.to_string()),
+        Err(_) => reply(
+            "404 Not Found",
+            "application/json",
+            json!({ "error": missing }).to_string(),
+        ),
+    }
+}
+
+struct Site {
+    rpc: RpcClient,
+    /// Adresse et port à donner aux mineurs.
+    stratum: Option<String>,
+    cache: Mutex<HashMap<String, (Instant, Reply)>>,
+    /// Une seule question à la fois au nœud.
+    asking: Mutex<()>,
+}
+
+impl Site {
+    fn get(&self, path: &str) -> Reply {
+        match path {
+            "/" => return reply("200 OK", "text/html; charset=utf-8", HTML),
+            "/pool.js" => return reply("200 OK", "text/javascript; charset=utf-8", SCRIPT),
+            "/bdlxs.png" => return reply("200 OK", "image/png", LOGO),
+            _ => {}
+        }
+        let Some(question) = Question::parse(path) else {
+            return reply("404 Not Found", "text/plain; charset=utf-8", "introuvable");
+        };
+        if let Some(r) = self.cached(path) {
+            return r;
+        }
+        let _one = self.asking.lock().unwrap();
+        // Un autre visiteur a pu poser la même question entre-temps.
+        if let Some(r) = self.cached(path) {
+            return r;
+        }
+        let r = self.ask(question);
+        let mut cache = self.cache.lock().unwrap();
+        cache.retain(|_, (at, _)| at.elapsed() < FRESH);
+        if cache.len() < MAX_CACHED {
+            cache.insert(path.to_string(), (Instant::now(), r.clone()));
+        }
+        r
+    }
+
+    fn cached(&self, path: &str) -> Option<Reply> {
+        let cache = self.cache.lock().unwrap();
+        let (at, r) = cache.get(path)?;
+        (at.elapsed() < FRESH).then(|| r.clone())
+    }
+
+    fn ask(&self, question: Question) -> Reply {
+        match question {
+            Question::Status => {
+                let all = self
+                    .rpc
+                    .call("getnetworkstats", json!([]))
+                    .and_then(|net| Ok((net, self.rpc.call("getpoolstats", json!([]))?)));
+                match all {
+                    Ok((network, pool)) => answer(
+                        Ok(
+                            json!({ "coin": "BXL", "algorithm": "SHA-256d", "network": network,
+                            "pool": pool, "stratum": self.stratum, "mode": "solo", "fee": 0 }),
+                        ),
+                        "",
+                    ),
+                    Err(_) => reply(
+                        "503 Service Unavailable",
+                        "application/json",
+                        json!({ "error": "nœud indisponible" }).to_string(),
+                    ),
+                }
+            }
+            Question::Blocks(from) => answer(
+                self.rpc.call("getblocks", json!([from, PAGE])),
+                "blocs inconnus",
+            ),
+            Question::Block(b) => answer(self.rpc.call("getblock", json!([b])), "bloc inconnu"),
+            Question::Miner(a) => answer(
+                self.rpc.call("getpoolstats", json!([a])),
+                "adresse invalide",
+            ),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Question {
+    Status,
+    /// Page de blocs, à partir de cette hauteur en descendant.
+    Blocks(Option<u32>),
+    /// Hauteur ou empreinte.
+    Block(String),
+    Miner(String),
+}
+
+impl Question {
+    fn parse(path: &str) -> Option<Question> {
+        let path = path.strip_prefix("/api/v1/")?;
+        let word = |s: &str, max: usize| {
+            let ok = !s.is_empty() && s.len() <= max;
+            (ok && s.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| s.to_string())
+        };
+        match path.split_once('/') {
+            None if path == "status" => Some(Question::Status),
+            None if path == "blocks" => Some(Question::Blocks(None)),
+            Some(("blocks", from)) => Some(Question::Blocks(Some(from.parse().ok()?))),
+            Some(("block", b)) => Some(Question::Block(word(b, 64)?)),
+            Some(("miner", a)) => Some(Question::Miner(word(a, 90)?)),
+            _ => None,
+        }
+    }
+}
+
+/// Première ligne d'une demande : (méthode, chemin). Le reste est lu puis ignoré.
+fn read_request(s: &mut TcpStream) -> io::Result<(String, String)> {
+    let end = Instant::now() + DEADLINE;
+    let mut data = Vec::new();
+    let mut buf = [0u8; 1024];
+    while !data.windows(4).any(|w| w == b"\r\n\r\n") {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() || data.len() > MAX_REQUEST {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        s.set_read_timeout(Some(left))?;
+        match s.read(&mut buf)? {
+            0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+            n => data.extend_from_slice(&buf[..n]),
+        }
+    }
+    let text = String::from_utf8_lossy(&data);
+    let mut words = text.lines().next().unwrap_or("").split(' ');
+    let (method, target) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+    let path = target.split('?').next().unwrap_or("");
+    Ok((method.to_string(), path.to_string()))
+}
+
+fn serve(site: &Site, s: &mut TcpStream) -> io::Result<()> {
+    let (method, path) = read_request(s)?;
+    let r = match method.as_str() {
+        "GET" | "HEAD" => site.get(&path),
+        _ => reply("405 Method Not Allowed", "text/plain", "GET seulement"),
+    };
+    let api = path.starts_with("/api/");
+    let mut out = format!(
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\
+         Cache-Control: {}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\
+         Content-Security-Policy: default-src 'none'; img-src 'self'; script-src 'self'; \
+         connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; \
+         frame-ancestors 'none'\r\n{}\r\n",
+        r.status,
+        r.kind,
+        r.body.len(),
+        if api {
+            "public, max-age=5"
+        } else {
+            "public, max-age=300"
+        },
+        // Données publiques : un autre site peut les lire.
+        if api {
+            "Access-Control-Allow-Origin: *\r\n"
+        } else {
+            ""
+        },
+    )
+    .into_bytes();
+    if method != "HEAD" {
+        out.extend_from_slice(&r.body);
+    }
+    let end = Instant::now() + DEADLINE;
+    let mut rest = &out[..];
+    while !rest.is_empty() {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        s.set_write_timeout(Some(left))?;
+        match s.write(rest)? {
+            0 => return Err(io::ErrorKind::WriteZero.into()),
+            n => rest = &rest[n..],
+        }
+    }
+    Ok(())
+}
+
+/// Sert les pages sur `listener`, sans fin.
+pub fn run(listener: TcpListener, rpc_addr: String, stratum: Option<String>) {
+    let site = Arc::new(Site {
+        rpc: RpcClient::new(RpcConfig {
+            addr: rpc_addr,
+            user: String::new(),
+            pass: String::new(),
+        }),
+        stratum,
+        cache: Mutex::new(HashMap::new()),
+        asking: Mutex::new(()),
+    });
+    let open = Arc::new(AtomicUsize::new(0));
+    for s in listener.incoming() {
+        let Ok(mut s) = s else { continue };
+        if open.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
+            continue;
+        }
+        open.fetch_add(1, Ordering::SeqCst);
+        let (site, here) = (Arc::clone(&site), Arc::clone(&open));
+        let started = std::thread::Builder::new().spawn(move || {
+            let _ = serve(&site, &mut s);
+            let _ = s.shutdown(Shutdown::Both);
+            here.fetch_sub(1, Ordering::SeqCst);
+        });
+        if started.is_err() {
+            open.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chainstate::testutil::{g, grow, temp_dir};
+
+    #[test]
+    fn only_known_questions_reach_the_node() {
+        let q = |p: &str| Question::parse(p);
+        assert_eq!(q("/api/v1/status"), Some(Question::Status));
+        assert_eq!(q("/api/v1/blocks/12"), Some(Question::Blocks(Some(12))));
+        assert_eq!(q("/api/v1/block/7"), Some(Question::Block("7".into())));
+        for bad in [
+            "/api/v1/generate",
+            "/api/v1/block/",
+            "/api/v1/block/../x",
+            "/api/v1/miner/a%20b",
+            "/api/v1/blocks/-1",
+            "/wallet.json",
+            "/api/v1/status/x",
+        ] {
+            assert_eq!(q(bad), None, "{bad}");
+        }
+    }
+
+    fn fetch(to: std::net::SocketAddr, request: &str) -> String {
+        let mut s = TcpStream::connect(to).unwrap();
+        s.write_all(request.as_bytes()).unwrap();
+        let mut out = Vec::new();
+        let _ = s.read_to_end(&mut out);
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[test]
+    fn pages_and_blocks_are_served() {
+        let dir = temp_dir("web");
+        let mut n = crate::node::open_node(&dir).unwrap();
+        let hashes = grow(&mut n, g(), 30, 1);
+        let node = Arc::new(Mutex::new(n));
+        let rpc = TcpListener::bind("127.0.0.1:0").unwrap();
+        let rpc_addr = rpc.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            for s in rpc.incoming() {
+                let _ = crate::mining::handle_rpc_conn(s.unwrap(), Arc::clone(&node));
+            }
+        });
+        let web = TcpListener::bind("127.0.0.1:0").unwrap();
+        let to = web.local_addr().unwrap();
+        std::thread::spawn(move || run(web, rpc_addr, Some("pool.example:1".into())));
+        let get = |p: &str| fetch(to, &format!("GET {p} HTTP/1.1\r\nHost: x\r\n\r\n"));
+        let body = |r: &str| -> Value {
+            serde_json::from_str(r.split_once("\r\n\r\n").unwrap().1).unwrap()
+        };
+
+        assert!(get("/").contains("<!DOCTYPE html>"));
+        let status = body(&get("/api/v1/status"));
+        assert_eq!(status["network"]["height"], 30);
+        assert_eq!(status["stratum"], "pool.example:1");
+        let list = body(&get("/api/v1/blocks"));
+        assert_eq!(list.as_array().unwrap().len(), PAGE as usize);
+        assert_eq!(list[0]["height"], 30);
+        assert_eq!(body(&get("/api/v1/blocks/3")).as_array().unwrap().len(), 4);
+        let tip = crate::header::internal_to_hex(hashes.last().unwrap());
+        let block = body(&get(&format!("/api/v1/block/{tip}")));
+        assert_eq!(block["height"], 30);
+        assert_eq!(block, body(&get("/api/v1/block/30")));
+        assert!(get("/api/v1/block/31").starts_with("HTTP/1.1 404"));
+        assert!(get("/api/v1/miner/pas-une").starts_with("HTTP/1.1 404"));
+        assert!(fetch(to, "POST / HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 405"));
+        let huge = format!("GET / HTTP/1.1\r\nX: {}", "a".repeat(2 * MAX_REQUEST));
+        assert_eq!(fetch(to, &huge), "");
+        std::fs::remove_dir_all(dir).ok();
+    }
+}

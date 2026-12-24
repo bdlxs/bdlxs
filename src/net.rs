@@ -1126,7 +1126,7 @@ mod tests {
             .map(|i| raw_peer(hb.local_addr().unwrap(), 100 + i))
             .collect();
         wait_until("connexions", Duration::from_secs(5), || {
-            hb.peer_count() == 4
+            hb.shared.proto.lock().unwrap().ready_count() == 4
         });
         // Quatre machines du même hébergeur, dont une du réseau local.
         pretend(&hb, |i| {

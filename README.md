@@ -150,7 +150,7 @@ Le nœud mine seul tant que ni pair (`--peer IP:PORT`) ni écoute (`--listen IP:
 donné. Le RPC n'écoute que sur 127.0.0.1. Options : `--datadir`, `--min-diff N` (256 par défaut, plancher du BM1370),
 `--testnet` pour le réseau de test, `--regtest` pour des essais sur une seule machine.
 
-**Ne redirigez jamais le port Stratum sur la box** : le serveur est fait pour le réseau local.
+**Ne redirigez jamais le port Stratum sur la box** : cette porte est faite pour le réseau local.
 
 ## Rejoindre le réseau
 
@@ -197,6 +197,22 @@ traite tous comme des inconnus, et `--only-peers`, obligatoire ici, l'empêche d
 sienne. Le relais, lui, connaît votre adresse. Ne donnez pas ce port à un autre programme, et n'envoyez pas le
 relais vers le port de `--listen` : ses visiteurs passeraient pour des machines de la maison. Ne donnez pas non plus
 à ce nœud l'adresse de son propre relais avec `--peer`.
+
+### Pool solo publique et explorateur
+
+```sh
+./target/release/monnaie --node --stratum IP_DU_PC:39737 --stratum-relay 127.0.0.1:39747
+./target/release/monnaie web 127.0.0.1:39750 pool.exemple:PORT
+```
+
+`--stratum-relay` ouvre une seconde porte de minage, réservée aux mineurs amenés par un relais : 192 au plus,
+comptés à part de ceux de la maison, coupés s'ils envoient trop de messages ou de fausses parts. Elle refuse
+toute adresse autre que celle de la machine elle-même. Chaque mineur reçoit la récompense entière de ses blocs,
+directement à son adresse : la pool ne garde l'argent de personne. Stratum V1 n'est pas chiffré.
+
+`monnaie web` affiche l'état du réseau, les mineurs et les blocs. C'est un programme à part, en lecture seule,
+sans accès au portefeuille ; à placer derrière un relais ou un serveur HTTPS. Les mêmes chiffres en JSON :
+`/api/v1/status`, `/api/v1/blocks[/HAUTEUR]`, `/api/v1/block/HAUTEUR_OU_EMPREINTE`, `/api/v1/miner/ADRESSE`.
 
 ## Suivre le nœud (RPC)
 
