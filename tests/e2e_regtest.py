@@ -5,7 +5,7 @@
 Lancer depuis la racine du dépôt après `cargo build --release` :
     python3 tests/e2e_regtest.py
 """
-import hashlib, json, os, shutil, socket, struct, subprocess, sys, tempfile, threading, time
+import hashlib, json, os, random, shutil, socket, struct, subprocess, sys, tempfile, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.environ.get("MONNAIE_BIN", os.path.join(ROOT, "target", "release", "monnaie"))
@@ -21,11 +21,16 @@ def sha256d(b):
 
 
 def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
+    """Port libre sous 32768 : au-dessus, Linux pourrait le donner à un autre programme avant
+    que le nœud ne l'ouvre (ou pendant qu'il redémarre)."""
+    while True:
+        p = random.randrange(20_000, 32_000)
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", p))
+                return p
+            except OSError:
+                pass
 
 
 # --- bech32 (BIP173), juste ce qu'il faut pour retrouver le script d'une adresse ---------

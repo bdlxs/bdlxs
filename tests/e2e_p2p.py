@@ -8,7 +8,7 @@ Lancer depuis la racine du dépôt après `cargo build --release` :
 """
 import hashlib, json, os, shutil, socket, struct, subprocess, tempfile, threading, time
 
-from e2e_regtest import p2wpkh_script
+from e2e_regtest import free_port, p2wpkh_script
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.environ.get("MONNAIE_BIN", os.path.join(ROOT, "target", "release", "monnaie"))
@@ -19,14 +19,6 @@ MAGIC = bytes([0xD9, 0x3C, 0x71, 0xA2])  # regtest
 
 def sha256d(b):
     return hashlib.sha256(hashlib.sha256(b).digest()).digest()
-
-
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
 
 
 def rpc(port, method, params=None):
