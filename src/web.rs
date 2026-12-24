@@ -126,7 +126,10 @@ impl Site {
             return r;
         }
         // L'accueil passe toujours : ses deux réponses servent à tous pendant `FRESH`.
-        if !matches!(question, Question::Status | Question::Blocks(None)) {
+        if !matches!(
+            question,
+            Question::Status | Question::MiningBoard | Question::Blocks(None)
+        ) {
             if asked.0.elapsed() >= Duration::from_secs(1) {
                 *asked = (Instant::now(), HashMap::new());
             }
@@ -156,6 +159,35 @@ impl Site {
         (at.elapsed() < FRESH).then(|| r.clone())
     }
 
+    /// Ne donne que ce qui est connu : la pool ne compte pas ses blocs sur 24 h, donc pas ce champ.
+    fn miningboard(&self) -> Result<Value, String> {
+        let network = self.rpc.call("getnetworkstats", json!([]))?;
+        let pool = self.rpc.call("getpoolstats", json!([]))?;
+        let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
+        let coins = |v: &Value| v.as_i64().unwrap_or(0) as f64 / crate::params::COIN as f64;
+        let mut out = json!({
+            "spec": "miningboard-pool-v1", "coin": "BXL", "algorithm": "SHA-256d",
+            "updated_at": iso(now),
+            "pool": { "hashrate": pool["hashrate"], "miners": pool["miners"],
+                "workers": pool["workers"], "fee_percent": 0, "payout_scheme": "SOLO" },
+            "network": { "hashrate": network["hashrate"], "difficulty": network["difficulty"],
+                "height": network["height"], "block_reward": coins(&network["reward"]),
+                "block_time": crate::params::TARGET_SPACING },
+        });
+        // Un bloc devenu orphelin n'est plus connu : pas de date plutôt qu'une fausse.
+        if let Some(last) = pool["blocks"][0]["hash"].as_str() {
+            let block = self.rpc.call("getblock", json!([last]));
+            if let Some(time) = block.ok().and_then(|b| b["time"].as_u64()) {
+                out["pool"]["last_block_at"] = iso(time).into();
+            }
+        }
+        if let Some(to) = &self.stratum {
+            out["stratum"] =
+                json!([{ "url": format!("stratum+tcp://{to}"), "region": "eu", "tls": false }]);
+        }
+        Ok(out)
+    }
+
     fn ask(&self, question: &Question) -> Reply {
         match question {
             Question::Status => {
@@ -183,6 +215,7 @@ impl Site {
                     ),
                 }
             }
+            Question::MiningBoard => answer(self.miningboard(), "nœud indisponible"),
             Question::Blocks(from) => answer(
                 self.rpc.call("getblocks", json!([from, PAGE])),
                 "blocs inconnus",
@@ -199,6 +232,8 @@ impl Site {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Question {
     Status,
+    /// Les chiffres de la pool au format de MiningBoard (`miningboard-pool-v1`).
+    MiningBoard,
     /// Page de blocs, à partir de cette hauteur en descendant.
     Blocks(Option<u32>),
     /// Hauteur ou empreinte.
@@ -215,6 +250,7 @@ impl Question {
         };
         match path.split_once('/') {
             None if path == "status" => Some(Question::Status),
+            None if path == "miningboard" => Some(Question::MiningBoard),
             None if path == "blocks" => Some(Question::Blocks(None)),
             Some(("blocks", from)) => Some(Question::Blocks(Some(from.parse().ok()?))),
             // Une seule écriture par bloc : « 007 » ou des majuscules ne font pas une autre question.
@@ -226,6 +262,20 @@ impl Question {
             _ => None,
         }
     }
+}
+
+/// Secondes Unix en date ISO 8601 (jours en année, mois, jour : calcul de Howard Hinnant).
+fn iso(time: u64) -> String {
+    let (days, s) = (time / 86_400 + 719_468, time % 86_400);
+    let (era, doe) = (days / 146_097, days % 146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    let (h, m, s) = (s / 3_600, s / 60 % 60, s % 60);
+    format!("{year:04}-{month:02}-{day:02}T{h:02}:{m:02}:{s:02}Z")
 }
 
 /// Le visiteur : l'adresse donnée par le tunnel Cloudflare s'il est sur cette machine, sinon celle
@@ -378,6 +428,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn dates_are_written_in_iso() {
+        assert_eq!(iso(0), "1970-01-01T00:00:00Z");
+        assert_eq!(iso(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(iso(1_797_938_362), "2026-12-22T11:19:22Z");
+        assert_eq!(iso(1_798_761_599), "2026-12-31T23:59:59Z");
+    }
+
     fn fetch(to: std::net::SocketAddr, request: &str) -> String {
         let mut s = TcpStream::connect(to).unwrap();
         s.write_all(request.as_bytes()).unwrap();
@@ -464,6 +522,13 @@ mod tests {
             orphans(&chains, &json!(9)),
             [json!({ "hash": "ab", "height": 8 })]
         );
+        let board = body(&get("/api/v1/miningboard"));
+        assert_eq!(board["coin"], "BXL");
+        assert_eq!(board["pool"]["miners"], 0);
+        assert_eq!(board["network"]["height"], 30);
+        assert_eq!(board["network"]["block_reward"], 50.0);
+        assert_eq!(board["stratum"][0]["url"], "stratum+tcp://pool.example:1");
+        assert!(board["pool"].get("last_block_at").is_none());
         let list = body(&get("/api/v1/blocks"));
         assert_eq!(list.as_array().unwrap().len(), PAGE as usize);
         assert_eq!(list[0]["height"], 30);
