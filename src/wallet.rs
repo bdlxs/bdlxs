@@ -984,7 +984,7 @@ impl Wallet {
         })
     }
 
-    /// Prépare le déplacement vers une nouvelle adresse des pièces que les 24 mots ne couvrent pas, et
+    /// Prépare le déplacement vers une adresse couverte des pièces que les 24 mots ne couvrent pas, et
     /// d'elles seules. Les plus grosses d'abord ; à refaire s'il y en a trop pour une fois.
     pub fn prepare_move(
         &self,
@@ -999,7 +999,11 @@ impl Wallet {
         coins.retain(|c| c.spendable && !self.in_words(c.key) && !reserved(&c.outpoint));
         coins.sort_by_key(|c| std::cmp::Reverse(c.value));
         let mut after = self.clone();
-        let to = after.take_key()?;
+        // Vers la dernière adresse donnée, si les mots la couvrent : pas une de plus à chaque fois.
+        let to = match self.given().last().filter(|i| self.in_words(*i)) {
+            Some(last) => last,
+            None => after.take_key()?,
+        };
         if !after.in_words(to) {
             return Err("prochaine adresse hors des 24 mots : rien n'a été préparé".into());
         }
@@ -2524,10 +2528,10 @@ mod tests {
             crate::script::verify_input(tx, 0, &w.script(old), 3 * COIN, flags),
             Ok(())
         );
-        // L'adresse d'arrivée vient des mots et n'est plus jamais donnée.
+        // L'adresse d'arrivée est la dernière donnée : aucune de plus.
         let mut w = Wallet::load(&path, "regtest").unwrap();
-        assert_eq!(w.key_counts().0, used + 1);
-        assert!(w.in_words(used) && w.address(used) == to);
+        assert_eq!(w.key_counts().0, used);
+        assert!(w.in_words(new) && w.address(new) == to);
         assert_ne!(w.new_address(&path).unwrap(), to);
         // Tout est couvert, ou en maturation : rien à déplacer.
         let rest = node_with(json!([
@@ -2535,6 +2539,23 @@ mod tests {
             coin(&w, old, COIN, true, 5)
         ]));
         assert!(w.prepare_move(&rest, &|_| false).is_err());
+
+        // Aucune adresse des mots encore donnée : la première est prise, et enregistrée.
+        let dir2 = temp_dir("move-first");
+        let path2 = dir2.join("wallet.json");
+        create_wallet(&path2, "regtest").unwrap();
+        let mut f = Wallet::load(&path2, "regtest").unwrap();
+        f.set_password(&path2, "un mot de passe").unwrap();
+        f.new_address(&path2).unwrap();
+        f.add_words(&path2, entropy(7)).unwrap();
+        let before = f.key_counts().0;
+        let node2 = node_with(json!([coin(&f, before - 1, COIN, false, 9)]));
+        let (mut draft, to2) = f.prepare_move(&node2, &|_| false).unwrap();
+        f.finish(&path2, &mut draft).unwrap();
+        let f = Wallet::load(&path2, "regtest").unwrap();
+        assert_eq!(f.key_counts().0, before + 1);
+        assert!(f.in_words(before) && f.address(before) == to2);
+        let _ = std::fs::remove_dir_all(&dir2);
 
         // Trop de pièces pour une fois : ce qui tient, et le nœud l'accepterait.
         let many: Vec<Value> = (0..2_000u32)

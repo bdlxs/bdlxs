@@ -1,6 +1,6 @@
 //! La fenêtre : onglets, formulaires et barre d'état.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
@@ -54,6 +54,8 @@ pub struct App {
     /// Adresse choisie dans la liste, et celle montrée en grand.
     address: Option<String>,
     shown_address: Option<String>,
+    /// Montrer aussi les adresses vides.
+    all_addresses: bool,
     /// Nombre d'adresses avant d'en demander une : la nouvelle est montrée à son arrivée.
     wait_address: Option<usize>,
     selected: Option<(String, u32, bool)>,
@@ -149,6 +151,7 @@ impl App {
             custom_fee: false,
             address: None,
             shown_address: None,
+            all_addresses: false,
             wait_address: None,
             selected: None,
             details: None,
@@ -972,7 +975,28 @@ impl App {
             }
         });
         ui.add_space(4.0);
-        ui.heading(format!("Vos adresses ({})", view.addresses.len()));
+        // Les adresses vides encombrent : seules la plus récente et celles qui ont des pièces sont là.
+        let mut held: HashMap<&str, i64> = HashMap::new();
+        for c in &view.coins {
+            *held.entry(c.address.as_str()).or_default() += c.value;
+        }
+        let all = view.addresses.iter().enumerate();
+        let list: Vec<(usize, &String)> = all
+            .filter(|(i, a)| self.all_addresses || *i == 0 || held.contains_key(a.as_str()))
+            .collect();
+        ui.horizontal(|ui| {
+            ui.heading("Vos adresses");
+            let hidden = view.addresses.len() - list.len();
+            if hidden > 0 || self.all_addresses {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let text = match hidden {
+                        0 => "Montrer aussi les adresses vides".to_string(),
+                        n => format!("Montrer aussi les adresses vides ({n})"),
+                    };
+                    ui.checkbox(&mut self.all_addresses, text);
+                });
+            }
+        });
         let chosen = view
             .addresses
             .iter()
@@ -987,14 +1011,20 @@ impl App {
                     if ui.add_enabled(on, egui::Button::new("Montrer")).clicked() {
                         self.shown_address = chosen.clone();
                     }
-                    if ui.add_enabled(on, egui::Button::new("Copier l'adresse")).clicked() {
+                    if ui
+                        .add_enabled(on, egui::Button::new("Copier l'adresse"))
+                        .clicked()
+                    {
                         ui.ctx().copy_text(chosen.clone().unwrap_or_default());
                     }
-                    muted(ui, "Les anciennes adresses marchent toujours. Celles de la monnaie rendue par vos envois sont aussi ici.");
+                    muted(
+                        ui,
+                        "Toutes vont dans ce portefeuille. Les anciennes marchent toujours.",
+                    );
                 });
             });
         let width = ui.available_width() - 14.0;
-        let widths = [width - 160.0, 160.0];
+        let widths = [width - 340.0, 150.0, 190.0];
         ui.spacing_mut().item_spacing.y = 0.0;
         look::header(
             ui,
@@ -1002,22 +1032,29 @@ impl App {
             &[
                 ("Adresse", false),
                 (if view.has_words { "24 mots" } else { "" }, false),
+                ("Contient (BXL)", true),
             ],
         );
         let area = egui::ScrollArea::vertical().auto_shrink(false);
-        area.show_rows(ui, look::ROW, view.addresses.len(), |ui, range| {
-            for i in range {
-                let a = &view.addresses[i];
+        area.show_rows(ui, look::ROW, list.len(), |ui, range| {
+            for line in range {
+                let (i, a) = list[line];
                 let (text, color) = match (view.has_words, i < view.covered_addresses) {
                     (true, true) => ("couverte", good(ui)),
                     (true, false) => ("hors des 24 mots", warn(ui)),
                     _ => ("", gray(ui)),
                 };
+                let amount = held.get(a.as_str()).copied().unwrap_or(0);
                 let cells = [
                     look::Cell(a.clone(), ui.visuals().text_color(), false),
                     look::Cell(text.into(), color, false),
+                    look::Cell(
+                        coins(amount).replace(" BXL", ""),
+                        ui.visuals().text_color(),
+                        true,
+                    ),
                 ];
-                let r = look::row(ui, i, chosen.as_ref() == Some(a), None, &widths, &cells);
+                let r = look::row(ui, line, chosen.as_ref() == Some(a), None, &widths, &cells);
                 if r.clicked() {
                     self.address = Some(a.clone());
                 }
