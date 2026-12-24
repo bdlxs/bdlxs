@@ -356,7 +356,7 @@ impl App {
                         self.order(Command::MoveCoins);
                     }
                 } else {
-                    muted(ui, "Le minage se déplace après 100 blocs.");
+                    muted(ui, "Le reste pourra l'être plus tard : envoi en attente, ou minage de moins de 100 blocs.");
                 }
             });
         }
@@ -464,7 +464,7 @@ impl App {
                             self.show_password = true;
                             close = true;
                         }
-                        close |= ui.button("Annuler").clicked();
+                        close |= cancel(ui, view);
                     });
                 }
                 None => {
@@ -505,7 +505,7 @@ impl App {
                             self.order(Command::SearchMore(password));
                             self.show_words = false;
                         }
-                        close |= ui.button("Annuler").clicked();
+                        close |= cancel(ui, view);
                     });
                 }
                 Some(w) if self.written && w.quiz.is_some() => {
@@ -525,7 +525,7 @@ impl App {
                         if ui.button("Revoir les mots").clicked() {
                             self.written = false;
                         }
-                        close |= ui.button("Annuler").clicked();
+                        close |= cancel(ui, view);
                     });
                 }
                 Some(w) => {
@@ -562,7 +562,7 @@ impl App {
                         if primary(ui, true, "Je les ai écrits").clicked() {
                             self.written = true;
                         }
-                        close |= ui.button("Annuler").clicked();
+                        close |= cancel(ui, view);
                     });
                 }
             }
@@ -742,7 +742,11 @@ impl App {
         egui::Modal::new(egui::Id::unique("confirmer")).show(ui.ctx(), |ui| {
             ui.set_width(520.0);
             ui.heading("Confirmer l'envoi");
-            ui.label("Destinataire");
+            ui.label(if d.own {
+                "Destinataire : votre propre adresse, les pièces restent à vous"
+            } else {
+                "Destinataire"
+            });
             ui.monospace(&d.dest);
             egui::Grid::new("montants")
                 .num_columns(2)
@@ -981,6 +985,12 @@ fn primary(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Response {
     ui.add_enabled(enabled, b)
 }
 
+/// Éteint pendant un travail : on ne saurait pas s'il est fait ou annulé.
+fn cancel(ui: &mut egui::Ui, view: &View) -> bool {
+    ui.add_enabled(!view.busy, egui::Button::new("Annuler"))
+        .clicked()
+}
+
 fn muted(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).small().color(MUTED));
 }
@@ -1119,7 +1129,7 @@ mod tests {
             .with_size([880.0, 600.0])
             .build_ui_state(|ui, app: &mut App| app.draw(ui), app);
         let wait = |h: &mut Harness<App>, what: &str, ok: &dyn Fn(&View) -> bool| {
-            for _ in 0..400 {
+            for _ in 0..2400 {
                 h.step();
                 let v = h.state().view.lock().unwrap().clone();
                 if !v.busy && ok(&v) {

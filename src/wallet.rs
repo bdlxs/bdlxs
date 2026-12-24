@@ -55,6 +55,27 @@ impl NodeRpc for RpcClient {
     }
 }
 
+/// Refuse un nœud qui ne montrerait pas toutes les pièces.
+fn node_knows_all(rpc: &dyn NodeRpc, network: &str) -> Result<(), String> {
+    // Un nœud vide, en retard, seul ou d'un autre réseau ne montre pas toutes les pièces.
+    let info = rpc.call("getblockchaininfo", json!([]))?;
+    if info["chain"] != network {
+        return Err("le nœud suit un autre réseau".into());
+    }
+    let alone = || Ok::<_, String>(rpc.call("getconnectioncount", json!([]))?.as_u64() == Some(0));
+    if info["initialblockdownload"] == true
+        || info["blocks"].as_u64().unwrap_or(0) == 0
+        || (network != "regtest" && alone()?)
+    {
+        return Err(
+            "le nœud n'a pas fini de rattraper la chaîne, ou n'est relié à aucun autre : attendez, \
+             puis recommencez"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct Wallet {
     network: String,
@@ -477,23 +498,7 @@ impl Wallet {
                 path.display()
             ));
         }
-        // Un nœud vide, en retard, seul ou d'un autre réseau ne montre pas toutes les pièces.
-        let info = rpc.call("getblockchaininfo", json!([]))?;
-        if info["chain"] != network {
-            return Err("le nœud suit un autre réseau : rien n'a été créé".into());
-        }
-        let alone =
-            || Ok::<_, String>(rpc.call("getconnectioncount", json!([]))?.as_u64() == Some(0));
-        if info["initialblockdownload"] == true
-            || info["blocks"].as_u64().unwrap_or(0) == 0
-            || (network != "regtest" && alone()?)
-        {
-            return Err(
-                "le nœud n'a pas fini de rattraper la chaîne, ou n'est relié à aucun autre : attendez, \
-                 puis recommencez"
-                    .into(),
-            );
-        }
+        node_knows_all(rpc, network)?;
         let mut w = Wallet::from_secrets(network, vec![])?;
         w.lock = Some(Lock::new(password)?);
         w.words_from = Some(0);
@@ -533,6 +538,7 @@ impl Wallet {
 
     /// Cherche des pièces bien plus loin dans la suite des 24 mots (après des milliers d'envois).
     pub fn search_more(&mut self, path: &Path, rpc: &dyn NodeRpc) -> Result<usize, String> {
+        node_knows_all(rpc, &self.network)?;
         let mut next = self.clone();
         let found = next.search(rpc, SEARCH_GAP)?;
         if found > 0 {
@@ -856,14 +862,7 @@ impl Wallet {
     ) -> Result<String, String> {
         let mut draft = self.prepare(rpc, dest, amount, fee_rate, &|_| false)?;
         self.finish(path, &mut draft)?;
-        broadcast(rpc, &draft.tx).map_err(|e| match e.contains(REFUSED) {
-            true => format!("rien n'a été envoyé : {e}"),
-            false => format!(
-                "réponse du nœud perdue, l'envoi {} est peut-être parti : vérifiez le solde après \
-                 le prochain bloc avant de recommencer ({e})",
-                internal_to_hex(&draft.tx.txid())
-            ),
-        })
+        broadcast(rpc, &draft.tx).map_err(|e| explain(&draft.tx, &e))
     }
 
     /// Prépare un envoi sans rien signer, enregistrer ni envoyer, et sans les pièces `reserved` (déjà
@@ -1098,6 +1097,23 @@ pub fn broadcast(rpc: &dyn NodeRpc, tx: &Transaction) -> Result<String, String> 
     }
 }
 
+/// Pourquoi un envoi n'a pas été confirmé par le nœud, et quoi faire.
+fn explain(tx: &Transaction, e: &str) -> String {
+    if e.contains("txn-mempool-conflict") {
+        return "rien n'a été envoyé : un envoi en attente utilise déjà ces pièces. Attendez le prochain \
+                bloc, puis recommencez"
+            .into();
+    }
+    if e.contains(REFUSED) {
+        return format!("rien n'a été envoyé : {e}");
+    }
+    format!(
+        "réponse du nœud perdue, l'envoi {} est peut-être parti : vérifiez le solde après le prochain bloc \
+         avant de recommencer ({e})",
+        internal_to_hex(&tx.txid())
+    )
+}
+
 /// Demande un mot de passe dans le terminal, sans l'afficher.
 fn ask_terminal(question: &str) -> Result<Password, String> {
     let answer = rpassword::prompt_password(format!("{question} : "))
@@ -1278,7 +1294,7 @@ fn run_command_asking(
             unlock(&mut w)?;
             let (mut draft, address) = w.prepare_move(rpc, &|_| false)?;
             w.finish(path, &mut draft)?;
-            let txid = broadcast(rpc, &draft.tx)?;
+            let txid = broadcast(rpc, &draft.tx).map_err(|e| explain(&draft.tx, &e))?;
             Ok(format!(
                 "{} déplacé(s) vers {address}, frais {}, txid {txid}\nRecommencez après le prochain bloc \
                  s'il en reste.\n",
@@ -2548,6 +2564,31 @@ mod tests {
         w.add_words(&path, entropy(7)).unwrap();
         w.new_address(&path).unwrap();
         assert!(Wallet::load(&path, "regtest").unwrap().words_cover_all());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_refuses_a_bad_node_and_a_second_move_is_explained() {
+        let dir = temp_dir("search-node");
+        let path = dir.join("wallet.json");
+        let (mut w, _) = with_words(&path);
+        let info = json!({"chain": "testnet", "blocks": 9, "initialblockdownload": false});
+        let node = StateNode(node_with(json!([])), info, 3);
+        assert!(w
+            .search_more(&path, &node)
+            .unwrap_err()
+            .contains("autre réseau"));
+        let tx = Transaction {
+            version: 2,
+            inputs: vec![],
+            outputs: vec![],
+            witnesses: vec![],
+            lock_time: 0,
+        };
+        let e = explain(&tx, "transaction refusée : txn-mempool-conflict");
+        assert!(e.contains("rien n'a été envoyé") && e.contains("prochain bloc"));
+        assert!(explain(&tx, "transaction refusée : x").contains("rien n'a été envoyé"));
+        assert!(explain(&tx, "coupure").contains("peut-être parti"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

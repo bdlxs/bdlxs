@@ -133,6 +133,8 @@ même machine.
 - `restore` demande un nœud à jour, relié à d'autres, et n'écrase jamais un portefeuille. Il cherche 5 000
   adresses après la dernière qui a encore des pièces ; `wallet search` va jusqu'à 50 000. Il ne retrouve pas la
   liste des envois passés, et peut redonner comme neuve une adresse déjà donnée mais vide.
+- En ligne de commande, les mots sont effacés de l'écran après Entrée, mais pas après Ctrl+C : fermez alors
+  le terminal.
 - Normes de Bitcoin : BIP39 (liste anglaise, sans mot supplémentaire), BIP32 et BIP84, chemin
   `m/84'/4347980'/0'/0/n`. Le numéro 4347980 (« BXL ») n'est pas inscrit à SLIP-0044.
 - Une version du programme d'avant les 24 mots ne sait pas lire ce fichier, et n'y touche pas.

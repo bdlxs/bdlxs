@@ -149,6 +149,8 @@ pub struct DraftInfo {
     pub dest: String,
     pub amount: i64,
     pub fee: i64,
+    /// Vers une adresse de ce portefeuille.
+    pub own: bool,
 }
 
 /// Ce que la fenêtre affiche.
@@ -524,7 +526,7 @@ impl Engine {
         let reserved = self.reserved();
         let wallet = self.fresh_wallet()?;
         let (draft, dest) = wallet.prepare_move(&*self.rpc, &|o| reserved.contains(o))?;
-        self.show_draft(draft, dest);
+        self.show_draft(draft, dest, true);
         Ok(())
     }
 
@@ -645,11 +647,12 @@ impl Engine {
         Ok(())
     }
 
-    fn show_draft(&mut self, draft: Draft, dest: String) {
+    fn show_draft(&mut self, draft: Draft, dest: String, own: bool) {
         let info = DraftInfo {
             dest: dest.clone(),
             amount: draft.amount,
             fee: draft.fee,
+            own,
         };
         self.draft = Some((draft, dest));
         self.set(|v| v.draft = Some(info));
@@ -668,7 +671,8 @@ impl Engine {
                 format!("{e} ; des pièces sont prises par un envoi en attente de confirmation")
             }
         })?;
-        self.show_draft(draft, dest.to_string());
+        let own = wallet.given().any(|i| wallet.address(i) == dest);
+        self.show_draft(draft, dest.to_string(), own);
         Ok(())
     }
 
@@ -692,13 +696,16 @@ impl Engine {
         self.drop_draft();
         wallet.finish(&self.config.wallet_path(), &mut draft)?;
         let txid = internal_to_hex(&draft.tx.txid());
+        // Envoyé à soi-même : tout revient au prochain bloc.
+        let own = wallet.given().any(|i| wallet.address(i) == dest);
+        let returning = draft.change + if own { draft.amount } else { 0 };
         // Noté avant l'envoi : si la réponse se perd, ses pièces ne serviront pas deux fois.
         self.sent.push(Sent {
             txid: txid.clone(),
             dest,
             amount: draft.amount,
             fee: draft.fee,
-            change: draft.change,
+            change: returning,
             time: now(),
             state: SendState::Waiting,
             inputs: draft.tx.inputs.iter().map(|i| i.prevout.clone()).collect(),
@@ -1276,6 +1283,9 @@ pub(crate) mod tests {
         assert!(s.draft.is_some(), "{:?}", s.notice);
         let s = step(&mut e, &v, Command::Confirm(pass("mot de passe 1")));
         assert_eq!((s.sent.len(), s.movable), (1, 0), "{:?}", s.notice);
+        // Le total affiché ne perd que les frais, avant même le prochain bloc.
+        let s = step(&mut e, &v, Command::Cancel);
+        assert_eq!(s.available + s.returning, 100 * COIN - s.sent[0].fee);
         client(&addr)
             .call("generate", json!([1, elsewhere]))
             .unwrap();
