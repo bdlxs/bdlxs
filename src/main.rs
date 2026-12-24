@@ -122,7 +122,7 @@ fn run_node(a: NodeArgs) {
 
 fn usage() -> ! {
     eprintln!(
-        "usage : monnaie --node [--testnet | --regtest [--asert-height N] [--max-split SECONDES]] [--datadir DOSSIER] [--rpc-listen 127.0.0.1:PORT] \
+        "usage : monnaie --node [--testnet | --regtest [--asert-height N [--slow-height N]] [--max-split SECONDES]] [--datadir DOSSIER] [--rpc-listen 127.0.0.1:PORT] \
          [--stratum IP:PORT --stratum-relay 127.0.0.1:PORT --payout ADRESSE --diff N --min-diff N]\n\
          \x20              [--listen IP:PORT] [--max-inbound N] [--peer IP:PORT]... [--only-peers] [--relay-listen 127.0.0.1:PORT] [--trusted-block HAUTEUR:HASH]\n\
          \x20       monnaie --mine-genesis --main|--testnet|--regtest --time UNIX --message TEXTE\n\
@@ -265,6 +265,7 @@ fn main() {
     let mut a = NodeArgs::default();
     let mut network = params::Network::Main;
     let mut asert_height: Option<u32> = None;
+    let mut slow_height: Option<u32> = None;
     let mut max_split: Option<u32> = None;
     let mut mine_genesis = false;
     let mut time: Option<u32> = None;
@@ -286,6 +287,12 @@ fn main() {
             "--asert-height" => {
                 asert_height = Some(val("--asert-height").parse().unwrap_or_else(|_| {
                     eprintln!("--asert-height attend une hauteur de bloc");
+                    usage()
+                }))
+            }
+            "--slow-height" => {
+                slow_height = Some(val("--slow-height").parse().unwrap_or_else(|_| {
+                    eprintln!("--slow-height attend une hauteur de bloc");
                     usage()
                 }))
             }
@@ -347,6 +354,7 @@ fn main() {
     params::select(network);
     let set = [
         asert_height.map(params::set_asert_height),
+        slow_height.map(params::set_slow_height),
         max_split.map(params::set_max_split),
     ];
     if let Some(Err(e)) = set.into_iter().flatten().find(|r| r.is_err()) {

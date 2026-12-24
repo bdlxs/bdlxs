@@ -14,6 +14,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.environ.get("MONNAIE_BIN", os.path.join(ROOT, "target", "release", "monnaie"))
 # MONNAIE_ASERT=50 : refait l'essai avec ASERT + secours à partir du bloc 50.
 ASERT = ["--asert-height", os.environ["MONNAIE_ASERT"]] if "MONNAIE_ASERT" in os.environ else []
+# MONNAIE_SLOW=80, en plus : un bloc toutes les 10 minutes à partir du bloc 80.
+ASERT += ["--slow-height", os.environ["MONNAIE_SLOW"]] if "MONNAIE_SLOW" in os.environ else []
 MAGIC = bytes([0xD9, 0x3C, 0x71, 0xA2])  # regtest
 
 

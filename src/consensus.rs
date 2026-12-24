@@ -3,7 +3,7 @@
 
 use crate::block::Block;
 use crate::header::{BlockHeader, Hash256};
-use crate::params::{self, LWMA_WINDOW, MAX_FUTURE_BLOCK_TIME, TARGET_SPACING};
+use crate::params::{self, Pace, LWMA_WINDOW, MAX_FUTURE_BLOCK_TIME, TARGET_SPACING};
 use crate::pow::{HeaderHistory, U256};
 use std::sync::Mutex;
 
@@ -20,7 +20,7 @@ pub const UNREADABLE: &str = "header-unreadable";
 pub struct Anchor {
     pub height: u32,
     pub time: u32,
-    /// Difficulté que LWMA donnait au premier bloc ASERT.
+    /// Cible du premier bloc après l'ancre, avant hausse limitée et secours.
     pub bits: u32,
 }
 
@@ -46,13 +46,44 @@ pub fn find_anchor<H: HeaderHistory>(history: &mut H, activation: u32) -> Option
     Some(anchor)
 }
 
-/// ASERT (aserti3-2d de Bitcoin Cash, demi-vie d'une heure) : cible du bloc qui suit celui de
+/// Ancre du rythme `SLOW` : le bloc avant `slow`, et la cible qu'ASERT donnait au suivant,
+/// `SLOWDOWN` fois plus dure. L'horaire repart de là.
+pub fn find_slow_anchor<H: HeaderHistory>(
+    history: &mut H,
+    activation: u32,
+    slow: u32,
+) -> Option<Anchor> {
+    let height = slow.checked_sub(1)?;
+    let old = history.asert_anchor(activation)?;
+    let time = history.header_at(height)?.time;
+    let limit = params::chain().pow_limit_bits;
+    let bits = asert_bits(&old, &params::FAST, height, time, limit);
+    Some(Anchor {
+        height,
+        time,
+        bits: harder(bits, params::SLOWDOWN),
+    })
+}
+
+/// Cible `bits`, `times` fois plus dure.
+fn harder(bits: u32, times: u32) -> u32 {
+    let t = U256::from_compact(bits).div_u64(times as u64);
+    t.max(U256([1, 0, 0, 0])).to_compact()
+}
+
+/// ASERT (aserti3-2d de Bitcoin Cash) : cible du bloc qui suit celui de
 /// hauteur `prev_height`, daté `prev_time`, avant secours. Elle ne dépend que du retard ou de
 /// l'avance de la chaîne sur son horaire depuis l'ancre.
-pub fn asert_bits(anchor: &Anchor, prev_height: u32, prev_time: u32, limit_bits: u32) -> u32 {
+pub fn asert_bits(
+    anchor: &Anchor,
+    pace: &Pace,
+    prev_height: u32,
+    prev_time: u32,
+    limit_bits: u32,
+) -> u32 {
     let count = (prev_height - anchor.height) as i64;
-    let late = prev_time as i64 - anchor.time as i64 - TARGET_SPACING as i64 * count;
-    aserti3_2d(anchor.bits, late, params::ASERT_HALF_LIFE, limit_bits)
+    let late = prev_time as i64 - anchor.time as i64 - pace.spacing as i64 * count;
+    aserti3_2d(anchor.bits, late, pace.half_life, limit_bits)
 }
 
 /// Calcul d'aserti3-2d : `bits` × 2^(`late` / `half_life`), borné entre 1 et la limite.
@@ -84,16 +115,16 @@ fn capped_bits(bits: u32, parent_bits: u32, limit_bits: u32) -> u32 {
 }
 
 /// Nombre de doublements de la cible, `elapsed` secondes après le bloc précédent.
-fn rescue_doublings(elapsed: u32) -> u32 {
-    match elapsed.checked_sub(params::RESCUE_START) {
+fn rescue_doublings(pace: &Pace, elapsed: u32) -> u32 {
+    match elapsed.checked_sub(pace.rescue_start) {
         None | Some(0) => 0,
-        Some(late) => 1 + late / params::RESCUE_STEP,
+        Some(late) => 1 + late / pace.rescue_step,
     }
 }
 
 /// Secours : cible `bits` rendue plus facile quand aucun bloc ne vient.
-pub fn rescue_bits(bits: u32, elapsed: u32, limit_bits: u32) -> u32 {
-    let n = rescue_doublings(elapsed);
+pub fn rescue_bits(pace: &Pace, bits: u32, elapsed: u32, limit_bits: u32) -> u32 {
+    let n = rescue_doublings(pace, elapsed);
     if n == 0 {
         return bits;
     }
@@ -118,22 +149,33 @@ pub fn required_bits_until<H: HeaderHistory>(
     let Some(activation) = params::asert_height().filter(|a| prev_height + 1 >= *a) else {
         return (next_bits(history, prev_height), 0, u32::MAX);
     };
-    let Some((anchor, prev)) = history
-        .asert_anchor(activation)
-        .zip(history.header_at(prev_height))
-    else {
+    let height = prev_height + 1;
+    let slow = params::slow_height().filter(|s| height >= *s);
+    let pace = params::pace(height);
+    let anchor = match slow {
+        Some(s) => history.slow_anchor(activation, s),
+        None => history.asert_anchor(activation),
+    };
+    let Some((anchor, prev)) = anchor.zip(history.header_at(prev_height)) else {
         // En-tête illisible : cible nulle, qu'aucun bloc n'atteint (voir `UNREADABLE`).
         return (0, 0, u32::MAX);
     };
-    let base = asert_bits(&anchor, prev_height, prev.time, limit);
-    let base = capped_bits(base, prev.bits, limit);
+    let base = asert_bits(&anchor, pace, prev_height, prev.time, limit);
+    // Au changement de rythme, la hausse se compte depuis la cible du parent mise au nouveau rythme.
+    let parent = match slow == Some(height) {
+        true => harder(prev.bits, params::SLOWDOWN),
+        false => prev.bits,
+    };
+    let base = capped_bits(base, parent, limit);
     let elapsed = time.saturating_sub(prev.time);
-    let bits = rescue_bits(base, elapsed, limit);
+    let bits = rescue_bits(pace, base, elapsed, limit);
     let at = |n: u32| {
-        let after = params::RESCUE_START.saturating_add(n.saturating_mul(params::RESCUE_STEP));
+        let after = pace
+            .rescue_start
+            .saturating_add(n.saturating_mul(pace.rescue_step));
         prev.time.saturating_add(after)
     };
-    match rescue_doublings(elapsed) {
+    match rescue_doublings(pace, elapsed) {
         0 => (bits, 0, at(0)),
         1 => (bits, at(0).saturating_add(1), at(1) - 1),
         n => (bits, at(n - 1), at(n) - 1),
@@ -570,13 +612,13 @@ mod tests {
                 bits: r[1] as u32,
             };
             let time = (1_800_000_000 + 60 * r[2] + r[3]) as u32;
-            let base = asert_bits(&anchor, 500 + r[2] as u32, time, r[0] as u32);
+            let base = asert_bits(&anchor, &params::FAST, 500 + r[2] as u32, time, r[0] as u32);
             assert_eq!(base, r[4] as u32, "{r:?}");
             let base = capped_bits(base, r[5] as u32, r[0] as u32);
             assert_eq!(base, r[6] as u32, "{r:?}");
             let elapsed = r[7].max(0) as u32;
             assert_eq!(
-                rescue_bits(base, elapsed, r[0] as u32),
+                rescue_bits(&params::FAST, base, elapsed, r[0] as u32),
                 r[8] as u32,
                 "{r:?}"
             );
@@ -673,6 +715,52 @@ mod tests {
         assert_eq!(eased, target(want.to_compact()));
         // Un voisin du bloc de secours, daté d'un palier plus tôt, coûte plus que cette suite.
         assert!(target(0x2000_ffff).div_u64(2) < eased);
+    }
+
+    #[test]
+    fn slow_pace_is_ten_times_harder_from_its_height_only() {
+        params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(101)));
+        let mut hist = history(150, TARGET_SPACING, 0x1e00_ffff);
+        let t = hist.0[150].time;
+        let before: Vec<u32> = (100..=150)
+            .map(|h| required_bits(&mut hist, h, T0 + h * 60 + 60))
+            .collect();
+        params::TEST_SLOW_HEIGHT.with(|c| c.set(Some(151)));
+        for h in 100..150 {
+            let got = required_bits(&mut hist, h, T0 + h * 60 + 60);
+            assert_eq!(got, before[h as usize - 100], "{h}");
+        }
+        // Le saut est immédiat, sans être freiné par la hausse limitée à 20 %.
+        let first = required_bits(&mut hist, 150, t + 60);
+        assert_eq!(first, harder(before[50], 10));
+        // À l'heure du nouvel horaire : rien ne bouge. En avance : plus dur, d'un cinquième au plus.
+        fn add(hist: &mut VecHistory, n: u32, dt: u32) -> u32 {
+            for _ in 0..n {
+                let p = *hist.0.last().unwrap();
+                let time = p.time + dt;
+                let bits = required_bits(hist, hist.height(), time);
+                hist.0.push(BlockHeader { time, bits, ..p });
+            }
+            hist.0.last().unwrap().bits
+        }
+        assert_eq!(add(&mut hist, 30, 600), first);
+        let fast = add(&mut hist, 40, 60); // 6 h d'avance : presque une demi-vie de 10 h
+        assert!(target(fast) < target(first).div_u64(10).mul_u64(7));
+        assert!(target(fast) > target(first).div_u64(2));
+        // Le secours attend dix fois plus : 3 h 20, puis 1 h 40 par palier.
+        let base = add(&mut hist, 1, 600);
+        let h = hist.height();
+        let t = hist.0[h as usize].time;
+        let normal = required_bits(&mut hist, h, t + 12_000);
+        assert!(target(normal) < target(base).mul_u64(2));
+        for (after, times) in [(12_001, 2), (17_999, 2), (18_000, 4), (24_000, 8)] {
+            let (bits, from, to) = required_bits_until(&mut hist, h, t + after);
+            assert_eq!(bits, rescue_bits(&params::SLOW, normal, after, 0x207f_ffff));
+            assert!(target(bits) > target(normal).mul_u64(times - 1), "{after}");
+            assert!((from..=to).contains(&(t + after)));
+            assert_ne!(required_bits(&mut hist, h, to + 1), bits);
+            assert_ne!(required_bits(&mut hist, h, from - 1), bits);
+        }
     }
 
     #[test]

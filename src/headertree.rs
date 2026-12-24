@@ -5,7 +5,7 @@ use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::time::{Duration, Instant};
 
-use crate::consensus::{check_header_contextual, find_anchor, Anchor};
+use crate::consensus::{check_header_contextual, find_anchor, find_slow_anchor, Anchor};
 use crate::header::{BlockHeader, Hash256};
 use crate::params;
 use crate::pow::{HeaderHistory, U256};
@@ -642,8 +642,12 @@ impl HeaderTree {
         let anchor = params::asert_height()
             .filter(|a| e.height + 1 >= *a)
             .and_then(|a| BranchHistory::new(self, *from).asert_anchor(a));
+        let slow_anchor = params::asert_height()
+            .zip(params::slow_height().filter(|s| e.height + 1 >= *s))
+            .and_then(|(a, s)| BranchHistory::new(self, *from).slow_anchor(a, s));
         Some(HeaderProbe {
             anchor,
+            slow_anchor,
             start: *from,
             recent: BranchHistory::new(self, *from).recent.into(),
             height: e.height,
@@ -1009,6 +1013,7 @@ pub struct HeaderProbe {
     count: usize,
     /// Ancre ASERT de la branche, dès qu'elle est connue : trop loin pour `recent` ensuite.
     anchor: Option<Anchor>,
+    slow_anchor: Option<Anchor>,
     /// Hash d'un en-tête sur `CHECK_EVERY`, pour reconnaître la branche à la livraison.
     checkpoints: Vec<Hash256>,
 }
@@ -1074,6 +1079,13 @@ impl HeaderHistory for HeaderProbe {
             self.anchor = find_anchor(self, activation);
         }
         self.anchor
+    }
+
+    fn slow_anchor(&mut self, activation: u32, slow: u32) -> Option<Anchor> {
+        if self.slow_anchor.is_none() {
+            self.slow_anchor = find_slow_anchor(self, activation, slow);
+        }
+        self.slow_anchor
     }
 }
 
@@ -1676,6 +1688,7 @@ mod tests {
     #[test]
     fn long_branch_checked_across_and_after_the_asert_activation() {
         params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(80)));
+        params::TEST_SLOW_HEIGHT.with(|c| c.set(Some(170)));
         let mut tree = HeaderTree::new_genesis();
         // Espacements variés, avec de longs trous (secours) avant et après l'activation.
         let mut tip = g();
@@ -1691,7 +1704,7 @@ mod tests {
             all.push(h);
         }
         // Les mêmes en-têtes, suivis sans l'arbre, depuis avant, sur et après l'activation.
-        for from in [0usize, 78, 79, 80, 200] {
+        for from in [0usize, 78, 79, 80, 150, 168, 169, 170, 200, 250] {
             let mut short = HeaderTree::new_genesis();
             for h in &all[..from] {
                 short.accept_header(*h, NOW).unwrap();

@@ -251,6 +251,13 @@ pub trait HeaderHistory {
     {
         crate::consensus::find_anchor(self, activation)
     }
+    /// Ancre du rythme lent de cette branche, à partir du bloc `slow`.
+    fn slow_anchor(&mut self, activation: u32, slow: u32) -> Option<crate::consensus::Anchor>
+    where
+        Self: Sized,
+    {
+        crate::consensus::find_slow_anchor(self, activation, slow)
+    }
     fn median_time_past(&mut self, height: u32) -> u32 {
         let count = (height + 1).min(11);
         let mut times = Vec::with_capacity(count as usize);

@@ -326,7 +326,7 @@ impl Site {
                 "workers": pool["workers"], "fee_percent": 0, "payout_scheme": "SOLO" },
             "network": { "hashrate": network["hashrate"], "difficulty": network["difficulty"],
                 "height": network["height"], "block_reward": coins(&network["reward"]),
-                "block_time": crate::params::TARGET_SPACING },
+                "block_time": crate::params::pace(network["height"].as_u64().unwrap_or(0) as u32 + 1).spacing },
         });
         // Un bloc devenu orphelin n'est plus connu : pas de date plutôt qu'une fausse.
         if let Some(last) = pool["blocks"][0]["hash"].as_str() {

@@ -54,6 +54,8 @@ pub struct ChainParams {
     pub genesis_hash: &'static str,
     /// Premier bloc soumis à ASERT + secours ; `None` : jamais.
     pub asert_height: Option<u32>,
+    /// Premier bloc au rythme `SLOW` (après `asert_height`) ; `None` : jamais.
+    pub slow_height: Option<u32>,
     /// Délai (secondes) après lequel un bloc devient définitif ; `None` : jamais.
     pub max_split: Option<u32>,
 }
@@ -79,6 +81,7 @@ static MAIN: ChainParams = ChainParams {
     genesis_hash: "00000000bc5af3eaeb3645bd8112dfcd58c3b6ef57817a5adf18a9829cdd267e",
     // Décidé par le propriétaire le 24/12/2026. Ne plus changer la hauteur une fois passée.
     asert_height: Some(2_100),
+    slow_height: None, // à l'essai en regtest ; décision du propriétaire attendue
     max_split: Some(7_200),
 };
 
@@ -105,6 +108,7 @@ static TESTNET: ChainParams = ChainParams {
     genesis_merkle_root: "943f1516e3ef39b95cffb6d6411e31063cf08429672a4202914ac46e201a0eb1",
     genesis_hash: "0000e3187bbdd124de237ec6120fa7c10eaa595485662027180366b73083f2fa",
     asert_height: Some(300),
+    slow_height: None,
     max_split: Some(7_200),
 };
 
@@ -128,6 +132,7 @@ static REGTEST: ChainParams = ChainParams {
     genesis_merkle_root: "c2d12c0f3768d4a7c244d41d289ec6632eabee7490441a5fd03e78dc19d8cb4e",
     genesis_hash: "25e5a5f0eceb1de561f1423a51aec14807fbc54fb6d9521ac2ad6729c2290ce8",
     asert_height: None,
+    slow_height: None,
     max_split: Some(7_200),
 };
 
@@ -180,6 +185,37 @@ pub fn set_asert_height(height: u32) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Hauteur du premier bloc au rythme `SLOW`. En regtest, `--slow-height` la choisit.
+pub fn slow_height() -> Option<u32> {
+    #[cfg(test)]
+    if let Some(h) = TEST_SLOW_HEIGHT.with(|c| c.get()) {
+        return Some(h);
+    }
+    REGTEST_SLOW_HEIGHT.get().copied().or(chain().slow_height)
+}
+
+static REGTEST_SLOW_HEIGHT: OnceLock<u32> = OnceLock::new();
+
+/// Passe au rythme `SLOW` en regtest à partir du bloc `height`. Refusé ailleurs, et avant ASERT.
+pub fn set_slow_height(height: u32) -> Result<(), &'static str> {
+    if chain().network != Network::Regtest {
+        return Err("--slow-height n'existe qu'en --regtest");
+    }
+    if asert_height().is_none_or(|a| height <= a) {
+        return Err("--slow-height demande --asert-height, avec une hauteur plus basse");
+    }
+    let _ = REGTEST_SLOW_HEIGHT.set(height);
+    Ok(())
+}
+
+/// Rythme visé pour le bloc `height`.
+pub fn pace(height: u32) -> &'static Pace {
+    match slow_height() {
+        Some(s) if height >= s => &SLOW,
+        _ => &FAST,
+    }
+}
+
 /// Un bloc que ce nœud a depuis ce temps (secondes) devient définitif (voir `finality`). `None` :
 /// jamais. En regtest, `--max-split` le change.
 pub fn max_split() -> Option<u32> {
@@ -201,6 +237,7 @@ pub fn set_max_split(seconds: u32) -> Result<(), &'static str> {
 thread_local! {
     /// Activation propre à un test (chaque test a son fil).
     pub static TEST_ASERT_HEIGHT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    pub static TEST_SLOW_HEIGHT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
 // --- Monnaie ----------------------------------------------------------------------------------
@@ -210,14 +247,39 @@ pub const MAX_MONEY: i64 = 210_240_000 * COIN;
 // --- Consensus --------------------------------------------------------------------------------
 pub const TARGET_SPACING: u32 = 60;
 pub const LWMA_WINDOW: u32 = 60;
-/// ASERT : retard sur l'horaire (secondes) qui double la cible.
-pub const ASERT_HALF_LIFE: u32 = 3_600;
 /// Avec ASERT, avance permise à l'heure d'un bloc sur l'horloge locale.
 pub const ASERT_MAX_FUTURE: u32 = 120;
-/// Secours : au-delà de ce temps depuis le bloc précédent, la cible double…
-pub const RESCUE_START: u32 = 1_200;
-/// … puis double encore à chaque fois que ce temps s'écoule.
-pub const RESCUE_STEP: u32 = 600;
+
+/// Durées (secondes) d'ASERT et du secours.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Pace {
+    /// Temps visé entre deux blocs.
+    pub spacing: u32,
+    /// Retard sur l'horaire qui double la cible.
+    pub half_life: u32,
+    /// Secours : au-delà de ce temps depuis le bloc précédent, la cible double…
+    pub rescue_start: u32,
+    /// … puis double encore à chaque fois que ce temps s'écoule.
+    pub rescue_step: u32,
+}
+
+/// Un bloc par minute.
+pub static FAST: Pace = Pace {
+    spacing: TARGET_SPACING,
+    half_life: 3_600,
+    rescue_start: 1_200,
+    rescue_step: 600,
+};
+
+/// Un bloc toutes les 10 minutes : toutes les durées de `FAST`, `SLOWDOWN` fois plus longues.
+pub static SLOW: Pace = Pace {
+    spacing: TARGET_SPACING * SLOWDOWN,
+    half_life: 3_600 * SLOWDOWN,
+    rescue_start: 1_200 * SLOWDOWN,
+    rescue_step: 600 * SLOWDOWN,
+};
+pub const SLOWDOWN: u32 = 10;
+
 pub const HALVING_INTERVAL: u32 = 2_102_400;
 pub const COINBASE_MATURITY: u32 = 100;
 pub const MAX_FUTURE_BLOCK_TIME: u32 = 600;
@@ -315,6 +377,7 @@ mod tests {
     fn activation_heights_are_fixed() {
         let m = params_for(Network::Main);
         assert_eq!((m.asert_height, m.max_split), (Some(2_100), Some(7_200)));
+        assert_eq!(m.slow_height, None, "seul le propriétaire en décide");
         let t = params_for(Network::Testnet);
         assert_eq!((t.asert_height, t.max_split), (Some(300), Some(7_200)));
     }
