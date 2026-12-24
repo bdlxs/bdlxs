@@ -285,6 +285,7 @@ impl Finality {
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
         std::fs::rename(&tmp, &self.file)?;
+        #[cfg(unix)] // Windows ne sait pas ouvrir un dossier.
         if let Some(dir) = self.file.parent() {
             std::fs::File::open(dir)?.sync_all()?;
         }

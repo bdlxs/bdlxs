@@ -3,7 +3,6 @@
 //! autres utilisateurs de la machine et les pages web, pas un programme lancé par ce même
 //! utilisateur, qui peut lire le fichier.
 
-use std::io::Read;
 use std::path::Path;
 
 use crate::rpc_client::basic_auth;
@@ -18,10 +17,7 @@ pub fn is_protected(method: &str) -> bool {
 
 /// Nouveau mot de passe, écrit dans `dir`.
 pub fn create(dir: &Path) -> Result<String, String> {
-    let mut secret = [0u8; 32];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut secret))
-        .map_err(|e| format!("/dev/urandom : {e}"))?;
+    let secret: [u8; 32] = crate::walletlock::random()?;
     let password = crate::mining::to_hex(&secret);
     crate::wallet::write_private(&dir.join(FILE), password.as_bytes(), false)?;
     Ok(password)

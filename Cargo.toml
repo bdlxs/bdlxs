@@ -19,6 +19,9 @@ hmac = "0.12"
 bip39 = { version = "2.2.2", default-features = false, features = ["alloc", "zeroize"] }
 rpassword = "7.5.5"
 
+[target.'cfg(windows)'.dependencies]
+getrandom = "0.4"
+
 [profile.release]
 opt-level = 3
 lto = true

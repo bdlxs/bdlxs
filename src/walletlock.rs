@@ -5,7 +5,6 @@
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use serde_json::{json, Value};
-use std::io::Read;
 use zeroize::Zeroizing;
 
 use crate::mining::{from_hex, to_hex};
@@ -35,11 +34,23 @@ pub struct Lock {
     key: Option<Zeroizing<[u8; 32]>>,
 }
 
+/// Hasard du système, jamais un générateur du programme.
+#[cfg(unix)]
+fn fill_random(b: &mut [u8]) -> Result<(), String> {
+    use std::io::Read;
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(b))
+        .map_err(|e| format!("/dev/urandom : {e}"))
+}
+
+#[cfg(windows)]
+fn fill_random(b: &mut [u8]) -> Result<(), String> {
+    getrandom::fill(b).map_err(|e| format!("hasard du système : {e}"))
+}
+
 pub(crate) fn random<const N: usize>() -> Result<[u8; N], String> {
     let mut b = [0u8; N];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut b))
-        .map_err(|e| format!("/dev/urandom : {e}"))?;
+    fill_random(&mut b)?;
     Ok(b)
 }
 

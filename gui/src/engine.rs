@@ -2,7 +2,6 @@
 //! envois. Tourne dans son propre fil, pour que la fenêtre ne se fige jamais.
 
 use std::collections::{HashMap, HashSet};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -230,6 +229,20 @@ pub struct Engine {
     copy_mark: Option<SystemTime>,
     /// Heures des blocs déjà lues, par hauteur.
     times: HashMap<u32, u64>,
+}
+
+/// Le disque d'un fichier : son numéro, ou sa lettre sous Windows.
+#[cfg(unix)]
+fn disk(p: &Path) -> Option<u64> {
+    std::fs::metadata(p)
+        .map(|m| std::os::unix::fs::MetadataExt::dev(&m))
+        .ok()
+}
+
+#[cfg(windows)]
+fn disk(p: &Path) -> Option<std::ffi::OsString> {
+    let full = p.canonicalize().ok()?;
+    Some(full.components().next()?.as_os_str().to_owned())
 }
 
 pub fn now() -> u64 {
@@ -852,8 +865,7 @@ impl Engine {
         let count = copy.key_counts().1;
         self.backed_up = (count, copy.fingerprint(count));
         self.save_log()?;
-        let device = |p: &Path| std::fs::metadata(p).map(|m| m.dev()).ok();
-        let advice = if device(to) == device(&self.config.wallet_path()) {
+        let advice = if disk(to) == disk(&self.config.wallet_path()) {
             ". Elle est sur le même disque que le portefeuille : copiez-la sur une clé USB."
         } else {
             ""

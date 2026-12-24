@@ -98,6 +98,7 @@ fn run_node(a: NodeArgs) {
     let cfg = node::NodeConfig {
         data_dir: a.datadir.into(),
         peers,
+        seeds: Vec::new(),
         listen: p2p_listen,
         relay,
         only_peers: a.only_peers,

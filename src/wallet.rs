@@ -14,7 +14,7 @@ use ripemd::Ripemd160;
 use secp256k1::{Message, PublicKey, Secp256k1, SecretKey};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::Path;
 use zeroize::Zeroizing;
 
@@ -178,11 +178,8 @@ pub fn format_amount(v: i64) -> String {
 }
 
 fn random_key() -> Result<SecretKey, String> {
-    let mut f = std::fs::File::open("/dev/urandom").map_err(|e| format!("/dev/urandom : {e}"))?;
     loop {
-        let mut b = [0u8; 32];
-        f.read_exact(&mut b)
-            .map_err(|e| format!("/dev/urandom : {e}"))?;
+        let b: [u8; 32] = random()?;
         if let Ok(k) = SecretKey::from_slice(&b) {
             return Ok(k);
         }
@@ -224,10 +221,12 @@ fn sync_dir(path: &Path) {
 
 /// Écrit `content` dans `path` en mode 600, par un fichier temporaire renommé (jamais à moitié écrit).
 pub fn write_private(path: &Path, content: &[u8], create_new: bool) -> Result<(), String> {
-    use std::os::unix::fs::OpenOptionsExt;
     let open = |p: &Path, new: bool| {
         let mut o = std::fs::OpenOptions::new();
-        o.write(true).mode(0o600);
+        o.write(true);
+        // Sous Windows, le dossier de l'utilisateur est déjà fermé aux autres comptes.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
         if new {
             o.create_new(true);
         } else {

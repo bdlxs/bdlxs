@@ -25,15 +25,19 @@ pub fn already_running(rpc_addr: &str) -> bool {
     all.any(|a| TcpStream::connect_timeout(&a, Duration::from_secs(2)).is_ok())
 }
 
-fn first_peers() -> Vec<SocketAddr> {
+fn seeds() -> Vec<SocketAddr> {
     if params::chain().network != Network::Main {
         return Vec::new();
     }
-    // Le nom seul quand il répond ; l'adresse écrite ici peut devenir fausse.
-    FIRST
+    // Sans confiance particulière : ces adresses peuvent changer de mains.
+    let mut all: Vec<_> = FIRST
         .iter()
-        .find_map(|p| Some(p.to_socket_addrs().ok()?.collect::<Vec<_>>()).filter(|a| !a.is_empty()))
-        .unwrap_or_default()
+        .filter_map(|p| p.to_socket_addrs().ok())
+        .flatten()
+        .collect();
+    all.sort();
+    all.dedup();
+    all
 }
 
 /// Lance le nœud dans son propre fil. `View::own_node` dit où il en est.
@@ -62,6 +66,7 @@ pub fn start(config: &Config, view: &Arc<Mutex<View>>) -> Result<(), String> {
     let cfg = NodeConfig {
         data_dir: config.datadir.clone(),
         peers: Vec::new(),
+        seeds: Vec::new(),
         listen: None,
         relay: None,
         only_peers: false,
@@ -73,8 +78,8 @@ pub fn start(config: &Config, view: &Arc<Mutex<View>>) -> Result<(), String> {
     std::thread::Builder::new()
         .name("noeud".into())
         .spawn(move || {
-            let peers = first_peers();
-            if let Err(e) = node::run(NodeConfig { peers, ..cfg }) {
+            let seeds = seeds();
+            if let Err(e) = node::run(NodeConfig { seeds, ..cfg }) {
                 stopped(e);
             }
         })

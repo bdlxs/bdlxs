@@ -51,6 +51,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct NetConfig {
+    /// Nœuds publics de départ : appelés comme `peers`, mais jamais crus sur parole. Leur adresse
+    /// vient du DNS ou du programme, pas de l'utilisateur.
+    pub seeds: Vec<SocketAddr>,
     pub listen: Option<SocketAddr>,
     /// Écoute réservée au programme d'un relais, sur cette machine.
     pub relay: Option<SocketAddr>,
@@ -160,7 +163,7 @@ pub fn start(cfg: NetConfig, node: Arc<Mutex<LocalNode>>) -> io::Result<NetHandl
         // commencerait une chaîne à part. Un nœud neuf attend sans limite.
         let mut n = node.lock().unwrap();
         n.peer_view = Some(PeerView(Arc::clone(&conns)));
-        n.peer_wait = if !cfg.peers.is_empty() {
+        n.peer_wait = if !cfg.peers.is_empty() || !cfg.seeds.is_empty() {
             let fresh = n.utxo.height() == 0;
             Some((!fresh).then(|| Instant::now() + cfg.timeouts.peer_wait))
         } else if !cfg.only_peers && !proto.book.is_empty() {
@@ -169,6 +172,13 @@ pub fn start(cfg: NetConfig, node: Arc<Mutex<LocalNode>>) -> io::Result<NetHandl
             None
         };
     }
+    // Une adresse de la maison compte comme sûre à elle seule : un DNS ne doit pas pouvoir en donner.
+    let mut peers = cfg.peers;
+    peers.extend(
+        cfg.seeds
+            .iter()
+            .filter(|a| !crate::addrbook::is_home(&a.ip().to_canonical())),
+    );
     let shared = Arc::new(Shared {
         node,
         proto: Mutex::new(proto),
@@ -177,7 +187,7 @@ pub fn start(cfg: NetConfig, node: Arc<Mutex<LocalNode>>) -> io::Result<NetHandl
         connecting: Mutex::new(HashSet::new()),
         next_id: AtomicU64::new(1),
         stop: AtomicBool::new(false),
-        peers: cfg.peers,
+        peers,
         only_peers: cfg.only_peers,
         relay_after: Mutex::new(Instant::now()),
         listen: local,
@@ -719,6 +729,7 @@ mod tests {
 
     fn cfg(t: &TestNode, listen: bool, peers: Vec<SocketAddr>) -> NetConfig {
         NetConfig {
+            seeds: Vec::new(),
             listen: listen.then(|| "127.0.0.1:0".parse().unwrap()),
             relay: None,
             only_peers: false,
@@ -776,6 +787,28 @@ mod tests {
         assert!(hb.peers()[0].1, "pair entrant chez B");
         ha.stop();
         hb.stop();
+    }
+
+    /// Un DNS détourné ne doit donner ni confiance, ni nœud « de la maison ».
+    #[test]
+    fn seeds_are_called_but_never_trusted() {
+        let t = test_node("seeds", 0);
+        let public: SocketAddr = "203.0.113.9:39735".parse().unwrap();
+        let seeds = vec![
+            "192.168.1.9:39735".parse().unwrap(),
+            public,
+            "127.0.0.1:39735".parse().unwrap(),
+        ];
+        let conf = NetConfig {
+            seeds,
+            ..cfg(&t, false, vec![])
+        };
+        let h = start(conf, Arc::clone(&t.node)).unwrap();
+        assert_eq!(h.shared.peers, vec![public]);
+        assert!(h.shared.proto.lock().unwrap().trusted.is_empty());
+        // Nœud neuf : pas de minage avant d'avoir joint le réseau.
+        assert_eq!(t.node.lock().unwrap().peer_wait, Some(None));
+        h.stop();
     }
 
     #[test]

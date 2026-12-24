@@ -18,6 +18,8 @@ use std::time::Duration;
 pub struct NodeConfig {
     pub data_dir: PathBuf,
     pub peers: Vec<SocketAddr>,
+    /// Nœuds publics de départ, sans confiance particulière (`NetConfig::seeds`).
+    pub seeds: Vec<SocketAddr>,
     /// Écoute P2P (`--listen`) ; aucune par défaut.
     pub listen: Option<SocketAddr>,
     /// Écoute pour le programme d'un relais, sur cette machine (`--relay-listen`).
@@ -188,7 +190,8 @@ pub const DEFAULT_MAX_INBOUND: usize = 32;
 
 pub fn run(cfg: NodeConfig) -> Result<(), String> {
     let mut opened = open_node(&cfg.data_dir)?;
-    opened.solo = cfg.peers.is_empty() && cfg.listen.is_none() && cfg.relay.is_none();
+    opened.solo =
+        cfg.peers.is_empty() && cfg.seeds.is_empty() && cfg.listen.is_none() && cfg.relay.is_none();
     if let Some((height, hash)) = cfg.trusted_block {
         let LocalNode { finality, tree, .. } = &mut opened;
         finality.trust(tree, height, hash)?;
@@ -247,6 +250,7 @@ pub fn run(cfg: NodeConfig) -> Result<(), String> {
                 relay: cfg.relay,
                 only_peers: cfg.only_peers,
                 peers: cfg.peers,
+                seeds: cfg.seeds,
                 max_inbound: cfg.max_inbound,
                 max_outbound: MAX_OUTBOUND,
                 data_dir: cfg.data_dir.clone(),

@@ -36,7 +36,9 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Config, String> {
         }
     }
     params::select(network);
-    let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME absent : donnez --datadir")?);
+    let home = PathBuf::from(
+        std::env::home_dir().ok_or("dossier personnel introuvable : donnez --datadir")?,
+    );
     let folder = match network {
         Network::Main => ".bdlxs",
         Network::Testnet => ".bdlxs-testnet",

@@ -117,8 +117,9 @@ fn read_form(dest: &str, amount: &str, fee: &str) -> Result<Command, String> {
 }
 
 fn default_backup_path() -> String {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    format!("{home}/bdlxs-sauvegarde-{}.json", now())
+    let home = std::env::home_dir().unwrap_or_else(|| ".".into());
+    let file = home.join(format!("bdlxs-sauvegarde-{}.json", now()));
+    file.display().to_string()
 }
 
 impl App {
