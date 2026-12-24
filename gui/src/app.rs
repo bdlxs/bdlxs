@@ -417,11 +417,18 @@ impl App {
         }
         // Une ancienne adresse vide peut encore être payée : le fichier reste nécessaire.
         if view.backup_needed && !view.words_cover_all {
-            todo.push((
+            // Copie automatique en marche : rien à cliquer.
+            let auto = view
+                .auto_copy
+                .is_some_and(|t| now().saturating_sub(t) < 86_400);
+            todo.push(if auto { (
+                "Portefeuille modifié : la copie automatique l'enregistre dans quelques minutes.".into(),
+                None,
+            ) } else { (
                 "Sauvegarde à faire : sans elle, une panne de disque ferait perdre vos pièces."
                     .into(),
                 Some("Sauvegarder maintenant"),
-            ));
+            ) });
         }
         for (text, button) in todo {
             let fill = match ui.visuals().dark_mode {
@@ -1314,6 +1321,10 @@ impl App {
                     warn(ui),
                     "Ce fichier n'est pas protégé par un mot de passe : qui l'a peut prendre vos pièces.",
                 );
+            }
+            if let Some(t) = view.auto_copy {
+                let text = format!("Copie automatique sur un autre ordinateur : dernière le {}.", look::date(t));
+                ui.colored_label(good(ui), text);
             }
             let label = ui.label("Fichier à créer");
             ui.add(egui::TextEdit::singleline(&mut self.backup_path).desired_width(540.0))

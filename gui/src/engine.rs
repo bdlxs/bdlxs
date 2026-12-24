@@ -191,6 +191,8 @@ pub struct View {
     pub pool_empty: bool,
     /// Les prochaines clés ne sont dans aucune sauvegarde faite d'ici.
     pub backup_needed: bool,
+    /// Dernière copie automatique vers un autre ordinateur.
+    pub auto_copy: Option<u64>,
     /// Dernier résultat : réussite ou non, texte.
     pub notice: Option<(bool, String)>,
     pub busy: bool,
@@ -212,6 +214,8 @@ pub struct Engine {
     backed_up: (usize, String),
     /// Bloc pour lequel les pièces ont été lues ; vide : à relire.
     coins_at: String,
+    /// Dernière marque de copie automatique lue.
+    copy_mark: Option<SystemTime>,
     /// Heures des blocs déjà lues, par hauteur.
     times: HashMap<u32, u64>,
 }
@@ -234,6 +238,7 @@ impl Engine {
             sent: Vec::new(),
             backed_up: (0, String::new()),
             coins_at: String::new(),
+            copy_mark: None,
             times: HashMap::new(),
         };
         if let Err(err) = e.load_log() {
@@ -364,8 +369,44 @@ impl Engine {
         }
     }
 
+    /// Un autre ordinateur copie `wallet.json`, vérifie sa copie, puis laisse ici l'empreinte de ce
+    /// qu'il a (`copie-ailleurs`, double SHA-256) : la sauvegarde est faite, sans un clic.
+    fn read_copy_mark(&mut self) {
+        let mark = self.config.datadir.join("copie-ailleurs");
+        let Ok(time) = std::fs::metadata(&mark).and_then(|m| m.modified()) else {
+            return;
+        };
+        if self.copy_mark == Some(time) {
+            return;
+        }
+        let hash = || {
+            let content = std::fs::read(self.config.wallet_path()).ok()?;
+            Some(internal_to_hex(&monnaie::header::sha256d(&content)))
+        };
+        let copied = std::fs::read_to_string(&mark).unwrap_or_default();
+        let same = || hash().is_some_and(|h| h == copied.trim());
+        // Relu après le chargement : le fichier a pu changer entre-temps.
+        let wallet = same()
+            .then(|| self.fresh_wallet().ok())
+            .flatten()
+            .filter(|_| same());
+        self.copy_mark = Some(time);
+        let seconds = time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        self.set(|v| v.auto_copy = Some(seconds));
+        if let Some(w) = wallet {
+            let count = w.key_counts().1;
+            let covered = (count, w.fingerprint(count));
+            if self.backed_up != covered {
+                self.backed_up = covered;
+                let _ = self.save_log();
+                self.reload_wallet();
+            }
+        }
+    }
+
     /// Relit l'état du nœud, et les pièces si un bloc est arrivé.
     pub fn refresh(&mut self) {
+        self.read_copy_mark();
         let node = match self.node_info() {
             Ok(n) => n,
             Err(e) => {
@@ -1193,6 +1234,44 @@ pub(crate) mod tests {
         std::fs::remove_file(&path).unwrap();
         let (mut e, v) = engine(&dir, "127.0.0.1:1");
         assert!(step(&mut e, &v, Command::CreateWallet).backup_needed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn automatic_copy_counts_only_when_it_is_this_wallet() {
+        let dir = temp_dir("copie-auto");
+        let (mut e, v) = engine(&dir, "127.0.0.1:1");
+        assert!(step(&mut e, &v, Command::CreateWallet).backup_needed);
+        let (path, mark) = (dir.join("wallet.json"), dir.join("copie-ailleurs"));
+        let hash = || {
+            let content = std::fs::read(&path).unwrap();
+            internal_to_hex(&monnaie::header::sha256d(&content))
+        };
+        let put = |text: String, at: u64| {
+            std::fs::write(&mark, text).unwrap();
+            let time = UNIX_EPOCH + Duration::from_secs(at);
+            let f = std::fs::File::options().write(true).open(&mark).unwrap();
+            f.set_modified(time).unwrap();
+        };
+        put("00".repeat(32), 1_000);
+        e.refresh();
+        assert!(v.lock().unwrap().backup_needed);
+        put(format!("{}\n", hash()), 2_000);
+        e.refresh();
+        let s = v.lock().unwrap().clone();
+        assert_eq!((s.backup_needed, s.auto_copy), (false, Some(2_000)));
+        // Retenu après une fermeture ; périmé dès que les clés changent.
+        let old = hash();
+        let new = pass("un bon mot de passe");
+        let set = Command::SetPassword { old: pass(""), new };
+        assert!(step(&mut e, &v, set).backup_needed);
+        put(old, 3_000);
+        e.refresh();
+        assert!(v.lock().unwrap().backup_needed, "copie de l'ancien fichier");
+        put(hash(), 4_000);
+        e.refresh();
+        let (_, v) = engine(&dir, "127.0.0.1:1");
+        assert!(!v.lock().unwrap().backup_needed);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

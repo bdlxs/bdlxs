@@ -159,6 +159,9 @@ cd gui && cargo build --release
   programme donne le montant possible en une fois.
 - Les frais sont montrés avant l'envoi, et rien ne part sans confirmation.
 - Un mot de passe peut protéger `wallet.json` et ses sauvegardes (voir ci-dessus).
+- Copie automatique : un autre ordinateur peut copier `wallet.json` régulièrement, puis écrire dans le même
+  dossier un fichier `copie-ailleurs` avec le double SHA-256 de sa copie (hexadécimal, à l'envers comme un txid). La fenêtre compte alors
+  la sauvegarde comme faite.
 - Le nœud ne garde pas l'historique : la fenêtre montre les pièces présentes et les envois faits
   depuis elle, pas les anciens mouvements.
 
