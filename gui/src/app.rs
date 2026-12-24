@@ -1,21 +1,16 @@
 //! La fenêtre : onglets, formulaires et barre d'état.
 
+use std::collections::HashSet;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, Color32, RichText};
 use monnaie::wallet::{format_amount, parse_amount};
 
-use crate::engine::{now, CoinRow, Command, Config, Secret, SendState, Sent, View, WalletState};
+use crate::engine::{now, Command, Config, Secret, SendState, View, WalletState};
+use crate::look::{self, bad, good, gray, muted, warn};
 
 pub const LOGO: &[u8] = include_bytes!("../assets/bdlxs.png");
-const ACCENT: Color32 = Color32::from_rgb(0x4c, 0x8d, 0xff);
-const GOOD: Color32 = Color32::from_rgb(0x5f, 0xc9, 0x8a);
-const WARN: Color32 = Color32::from_rgb(0xf0, 0xb4, 0x4c);
-const BAD: Color32 = Color32::from_rgb(0xf0, 0x6b, 0x6b);
-const MUTED: Color32 = Color32::from_rgb(0xa6, 0xad, 0xbb);
-/// Pièces affichées au plus.
-const MAX_ROWS: usize = 500;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -52,38 +47,23 @@ pub struct App {
     phrase: Secret,
     /// Envoi confirmé, réponse attendue.
     confirmed: bool,
-    logo: Option<egui::TextureHandle>,
+    show_about: bool,
+    /// Montants cachés dans la vue d'ensemble.
+    masked: bool,
+    custom_fee: bool,
+    /// Adresse choisie dans la liste, et celle montrée en grand.
+    address: Option<String>,
+    shown_address: Option<String>,
+    /// Nombre d'adresses avant d'en demander une : la nouvelle est montrée à son arrivée.
+    wait_address: Option<usize>,
+    selected: Option<(String, u32, bool)>,
+    details: Option<Move>,
+    /// Filtres des transactions.
+    when: usize,
+    kind: usize,
+    search: String,
+    min_amount: String,
     qr: Option<(String, egui::TextureHandle)>,
-}
-
-pub fn set_style(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Dark);
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = Color32::from_rgb(0x24, 0x28, 0x30);
-    v.window_fill = Color32::from_rgb(0x2c, 0x31, 0x3b);
-    v.extreme_bg_color = Color32::from_rgb(0x1a, 0x1d, 0x23);
-    v.faint_bg_color = Color32::from_rgb(0x2a, 0x2f, 0x38);
-    v.selection.bg_fill = Color32::from_rgb(0x2f, 0x5f, 0xb8);
-    v.override_text_color = Some(Color32::from_rgb(0xf4, 0xf5, 0xf7));
-    // Sans contour, une case vide se confond avec le fond.
-    v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(0x6b, 0x74, 0x86));
-    ctx.set_visuals_of(egui::Theme::Dark, v);
-    ctx.all_styles_mut(|s| {
-        s.spacing.window_margin = egui::Margin::same(18);
-        for (kind, size) in [
-            (egui::TextStyle::Body, 15.0),
-            (egui::TextStyle::Button, 15.0),
-            (egui::TextStyle::Heading, 22.0),
-            (egui::TextStyle::Monospace, 14.0),
-            (egui::TextStyle::Small, 12.5),
-        ] {
-            if let Some(f) = s.text_styles.get_mut(&kind) {
-                f.size = size;
-            }
-        }
-        s.spacing.item_spacing = egui::vec2(10.0, 8.0);
-        s.spacing.button_padding = egui::vec2(14.0, 7.0);
-    });
 }
 
 /// Montant lisible : `61 600,00000000 BXL`.
@@ -98,15 +78,6 @@ fn coins(v: i64) -> String {
         out.push(c);
     }
     format!("{out},{frac} BXL")
-}
-
-fn ago(time: u64) -> String {
-    match now().saturating_sub(time) {
-        s if s < 60 => "à l'instant".into(),
-        s if s < 3600 => format!("il y a {} min", s / 60),
-        s if s < 86_400 => format!("il y a {} h", s / 3600),
-        s => format!("il y a {} j", s / 86_400),
-    }
 }
 
 fn short(s: &str) -> String {
@@ -173,7 +144,18 @@ impl App {
             show_restore: false,
             phrase: Secret::default(),
             confirmed: false,
-            logo: None,
+            show_about: false,
+            masked: false,
+            custom_fee: false,
+            address: None,
+            shown_address: None,
+            wait_address: None,
+            selected: None,
+            details: None,
+            when: 0,
+            kind: 0,
+            search: String::new(),
+            min_amount: String::new(),
             qr: None,
         }
     }
@@ -187,192 +169,294 @@ impl App {
     fn draw(&mut self, ui: &mut egui::Ui) {
         let view = self.view.lock().unwrap().clone();
         let ready = view.wallet == WalletState::Ready;
+        egui::Panel::top("menus").show(ui, |ui| self.menus(ui, &view));
         egui::Panel::top("onglets").show(ui, |ui| {
-            ui.add_space(6.0);
+            ui.add_space(3.0);
             ui.horizontal(|ui| {
-                let logo = self.logo(ui.ctx());
-                ui.image((logo, egui::vec2(34.0, 34.0)));
-                for (tab, name) in [
-                    (Tab::Overview, "Vue d'ensemble"),
-                    (Tab::Send, "Envoyer"),
-                    (Tab::Receive, "Recevoir"),
-                    (Tab::History, "Transactions"),
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (tab, image, name, help) in [
+                    (
+                        Tab::Overview,
+                        "overview",
+                        "Vue d'ensemble",
+                        "Le solde et les derniers mouvements",
+                    ),
+                    (
+                        Tab::Send,
+                        "send",
+                        "Envoyer",
+                        "Envoyer des BXL à une adresse",
+                    ),
+                    (
+                        Tab::Receive,
+                        "receive",
+                        "Recevoir",
+                        "Vos adresses, à donner pour être payé",
+                    ),
+                    (
+                        Tab::History,
+                        "history",
+                        "Transactions",
+                        "La liste des transactions",
+                    ),
                 ] {
-                    let text = RichText::new(name).size(16.0);
-                    let b = ui.add_enabled(ready, egui::Button::selectable(self.tab == tab, text));
-                    if b.clicked() {
+                    let image = look::icon(ui, image, 26.0);
+                    let b = egui::Button::image_and_text(image, name)
+                        .selected(self.tab == tab)
+                        .frame_when_inactive(self.tab == tab)
+                        .min_size(egui::vec2(0.0, 38.0));
+                    if ui.add_enabled(ready, b).on_hover_text(help).clicked() {
                         self.tab = tab;
                     }
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add_enabled(ready, egui::Button::new("Sauvegarder"))
-                        .clicked()
-                    {
-                        self.backup_path = default_backup_path();
-                        self.show_backup = true;
-                    }
-                    let b = ui.add_enabled(ready, egui::Button::new("Mot de passe"));
-                    if b.clicked() {
-                        self.show_password = true;
-                    }
-                    let b = ui.add_enabled(ready, egui::Button::new("24 mots"));
-                    if b.clicked() {
-                        self.show_words = true;
-                    }
-                });
             });
-            ui.add_space(6.0);
+            ui.add_space(3.0);
         });
         egui::Panel::bottom("etat").show(ui, |ui| self.status_bar(ui, &view));
-        let frame =
-            egui::Frame::central_panel(ui.style()).inner_margin(egui::Margin::symmetric(18, 8));
+        let frame = egui::Frame::central_panel(ui.style()).inner_margin(egui::Margin::same(12));
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink(false)
-                .show(ui, |ui| {
-                    self.banners(ui, &view);
-                    match &view.wallet {
-                        WalletState::Loading => {
-                            ui.spinner();
-                        }
-                        WalletState::Missing => self.welcome(ui, &view),
-                        WalletState::Error(e) => {
-                            ui.heading("Portefeuille illisible");
-                            ui.colored_label(BAD, e);
-                            ui.label("Rien n'a été modifié.");
-                        }
-                        WalletState::Ready => match self.tab {
-                            Tab::Overview => self.overview(ui, &view),
-                            Tab::Send => self.send(ui, &view),
-                            Tab::Receive => self.receive(ui, &view),
-                            Tab::History => self.history(ui, &view),
-                        },
-                    }
-                });
+            self.notice(ui, &view);
+            match &view.wallet {
+                WalletState::Loading => {
+                    ui.spinner();
+                }
+                WalletState::Missing => self.welcome(ui, &view),
+                WalletState::Error(e) => {
+                    ui.heading("Portefeuille illisible");
+                    ui.colored_label(bad(ui), e);
+                    ui.label("Rien n'a été modifié.");
+                }
+                WalletState::Ready => match self.tab {
+                    Tab::Overview => self.overview(ui, &view),
+                    Tab::Send => self.send(ui, &view),
+                    Tab::Receive => self.receive(ui, &view),
+                    Tab::History => self.history(ui, &view),
+                },
+            }
         });
         self.confirm_window(ui, &view);
         self.backup_window(ui, &view);
         self.password_window(ui, &view);
         self.words_window(ui, &view);
         self.restore_window(ui, &view);
+        self.address_window(ui, &view);
+        self.details_window(ui, &view);
+        self.about_window(ui);
     }
 
-    fn logo(&mut self, ctx: &egui::Context) -> egui::TextureId {
-        self.logo
-            .get_or_insert_with(|| {
-                let png = eframe::icon_data::from_png_bytes(LOGO).expect("logo intégré");
-                let size = [png.width as usize, png.height as usize];
-                let image = egui::ColorImage::from_rgba_unmultiplied(size, &png.rgba);
-                let options = egui::TextureOptions {
-                    mipmap_mode: Some(egui::TextureFilter::Linear),
-                    ..egui::TextureOptions::LINEAR
+    fn menus(&mut self, ui: &mut egui::Ui, view: &View) {
+        let ready = view.wallet == WalletState::Ready;
+        let missing = view.wallet == WalletState::Missing && !view.busy;
+        let item = |ui: &mut egui::Ui, enabled: bool, text: &str| {
+            ui.add_enabled(enabled, egui::Button::new(text)).clicked()
+        };
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("Fichier", |ui| {
+                if item(ui, missing, "Nouveau portefeuille") {
+                    self.order(Command::CreateWallet);
+                }
+                if item(ui, missing, "Restaurer avec 24 mots…") {
+                    self.show_restore = true;
+                }
+                ui.separator();
+                if item(ui, ready, "Sauvegarder le portefeuille…") {
+                    self.open_backup();
+                }
+                ui.separator();
+                if item(ui, true, "Quitter") {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+            ui.menu_button("Réglages", |ui| {
+                let password = match view.has_password {
+                    true => "Changer le mot de passe…",
+                    false => "Chiffrer le portefeuille…",
                 };
-                ctx.load_texture("logo", image, options)
-            })
-            .id()
-    }
-
-    fn status_bar(&self, ui: &mut egui::Ui, view: &View) {
-        ui.add_space(3.0);
-        ui.horizontal(|ui| {
-            match &view.node {
-                None => {
-                    let text = format!("Nœud injoignable ({})", self.config.rpc_addr);
-                    ui.colored_label(BAD, text).on_hover_text(&view.node_error);
+                if item(ui, ready, password) {
+                    self.show_password = true;
                 }
-                Some(n) => {
-                    let (color, text) = match (n.syncing, n.peers) {
-                        (true, _) => (WARN, "Synchronisation en cours"),
-                        (false, 0) => (WARN, "Aucun autre nœud connecté"),
-                        _ => (GOOD, "À jour"),
-                    };
-                    ui.colored_label(color, text);
-                    ui.separator();
-                    ui.label(format!("Bloc {}", n.height));
-                    ui.separator();
-                    ui.label(match n.peers {
-                        0 | 1 => format!("{} connexion", n.peers),
-                        p => format!("{p} connexions"),
-                    });
+                if item(ui, ready, "Mes 24 mots…") {
+                    self.show_words = true;
                 }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.config.network != "main" {
-                    ui.colored_label(WARN, "Réseau de test : pièces sans valeur");
-                }
-                if view.busy {
-                    ui.spinner();
+                ui.separator();
+                ui.checkbox(&mut self.masked, "Masquer les montants");
+            });
+            ui.menu_button("Aide", |ui| {
+                if item(ui, true, "À propos du portefeuille BDLXS") {
+                    self.show_about = true;
                 }
             });
         });
-        ui.add_space(3.0);
     }
 
-    fn banners(&mut self, ui: &mut egui::Ui, view: &View) {
-        ui.add_space(4.0);
+    fn open_backup(&mut self) {
+        self.backup_path = default_backup_path();
+        self.show_backup = true;
+    }
+
+    fn status_bar(&self, ui: &mut egui::Ui, view: &View) {
+        ui.horizontal(|ui| {
+            let (state, height) = match &view.node {
+                None => (Err("Nœud injoignable"), 0),
+                Some(n) if n.syncing => (Err("Synchronisation en cours"), n.height),
+                Some(n) if n.peers == 0 => (Err("Aucun autre nœud connecté"), n.height),
+                Some(n) => (Ok("À jour"), n.height),
+            };
+            match state {
+                Ok(t) => ui.label(t),
+                Err(t) => ui
+                    .colored_label(bad(ui), t)
+                    .on_hover_text(match &view.node {
+                        None => format!("{} : {}", self.config.rpc_addr, view.node_error),
+                        Some(_) => "Le solde affiché peut être ancien.".into(),
+                    }),
+            };
+            if view.node.is_some() {
+                ui.separator();
+                ui.label(format!("Bloc {height}"));
+            }
+            if view.busy {
+                ui.spinner();
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (image, color, text) = match state {
+                    Ok(_) => ("synced", good(ui), "Portefeuille à jour"),
+                    Err(t) => ("warning", bad(ui), t),
+                };
+                ui.add(look::icon(ui, image, 18.0).tint(color))
+                    .on_hover_text(text);
+                let peers = view.node.as_ref().map_or(0, |n| n.peers);
+                let image = match peers {
+                    0 => "connect0",
+                    1..=3 => "connect1",
+                    4..=6 => "connect2",
+                    7..=9 => "connect3",
+                    _ => "connect4",
+                };
+                ui.add(look::icon(ui, image, 18.0))
+                    .on_hover_text(match peers {
+                        0 | 1 => format!("{peers} connexion au réseau BDLXS"),
+                        p => format!("{p} connexions au réseau BDLXS"),
+                    });
+                if view.wallet == WalletState::Ready {
+                    let (image, text) = match view.has_words {
+                        true => ("hd_enabled", "Ce portefeuille a ses 24 mots"),
+                        false => ("hd_disabled", "Ce portefeuille n'a pas encore de 24 mots"),
+                    };
+                    ui.add(look::icon(ui, image, 18.0)).on_hover_text(text);
+                    let (image, text) = match view.has_password {
+                        true => ("lock_closed", "Protégé par un mot de passe"),
+                        false => ("lock_open", "Sans mot de passe"),
+                    };
+                    ui.add(look::icon(ui, image, 18.0)).on_hover_text(text);
+                }
+                ui.label("BXL");
+                if self.config.network != "main" {
+                    ui.separator();
+                    ui.colored_label(warn(ui), "Réseau de test : pièces sans valeur");
+                }
+            });
+        });
+    }
+
+    /// Résultat de la dernière action.
+    fn notice(&mut self, ui: &mut egui::Ui, view: &View) {
         if let Some((ok, text)) = &view.notice {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(if *ok { GOOD } else { BAD }, text);
-                if ui.small_button("Fermer").clicked() {
-                    self.view.lock().unwrap().notice = None;
-                }
+            look::panel(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if look::icon_button(ui, "remove", "Masquer ce message").clicked() {
+                            self.view.lock().unwrap().notice = None;
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let (image, color) = match ok {
+                                true => ("synced", good(ui)),
+                                false => ("warning", bad(ui)),
+                            };
+                            ui.add(look::icon(ui, image, 18.0).tint(color));
+                            ui.add(egui::Label::new(text).wrap());
+                        });
+                    });
+                });
             });
         }
-        if view.wallet == WalletState::Ready && !view.has_password {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(
-                    WARN,
-                    "Pas de mot de passe : qui copie ce portefeuille peut le vider.",
-                );
-                if ui.small_button("Mettre un mot de passe").clicked() {
-                    self.show_password = true;
-                }
-            });
-        }
-        if view.wallet == WalletState::Ready && view.has_password && !view.has_words {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(
-                    WARN,
-                    "Pas encore de 24 mots : notés sur papier, ils permettent de retrouver ses pièces sans fichier.",
-                );
-                if ui.small_button("Créer mes 24 mots").clicked() {
-                    self.show_words = true;
-                }
-            });
-        }
+    }
+
+    /// Ce qui reste à faire pour ne pas perdre ses pièces, le plus urgent d'abord.
+    fn alerts(&mut self, ui: &mut egui::Ui, view: &View) {
         let uncovered = view.uncovered.unwrap_or(0);
+        let mut todo: Vec<(String, Option<&str>)> = Vec::new();
+        if !view.has_password {
+            todo.push((
+                "Pas de mot de passe : qui copie ce portefeuille peut le vider.".into(),
+                Some("Mettre un mot de passe"),
+            ));
+        } else if !view.has_words {
+            todo.push((
+                "Pas encore de 24 mots : notés sur papier, ils permettent de retrouver ses pièces sans fichier."
+                    .into(),
+                Some("Créer mes 24 mots"),
+            ));
+        }
         if view.has_words && uncovered > 0 {
-            ui.horizontal_wrapped(|ui| {
-                let text = format!(
-                    "{} sont sur d'anciennes adresses, que vos 24 mots ne couvrent pas. Donnez votre \
-                     nouvelle adresse à vos mineurs.",
-                    coins(uncovered)
-                );
-                ui.colored_label(WARN, text);
-                if view.movable > 0 {
-                    let b = egui::Button::new("Les déplacer").small();
-                    if ui.add_enabled(!view.busy, b).clicked() {
-                        self.order(Command::MoveCoins);
-                    }
-                } else {
-                    muted(ui, "Le reste pourra l'être plus tard : envoi en attente, ou minage de moins de 100 blocs.");
-                }
+            let start = format!(
+                "{} sont sur d'anciennes adresses, que vos 24 mots ne couvrent pas. Donnez votre nouvelle \
+                 adresse à vos mineurs.",
+                coins(uncovered)
+            );
+            todo.push(match view.movable > 0 {
+                true => (start, Some("Les déplacer")),
+                false => (
+                    format!(
+                        "{start} Le reste pourra être déplacé plus tard : envoi en attente, ou minage de moins \
+                         de 100 blocs."
+                    ),
+                    None,
+                ),
             });
         }
         // Une ancienne adresse vide peut encore être payée : le fichier reste nécessaire.
-        let covered = view.words_cover_all;
-        if view.wallet == WalletState::Ready && view.backup_needed && !covered {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(
-                    WARN,
-                    "Sauvegarde à faire : sans elle, une panne de disque ferait perdre vos pièces.",
-                );
-                if ui.small_button("Sauvegarder maintenant").clicked() {
-                    self.backup_path = default_backup_path();
-                    self.show_backup = true;
-                }
-            });
+        if view.backup_needed && !view.words_cover_all {
+            todo.push((
+                "Sauvegarde à faire : sans elle, une panne de disque ferait perdre vos pièces."
+                    .into(),
+                Some("Sauvegarder maintenant"),
+            ));
+        }
+        for (text, button) in todo {
+            let fill = match ui.visuals().dark_mode {
+                true => Color32::from_rgb(0x4a, 0x3c, 0x1c),
+                false => Color32::from_rgb(0xff, 0xee, 0xc2),
+            };
+            let frame = egui::Frame::new().fill(fill).corner_radius(3);
+            frame
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if let Some(name) = button {
+                                if ui
+                                    .add_enabled(!view.busy, egui::Button::new(name))
+                                    .clicked()
+                                {
+                                    match name {
+                                        "Mettre un mot de passe" => self.show_password = true,
+                                        "Créer mes 24 mots" => self.show_words = true,
+                                        "Les déplacer" => self.order(Command::MoveCoins),
+                                        _ => self.open_backup(),
+                                    }
+                                }
+                            }
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.add(look::icon(ui, "warning", 18.0));
+                                    ui.add(egui::Label::new(text).wrap());
+                                },
+                            );
+                        });
+                    });
+                });
         }
     }
 
@@ -380,7 +464,7 @@ impl App {
         if !self.show_password {
             return;
         }
-        egui::Modal::new(egui::Id::unique("mot de passe")).show(ui.ctx(), |ui| {
+        look::modal(ui, egui::Id::unique("mot de passe")).show(ui.ctx(), |ui| {
             ui.set_width(560.0);
             ui.heading(if view.has_password {
                 "Changer le mot de passe"
@@ -401,7 +485,7 @@ impl App {
                 "Quatre ou cinq mots sans rapport entre eux font un bon mot de passe.",
             );
             ui.colored_label(
-                WARN,
+                warn(ui),
                 "Oublié, personne ne peut le retrouver : vos pièces seraient perdues. Notez-le sur \
                  papier, à l'abri.",
             );
@@ -410,9 +494,9 @@ impl App {
             let short = new.0.chars().count() < min;
             let same = *new.0 == *again.0;
             if !new.0.is_empty() && short {
-                ui.colored_label(BAD, format!("Au moins {min} caractères."));
+                ui.colored_label(bad(ui), format!("Au moins {min} caractères."));
             } else if !again.0.is_empty() && !same {
-                ui.colored_label(BAD, "Les deux mots de passe sont différents.");
+                ui.colored_label(bad(ui), "Les deux mots de passe sont différents.");
             }
             ui.horizontal(|ui| {
                 let can = !view.busy && self.understood && !short && same;
@@ -452,7 +536,7 @@ impl App {
         if !self.show_words {
             return;
         }
-        egui::Modal::new(egui::Id::unique("24 mots")).show(ui.ctx(), |ui| {
+        look::modal(ui, egui::Id::unique("24 mots")).show(ui.ctx(), |ui| {
             ui.set_width(600.0);
             ui.heading("Vos 24 mots");
             let mut close = false;
@@ -474,15 +558,15 @@ impl App {
                     );
                     if !view.addresses.is_empty() && !view.words_cover_all {
                         ui.colored_label(
-                            WARN,
+                            warn(ui),
                             "Ils ne couvrent que les nouvelles adresses. Pour les anciennes, gardez aussi \
                              une sauvegarde du fichier.",
                         );
                     }
-                    ui.colored_label(WARN, "Personne ne doit les voir : ils donnent accès à tout.");
+                    ui.colored_label(warn(ui), "Personne ne doit les voir : ils donnent accès à tout.");
                     password_field(ui, "Mot de passe", &mut self.password);
                     if !view.words_error.is_empty() {
-                        ui.colored_label(BAD, &view.words_error);
+                        ui.colored_label(bad(ui), &view.words_error);
                     }
                     ui.horizontal(|ui| {
                         let text = match view.has_words {
@@ -514,7 +598,7 @@ impl App {
                         secret_field(ui, &format!("Mot n° {}", n + 1), a, false);
                     }
                     if !w.error.is_empty() {
-                        ui.colored_label(BAD, &w.error);
+                        ui.colored_label(bad(ui), &w.error);
                     }
                     ui.horizontal(|ui| {
                         let can = !view.busy && self.answers.iter().all(|a| !a.0.is_empty());
@@ -537,7 +621,7 @@ impl App {
                         ui.ctx().request_repaint_after(std::time::Duration::from_secs(5));
                     }
                     ui.label("Écrivez-les sur papier, dans l'ordre et avec leur numéro.");
-                    ui.colored_label(WARN, "Ni photo, ni fichier, ni message.");
+                    ui.colored_label(warn(ui), "Ni photo, ni fichier, ni message.");
                     ui.add_space(6.0);
                     egui::Grid::new("mots")
                         .num_columns(4)
@@ -585,7 +669,7 @@ impl App {
         if !self.show_restore {
             return;
         }
-        egui::Modal::new(egui::Id::unique("retrouver")).show(ui.ctx(), |ui| {
+        look::modal(ui, egui::Id::unique("retrouver")).show(ui.ctx(), |ui| {
             ui.set_width(600.0);
             ui.heading("Retrouver un portefeuille");
             ui.label("Tapez vos 24 mots dans l'ordre, séparés par des espaces.");
@@ -596,8 +680,8 @@ impl App {
             let words = monnaie::words::read(&self.phrase.0);
             let count = self.phrase.0.split_whitespace().count();
             match &words {
-                Ok(_) => ui.colored_label(GOOD, "Ces 24 mots sont valables."),
-                Err(e) if count >= monnaie::words::COUNT => ui.colored_label(BAD, e),
+                Ok(_) => ui.colored_label(good(ui), "Ces 24 mots sont valables."),
+                Err(e) if count >= monnaie::words::COUNT => ui.colored_label(bad(ui), e),
                 Err(_) => ui.label(format!("{count} sur {}", monnaie::words::COUNT)),
             };
             ui.label("Choisissez un mot de passe pour cet ordinateur.");
@@ -608,12 +692,12 @@ impl App {
             let short = new.0.chars().count() < min;
             let same = *new.0 == *again.0;
             if !new.0.is_empty() && short {
-                ui.colored_label(BAD, format!("Au moins {min} caractères."));
+                ui.colored_label(bad(ui), format!("Au moins {min} caractères."));
             } else if !again.0.is_empty() && !same {
-                ui.colored_label(BAD, "Les deux mots de passe sont différents.");
+                ui.colored_label(bad(ui), "Les deux mots de passe sont différents.");
             }
             if let Some((false, e)) = &view.notice {
-                ui.colored_label(BAD, e);
+                ui.colored_label(bad(ui), e);
             }
             ui.horizontal(|ui| {
                 let can = !view.busy && words.is_ok() && !short && same;
@@ -635,103 +719,170 @@ impl App {
     }
 
     fn overview(&mut self, ui: &mut egui::Ui, view: &View) {
-        ui.heading("Solde");
-        if view.node.is_none() {
-            ui.colored_label(
-                WARN,
-                "Le nœud ne répond pas : ces montants peuvent être anciens.",
-            );
-        }
-        egui::Grid::new("solde")
-            .num_columns(2)
-            .spacing([40.0, 8.0])
-            .show(ui, |ui| {
-                ui.label("Disponible");
-                ui.label(RichText::new(coins(view.available)).size(20.0).strong());
-                ui.end_row();
-                if view.returning > 0 {
-                    ui.label("Monnaie de vos envois en attente");
-                    ui.label(coins(view.returning));
-                    ui.end_row();
-                }
-                ui.label("Minage en maturation");
-                ui.label(coins(view.maturing));
-                ui.end_row();
-                ui.label("Total");
-                ui.label(coins(view.available + view.returning + view.maturing));
-                ui.end_row();
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            self.alerts(ui, view);
+            let masked = self.masked;
+            let amount = |v: i64| match masked {
+                true => coins(v).replace(|c: char| c.is_ascii_digit(), "#"),
+                false => coins(v),
+            };
+            let stale = view.node.as_ref().is_none_or(|n| n.syncing);
+            let title = |ui: &mut egui::Ui, text: &str| {
+                ui.horizontal(|ui| {
+                    ui.heading(text);
+                    if stale {
+                        ui.add(look::icon(ui, "warning", 18.0).tint(bad(ui))).on_hover_text(
+                            "Le nœud n'est pas à jour ou ne répond pas : ces montants peuvent être anciens.",
+                        );
+                    }
+                });
+                ui.add_space(4.0);
+            };
+            ui.columns(2, |cols| {
+                look::panel(&mut cols[0], |ui| {
+                    ui.set_width(ui.available_width());
+                    title(ui, "Soldes");
+                    let line = |ui: &mut egui::Ui, name: &str, v: i64, help: &str| {
+                        ui.horizontal(|ui| {
+                            ui.label(name).on_hover_text(help);
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(look::bold(amount(v)));
+                            });
+                        });
+                    };
+                    line(ui, "Disponible :", view.available, "Ce que vous pouvez dépenser maintenant");
+                    line(
+                        ui,
+                        "En attente :",
+                        view.returning,
+                        "Ce qui vous revient de vos envois, au prochain bloc",
+                    );
+                    line(
+                        ui,
+                        "Immature :",
+                        view.maturing,
+                        &format!(
+                            "Récompenses de minage : elles se dépensent après {} blocs",
+                            monnaie::params::COINBASE_MATURITY
+                        ),
+                    );
+                    ui.separator();
+                    let total = view.available + view.returning + view.maturing;
+                    line(ui, "Total :", total, "Tout ce que contient ce portefeuille");
+                });
+                look::panel(&mut cols[1], |ui| {
+                    ui.set_width(ui.available_width());
+                    title(ui, "Transactions récentes");
+                    let rows = moves(view);
+                    if rows.is_empty() {
+                        muted(ui, "Aucune transaction pour l'instant.");
+                    }
+                    for m in rows.iter().take(6) {
+                        if recent(ui, m, &amount(m.amount)).clicked() {
+                            self.tab = Tab::History;
+                            self.selected = Some(m.id());
+                        }
+                    }
+                });
             });
-        muted(
-            ui,
-            &format!(
-                "Une récompense de minage se dépense après {} blocs.",
-                monnaie::params::COINBASE_MATURITY
-            ),
-        );
-        ui.add_space(10.0);
-        ui.heading("Derniers mouvements");
-        if view.sent.is_empty() && view.coins.is_empty() {
-            muted(ui, "Rien pour l'instant.");
-        }
-        self.sent_rows(ui, &view.sent[..view.sent.len().min(3)], view.busy);
-        coin_rows(ui, "apercu", &view.coins[..view.coins.len().min(8)]);
+        });
     }
 
     fn send(&mut self, ui: &mut egui::Ui, view: &View) {
-        ui.heading("Envoyer des BXL");
-        ui.label(format!("Disponible : {}", coins(view.available)));
-        ui.add_space(6.0);
-        let field = |ui: &mut egui::Ui, name: &str, hint: &str, text: &mut String, width: f32| {
-            let label = ui.label(name);
-            ui.add(
-                egui::TextEdit::singleline(text)
-                    .hint_text(hint)
-                    .desired_width(width),
-            )
-            .labelled_by(label.id);
-        };
-        let hint = monnaie::params::chain().bech32_hrp;
-        field(
-            ui,
-            "Adresse du destinataire",
-            &format!("{hint}1q…"),
-            &mut self.dest,
-            560.0,
-        );
-        field(ui, "Montant en BXL", "1,5", &mut self.amount, 220.0);
-        field(
-            ui,
-            "Frais en unités par vB (facultatif)",
-            "automatiques",
-            &mut self.fee_rate,
-            220.0,
-        );
+        look::panel(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let hint = format!(
+                "Entrez une adresse BDLXS (par exemple {}1q…)",
+                monnaie::params::chain().bech32_hrp
+            );
+            egui::Grid::new("envoi")
+                .num_columns(2)
+                .spacing([12.0, 10.0])
+                .show(ui, |ui| {
+                    let label = ui.label("Payer à :");
+                    ui.horizontal(|ui| {
+                        let width = ui.available_width() - 90.0;
+                        let edit = egui::TextEdit::singleline(&mut self.dest).hint_text(hint);
+                        let field = ui.add(edit.desired_width(width)).labelled_by(label.id);
+                        if look::icon_button(ui, "editpaste", "Coller l'adresse").clicked() {
+                            self.dest.clear();
+                            field.request_focus();
+                            ui.ctx()
+                                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                        }
+                        if look::icon_button(ui, "remove", "Effacer l'adresse").clicked() {
+                            self.dest.clear();
+                        }
+                    });
+                    ui.end_row();
+                    let label = ui.label("Montant :");
+                    ui.horizontal(|ui| {
+                        let edit =
+                            egui::TextEdit::singleline(&mut self.amount).hint_text("0,00000000");
+                        ui.add(edit.desired_width(200.0)).labelled_by(label.id);
+                        ui.label("BXL");
+                    });
+                    ui.end_row();
+                });
+        });
+        look::panel(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.set_min_height(30.0);
+                ui.label(look::bold("Frais de transaction :"));
+                ui.radio_value(&mut self.custom_fee, false, "Recommandés");
+                ui.radio_value(&mut self.custom_fee, true, "Personnalisés :");
+                let edit = egui::TextEdit::singleline(&mut self.fee_rate).hint_text("1");
+                ui.add_enabled(self.custom_fee, edit.desired_width(70.0));
+                ui.label("unités par vB");
+            });
+        });
         if !self.form_error.is_empty() {
-            ui.colored_label(BAD, &self.form_error);
+            ui.colored_label(bad(ui), &self.form_error);
         }
-        ui.add_space(6.0);
-        let can = !view.busy && view.node.as_ref().is_some_and(|n| !n.syncing);
-        if primary(ui, can, "Vérifier l'envoi").clicked() {
-            match read_form(&self.dest, &self.amount, &self.fee_rate) {
-                Ok(c) => {
-                    self.form_error.clear();
-                    self.order(c);
+        ui.horizontal(|ui| {
+            let can = !view.busy && view.node.as_ref().is_some_and(|n| !n.syncing);
+            if primary(ui, can, "Envoyer…").clicked() {
+                let fee = if self.custom_fee {
+                    self.fee_rate.as_str()
+                } else {
+                    ""
+                };
+                match read_form(&self.dest, &self.amount, fee) {
+                    Ok(c) => {
+                        self.form_error.clear();
+                        self.order(c);
+                    }
+                    Err(e) => self.form_error = e,
                 }
-                Err(e) => self.form_error = e,
             }
-        }
+            if ui.button("Tout effacer").clicked() {
+                self.clear_form();
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(look::bold(coins(view.available)));
+                ui.label("Solde :");
+            });
+        });
         muted(
             ui,
             "Vous verrez les frais avant de confirmer. Rien ne part avant.",
         );
     }
 
+    fn clear_form(&mut self) {
+        self.dest.clear();
+        self.amount.clear();
+        self.fee_rate.clear();
+        self.custom_fee = false;
+        self.form_error.clear();
+    }
+
     fn confirm_window(&mut self, ui: &mut egui::Ui, view: &View) {
         let Some(d) = &view.draft else {
             // Parti (ou peut-être parti) : le formulaire est vidé, pour ne pas payer deux fois.
             if !view.busy && std::mem::take(&mut self.confirmed) && !view.unsent {
-                self.dest.clear();
-                self.amount.clear();
+                self.clear_form();
                 self.tab = Tab::History;
             }
             return;
@@ -739,7 +890,7 @@ impl App {
         if !view.busy {
             self.confirmed = false;
         }
-        egui::Modal::new(egui::Id::unique("confirmer")).show(ui.ctx(), |ui| {
+        look::modal(ui, egui::Id::unique("confirmer")).show(ui.ctx(), |ui| {
             ui.set_width(520.0);
             ui.heading("Confirmer l'envoi");
             ui.label(if d.own {
@@ -758,19 +909,19 @@ impl App {
                         ("Total", d.amount + d.fee),
                     ] {
                         ui.label(name);
-                        ui.label(RichText::new(coins(v)).strong());
+                        ui.label(look::bold(coins(v)));
                         ui.end_row();
                     }
                 });
             ui.colored_label(
-                WARN,
+                warn(ui),
                 "Un envoi ne peut pas être annulé. Vérifiez bien l'adresse.",
             );
             if view.has_password {
                 password_field(ui, "Mot de passe", &mut self.password);
             }
             if !view.draft_error.is_empty() {
-                ui.colored_label(BAD, &view.draft_error);
+                ui.colored_label(bad(ui), &view.draft_error);
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -792,71 +943,115 @@ impl App {
     }
 
     fn receive(&mut self, ui: &mut egui::Ui, view: &View) {
-        ui.heading("Recevoir des BXL");
-        let Some(address) = view.addresses.first() else {
-            ui.label("Créez une adresse, puis donnez-la à la personne qui vous paie.");
-            if primary(ui, !view.busy, "Créer une adresse").clicked() {
-                self.order(Command::NewAddress(Secret::default()));
+        // L'adresse demandée est arrivée : on la montre.
+        if !view.busy {
+            if let Some(before) = self.wait_address.take() {
+                if view.addresses.len() > before {
+                    self.shown_address = view.addresses.first().cloned();
+                }
             }
-            return;
-        };
-        ui.horizontal(|ui| {
-            let qr = self.qr(ui.ctx(), address);
-            ui.image((qr, egui::vec2(190.0, 190.0)));
-            ui.vertical(|ui| {
-                ui.label("Votre adresse la plus récente");
-                ui.monospace(address);
+        }
+        look::panel(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label("Donnez une adresse à la personne qui vous paie, ou à votre mineur. Une nouvelle par personne reste plus discret.");
+            if view.has_password && view.pool_empty {
+                ui.label("Plus d'adresse d'avance : la suivante demande le mot de passe.");
+                password_field(ui, "Mot de passe", &mut self.password);
+            }
+            if primary(ui, !view.busy, "Créer une nouvelle adresse de réception").clicked() {
+                let password = std::mem::take(&mut self.password);
+                self.wait_address = Some(view.addresses.len());
+                self.order(Command::NewAddress(password));
+            }
+        });
+        ui.add_space(4.0);
+        ui.heading(format!("Vos adresses ({})", view.addresses.len()));
+        let chosen = view
+            .addresses
+            .iter()
+            .find(|a| Some(*a) == self.address.as_ref())
+            .cloned();
+        egui::Panel::bottom("actions adresses")
+            .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 8)))
+            .show_separator_line(false)
+            .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if primary(ui, true, "Copier l'adresse").clicked() {
-                        ui.ctx().copy_text(address.clone());
+                    let on = chosen.is_some();
+                    if ui.add_enabled(on, egui::Button::new("Montrer")).clicked() {
+                        self.shown_address = chosen.clone();
                     }
-                    if ui
-                        .add_enabled(!view.busy, egui::Button::new("Nouvelle adresse"))
-                        .clicked()
-                    {
-                        let password = std::mem::take(&mut self.password);
-                        self.order(Command::NewAddress(password));
+                    if ui.add_enabled(on, egui::Button::new("Copier l'adresse")).clicked() {
+                        ui.ctx().copy_text(chosen.clone().unwrap_or_default());
+                    }
+                    muted(ui, "Les anciennes adresses marchent toujours. Celles de la monnaie rendue par vos envois sont aussi ici.");
+                });
+            });
+        let width = ui.available_width() - 14.0;
+        let widths = [width - 160.0, 160.0];
+        ui.spacing_mut().item_spacing.y = 0.0;
+        look::header(
+            ui,
+            &widths,
+            &[
+                ("Adresse", false),
+                (if view.has_words { "24 mots" } else { "" }, false),
+            ],
+        );
+        let area = egui::ScrollArea::vertical().auto_shrink(false);
+        area.show_rows(ui, look::ROW, view.addresses.len(), |ui, range| {
+            for i in range {
+                let a = &view.addresses[i];
+                let (text, color) = match (view.has_words, i < view.covered_addresses) {
+                    (true, true) => ("couverte", good(ui)),
+                    (true, false) => ("hors des 24 mots", warn(ui)),
+                    _ => ("", gray(ui)),
+                };
+                let cells = [
+                    look::Cell(a.clone(), ui.visuals().text_color(), false),
+                    look::Cell(text.into(), color, false),
+                ];
+                let r = look::row(ui, i, chosen.as_ref() == Some(a), None, &widths, &cells);
+                if r.clicked() {
+                    self.address = Some(a.clone());
+                }
+                if r.double_clicked() {
+                    self.shown_address = Some(a.clone());
+                }
+                r.context_menu(|ui| {
+                    if ui.button("Copier l'adresse").clicked() {
+                        ui.ctx().copy_text(a.clone());
                     }
                 });
-                if view.has_password && view.pool_empty {
-                    ui.label("Plus d'adresse d'avance : la suivante demande le mot de passe.");
-                    password_field(ui, "Mot de passe", &mut self.password);
+            }
+        });
+    }
+
+    fn address_window(&mut self, ui: &mut egui::Ui, view: &View) {
+        let Some(address) = self.shown_address.clone() else {
+            return;
+        };
+        let place = view.addresses.iter().position(|a| *a == address);
+        look::modal(ui, egui::Id::unique("adresse")).show(ui.ctx(), |ui| {
+            ui.set_width(480.0);
+            ui.vertical_centered(|ui| {
+                ui.heading("Votre adresse de réception");
+                let qr = self.qr(ui.ctx(), &address);
+                ui.image((qr, egui::vec2(260.0, 260.0)));
+                ui.add(egui::Label::new(look::bold(&address)).wrap());
+                if view.has_words && place.is_some_and(|i| i >= view.covered_addresses) {
+                    ui.colored_label(warn(ui), "Vos 24 mots ne couvrent pas cette adresse : prenez-en plutôt une nouvelle.");
                 }
-                muted(
-                    ui,
-                    "Pour rester discret, une adresse par paiement est préférable.",
-                );
-                muted(
-                    ui,
-                    if view.has_words && !view.words_cover_all {
-                        "Les anciennes marchent toujours, mais vos 24 mots ne les couvrent pas."
-                    } else {
-                        "Les anciennes adresses marchent toujours."
-                    },
-                );
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if primary(ui, true, "Copier").clicked() {
+                    ui.ctx().copy_text(address.clone());
+                }
+                if ui.button("Fermer").clicked() {
+                    self.shown_address = None;
+                }
             });
         });
-        ui.add_space(10.0);
-        ui.collapsing(
-            format!("Toutes les adresses ({})", view.addresses.len()),
-            |ui| {
-                muted(
-                    ui,
-                    "Celles de la monnaie rendue par vos envois y sont aussi.",
-                );
-                for (i, a) in view.addresses.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.monospace(a);
-                        if view.has_words && i >= view.covered_addresses {
-                            ui.colored_label(WARN, "hors des 24 mots");
-                        }
-                        if ui.small_button("Copier").clicked() {
-                            ui.ctx().copy_text(a.clone());
-                        }
-                    });
-                }
-            },
-        );
     }
 
     fn qr(&mut self, ctx: &egui::Context, address: &str) -> egui::TextureId {
@@ -876,62 +1071,238 @@ impl App {
     }
 
     fn history(&mut self, ui: &mut egui::Ui, view: &View) {
-        ui.heading("Envois faits d'ici");
-        if view.sent.is_empty() {
-            muted(ui, "Aucun envoi.");
-        }
-        self.sent_rows(ui, &view.sent, view.busy);
-        ui.add_space(10.0);
-        ui.heading(format!("Pièces du portefeuille ({})", view.coins.len()));
-        muted(ui, "Les pièces déjà dépensées n'apparaissent pas ici.");
-        coin_rows(ui, "pieces", &view.coins[..view.coins.len().min(MAX_ROWS)]);
-        if view.coins.len() > MAX_ROWS {
-            muted(
+        ui.horizontal(|ui| {
+            let choose = |ui: &mut egui::Ui, id: &str, value: &mut usize, names: &[&str]| {
+                let combo = egui::ComboBox::from_id_salt(id)
+                    .selected_text(names[*value])
+                    .width(120.0);
+                combo.show_ui(ui, |ui| {
+                    for (i, name) in names.iter().enumerate() {
+                        ui.selectable_value(value, i, *name);
+                    }
+                });
+            };
+            choose(
                 ui,
-                &format!("Seules les {MAX_ROWS} plus récentes sont affichées."),
+                "quand",
+                &mut self.when,
+                &[
+                    "Toutes les dates",
+                    "Aujourd'hui",
+                    "Ce mois-ci",
+                    "Cette année",
+                ],
             );
+            choose(
+                ui,
+                "type",
+                &mut self.kind,
+                &["Tous les types", "Reçu", "Envoyé", "Miné"],
+            );
+            let width = ui.available_width() - 158.0;
+            let edit = egui::TextEdit::singleline(&mut self.search);
+            ui.add(
+                edit.hint_text("Chercher une adresse ou un identifiant")
+                    .desired_width(width),
+            );
+            let edit = egui::TextEdit::singleline(&mut self.min_amount);
+            ui.add(
+                edit.hint_text("Montant minimum")
+                    .desired_width(f32::INFINITY),
+            );
+        });
+        let min = parse_amount(&self.min_amount.trim().replace(',', ".")).unwrap_or(0);
+        let search = self.search.trim();
+        let mut rows = moves(view);
+        rows.retain(|m| {
+            let day = ["", "%F", "%Y-%m", "%Y"][self.when];
+            (self.when == 0 || m.time.is_some_and(|t| look::same(day, t, now())))
+                && (self.kind == 0 || self.kind == m.kind as usize)
+                && (m.address.contains(search) || m.txid.contains(search))
+                && m.amount.abs() >= min
+        });
+        let chosen = rows.iter().find(|m| Some(m.id()) == self.selected).cloned();
+        egui::Panel::bottom("actions transactions")
+            .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 8)))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let on = chosen.is_some();
+                    if ui.add_enabled(on, egui::Button::new("Détails…")).clicked() {
+                        self.details = chosen.clone();
+                    }
+                    if ui
+                        .add_enabled(on, egui::Button::new("Copier l'identifiant"))
+                        .clicked()
+                    {
+                        ui.ctx()
+                            .copy_text(chosen.as_ref().map_or(String::new(), |m| m.txid.clone()));
+                    }
+                    if let Some(m) = chosen
+                        .as_ref()
+                        .filter(|m| m.sent == Some(SendState::Waiting))
+                    {
+                        self.resend(ui, view, m);
+                    }
+                    muted(
+                        ui,
+                        "Les pièces reçues puis dépensées ne sont plus dans cette liste.",
+                    );
+                });
+            });
+        let width = ui.available_width() - 14.0;
+        let widths = [
+            36.0,
+            140.0,
+            150.0,
+            width - 36.0 - 140.0 - 150.0 - 170.0,
+            170.0,
+        ];
+        let titles = [
+            ("", false),
+            ("Date", false),
+            ("Type", false),
+            ("Adresse", false),
+            ("Montant (BXL)", true),
+        ];
+        ui.spacing_mut().item_spacing.y = 0.0;
+        look::header(ui, &widths, &titles);
+        if rows.is_empty() {
+            ui.add_space(8.0);
+            muted(ui, "Aucune transaction à montrer.");
+        }
+        let area = egui::ScrollArea::vertical().auto_shrink(false);
+        area.show_rows(ui, look::ROW, rows.len(), |ui, range| {
+            for i in range {
+                let m = &rows[i];
+                let text = ui.visuals().text_color();
+                let color = if m.settled() { text } else { gray(ui) };
+                let red = if m.amount < 0 { bad(ui) } else { color };
+                let amount = coins(m.amount).replace(" BXL", "");
+                let cells = [
+                    look::Cell(String::new(), color, false),
+                    look::Cell(m.time.map_or(String::new(), look::date), color, false),
+                    look::Cell(m.name().into(), color, false),
+                    look::Cell(m.address.clone(), color, false),
+                    look::Cell(
+                        if m.settled() {
+                            amount
+                        } else {
+                            format!("[{amount}]")
+                        },
+                        red,
+                        true,
+                    ),
+                ];
+                let selected = Some(m.id()) == self.selected;
+                let icon = Some((m.status_icon(), color));
+                let r = look::row(ui, i, selected, icon, &widths, &cells).on_hover_text(m.status());
+                if r.clicked() || r.secondary_clicked() {
+                    self.selected = Some(m.id());
+                }
+                if r.double_clicked() {
+                    self.details = Some(m.clone());
+                }
+                r.context_menu(|ui| {
+                    for (name, value) in [
+                        ("Copier l'adresse", &m.address),
+                        ("Copier le montant", &format_amount(m.amount.abs())),
+                        ("Copier l'identifiant de la transaction", &m.txid),
+                    ] {
+                        if ui.button(name).clicked() {
+                            ui.ctx().copy_text(value.clone());
+                        }
+                    }
+                    if ui.button("Détails de la transaction").clicked() {
+                        self.details = Some(m.clone());
+                    }
+                });
+            }
+        });
+    }
+
+    fn resend(&self, ui: &mut egui::Ui, view: &View, m: &Move) {
+        let b = ui
+            .add_enabled(!view.busy, egui::Button::new("Renvoyer"))
+            .on_hover_text("Le donner de nouveau au nœud, s'il tarde à être confirmé");
+        if b.clicked() {
+            self.order(Command::Resend(m.txid.clone()));
         }
     }
 
-    fn sent_rows(&self, ui: &mut egui::Ui, sent: &[Sent], busy: bool) {
-        for s in sent {
-            ui.horizontal_wrapped(|ui| {
-                let (color, text) = match s.state {
-                    SendState::Waiting => (WARN, "En attente"),
-                    SendState::Confirmed => (GOOD, "Confirmé"),
-                    SendState::Likely => (WARN, "À vérifier"),
-                };
-                let label = ui.colored_label(color, text);
-                if s.state == SendState::Likely {
-                    label.on_hover_text(
-                        "Ses pièces sont dépensées, sans doute par cet envoi, mais rien ne le \
-                         prouve d'ici. Demandez au destinataire avant de le refaire.",
-                    );
+    fn details_window(&mut self, ui: &mut egui::Ui, view: &View) {
+        let Some(m) = self.details.clone() else {
+            return;
+        };
+        // L'état a pu changer depuis l'ouverture.
+        let m = moves(view)
+            .into_iter()
+            .find(|n| n.id() == m.id())
+            .unwrap_or(m);
+        look::modal(ui, egui::Id::unique("details")).show(ui.ctx(), |ui| {
+            ui.set_width(620.0);
+            ui.heading("Détails de la transaction");
+            egui::Grid::new("details").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+                let mut lines = vec![
+                    ("État :", m.status()),
+                    ("Date :", m.time.map_or("pas encore connue".into(), look::date)),
+                    ("Type :", m.name().to_string()),
+                    ("Adresse :", m.address.clone()),
+                ];
+                if m.sent.is_some() {
+                    lines.push(("Frais :", coins(-m.fee)));
+                    lines.push(("Total :", coins(m.amount)));
+                } else {
+                    lines.push(("Montant :", coins(m.amount)));
                 }
-                ui.label(RichText::new(format!("−{}", coins(s.amount))).strong());
-                ui.label("vers");
-                ui.monospace(short(&s.dest)).on_hover_text(&s.dest);
-                muted(ui, &format!("{}, frais {}", ago(s.time), coins(s.fee)));
-                if ui.small_button("Copier l'identifiant").clicked() {
-                    ui.ctx().copy_text(s.txid.clone());
-                }
-                if s.state == SendState::Waiting
-                    && ui
-                        .add_enabled(!busy, egui::Button::new("Renvoyer").small())
-                        .on_hover_text("Le donner de nouveau au nœud, s'il tarde à être confirmé")
-                        .clicked()
-                {
-                    self.order(Command::Resend(s.txid.clone()));
+                lines.push(("Identifiant :", m.txid.clone()));
+                for (name, value) in lines {
+                    ui.label(look::bold(name));
+                    ui.add(egui::Label::new(value).wrap());
+                    ui.end_row();
                 }
             });
+            if m.sent == Some(SendState::Likely) {
+                ui.colored_label(
+                    warn(ui),
+                    "Ses pièces sont dépensées, sans doute par cet envoi, mais rien ne le prouve d'ici. \
+                     Demandez au destinataire avant de le refaire.",
+                );
+            }
+            if primary(ui, true, "Fermer").clicked() {
+                self.details = None;
+            }
+        });
+    }
+
+    fn about_window(&mut self, ui: &mut egui::Ui) {
+        if !self.show_about {
+            return;
         }
+        look::modal(ui, egui::Id::unique("a propos")).show(ui.ctx(), |ui| {
+            ui.set_width(460.0);
+            ui.horizontal(|ui| {
+                ui.add(look::icon(ui, "logo", 96.0));
+                ui.vertical(|ui| {
+                    ui.heading(concat!("Portefeuille BDLXS ", env!("CARGO_PKG_VERSION")));
+                    ui.label("Copyright © 2026 The BDLXS developers");
+                    ui.label(
+                        "Logiciel libre, licence MIT, fourni sans garantie. Présentation et icônes reprises de \
+                         Bitcoin Core (The Bitcoin Core developers ; icônes Typicons de Stephen Hutchings).",
+                    );
+                });
+            });
+            if primary(ui, true, "Fermer").clicked() {
+                self.show_about = false;
+            }
+        });
     }
 
     fn backup_window(&mut self, ui: &mut egui::Ui, view: &View) {
         if !self.show_backup {
             return;
         }
-        egui::Modal::new(egui::Id::unique("sauvegarde")).show(ui.ctx(), |ui| {
+        look::modal(ui, egui::Id::unique("sauvegarde")).show(ui.ctx(), |ui| {
             ui.set_width(560.0);
             ui.heading("Sauvegarder le portefeuille");
             ui.label("Copiez-le sur une clé USB, gardée ailleurs que près de l'ordinateur.");
@@ -940,7 +1311,7 @@ impl App {
                 ui.label("Le même mot de passe la protège : sans lui, elle ne sert à rien.");
             } else {
                 ui.colored_label(
-                    WARN,
+                    warn(ui),
                     "Ce fichier n'est pas protégé par un mot de passe : qui l'a peut prendre vos pièces.",
                 );
             }
@@ -980,9 +1351,10 @@ fn forget_history(ui: &egui::Ui, field: egui::Id) {
     }
 }
 
+/// Bouton principal, au contour marqué.
 fn primary(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Response {
-    let b = egui::Button::new(RichText::new(text).color(Color32::BLACK)).fill(ACCENT);
-    ui.add_enabled(enabled, b)
+    let line = egui::Stroke::new(1.5, ui.visuals().hyperlink_color);
+    ui.add_enabled(enabled, egui::Button::new(text).stroke(line))
 }
 
 /// Éteint pendant un travail : on ne saurait pas s'il est fait ou annulé.
@@ -991,33 +1363,205 @@ fn cancel(ui: &mut egui::Ui, view: &View) -> bool {
         .clicked()
 }
 
-fn muted(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).small().color(MUTED));
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Received = 1,
+    Sent = 2,
+    Mined = 3,
 }
 
-fn coin_rows(ui: &mut egui::Ui, id: &str, rows: &[CoinRow]) {
-    egui::Grid::new(id)
-        .num_columns(4)
-        .striped(true)
-        .spacing([24.0, 6.0])
-        .show(ui, |ui| {
-            for c in rows {
-                ui.label(if c.coinbase { "Minage" } else { "Reçu" });
-                ui.label(RichText::new(format!("+{}", coins(c.value))).strong());
-                let count = match c.confirmations {
-                    n @ (0 | 1) => format!("{n} confirmation"),
-                    n => format!("{n} confirmations"),
-                };
-                if c.spendable {
-                    ui.colored_label(MUTED, count);
-                } else {
-                    ui.colored_label(WARN, format!("{count}, en maturation"));
-                }
-                ui.monospace(short(&c.address))
-                    .on_hover_text(format!("{}\ntransaction {}", c.address, c.txid));
-                ui.end_row();
+/// Une ligne de la liste des transactions.
+#[derive(Clone)]
+struct Move {
+    kind: Kind,
+    time: Option<u64>,
+    address: String,
+    /// Négatif pour un envoi, frais compris.
+    amount: i64,
+    fee: i64,
+    txid: String,
+    vout: u32,
+    confirmations: u32,
+    spendable: bool,
+    sent: Option<SendState>,
+    /// Envoi vers une adresse de ce portefeuille.
+    own: bool,
+}
+
+impl Move {
+    fn id(&self) -> (String, u32, bool) {
+        (self.txid.clone(), self.vout, self.sent.is_some())
+    }
+
+    fn name(&self) -> &'static str {
+        match self.kind {
+            Kind::Received => "Reçu avec",
+            Kind::Sent if self.own => "Paiement à vous-même",
+            Kind::Sent => "Envoyé à",
+            Kind::Mined => "Miné",
+        }
+    }
+
+    fn icon(&self) -> &'static str {
+        match self.kind {
+            Kind::Received => "tx_input",
+            Kind::Sent if self.own => "tx_inout",
+            Kind::Sent => "tx_output",
+            Kind::Mined => "tx_mined",
+        }
+    }
+
+    fn settled(&self) -> bool {
+        self.sent
+            .map_or(self.spendable, |s| s == SendState::Confirmed)
+    }
+
+    fn status(&self) -> String {
+        match self.sent {
+            Some(SendState::Waiting) => return "En attente du prochain bloc".into(),
+            Some(SendState::Confirmed) => return "Confirmé".into(),
+            Some(SendState::Likely) => return "À vérifier".into(),
+            None => {}
+        }
+        let n = self.confirmations;
+        let count = if n < 2 {
+            format!("{n} confirmation")
+        } else {
+            format!("{n} confirmations")
+        };
+        match self.spendable {
+            true => format!("Confirmé ({count})"),
+            false => format!(
+                "Immature ({count} sur {})",
+                monnaie::params::COINBASE_MATURITY
+            ),
+        }
+    }
+
+    fn status_icon(&self) -> &'static str {
+        const CLOCKS: [&str; 5] = ["clock1", "clock2", "clock3", "clock4", "clock5"];
+        match self.sent {
+            Some(SendState::Waiting) => return "transaction0",
+            Some(SendState::Confirmed) => return "transaction2",
+            Some(SendState::Likely) => return "warning",
+            None => {}
+        }
+        let n = self.confirmations as usize;
+        match self.spendable {
+            true if n > 5 => "transaction2",
+            true => CLOCKS[n.saturating_sub(1).min(4)],
+            false => CLOCKS[(n * 5 / monnaie::params::COINBASE_MATURITY as usize).min(4)],
+        }
+    }
+}
+
+/// Envois et pièces, les plus récents d'abord. Ce qu'un envoi a rendu n'est pas un paiement reçu.
+fn moves(view: &View) -> Vec<Move> {
+    let mine: HashSet<&str> = view.sent.iter().map(|s| s.txid.as_str()).collect();
+    let own: HashSet<&str> = view.addresses.iter().map(String::as_str).collect();
+    let mut rows: Vec<Move> = view
+        .sent
+        .iter()
+        .map(|s| {
+            let own = own.contains(s.dest.as_str());
+            Move {
+                kind: Kind::Sent,
+                time: Some(s.time),
+                address: s.dest.clone(),
+                amount: -(s.fee + if own { 0 } else { s.amount }),
+                fee: s.fee,
+                txid: s.txid.clone(),
+                vout: 0,
+                confirmations: 0,
+                spendable: true,
+                sent: Some(s.state),
+                own,
             }
-        });
+        })
+        .collect();
+    let coins = view
+        .coins
+        .iter()
+        .filter(|c| !mine.contains(c.txid.as_str()));
+    rows.extend(coins.map(|c| Move {
+        kind: if c.coinbase {
+            Kind::Mined
+        } else {
+            Kind::Received
+        },
+        time: c.time,
+        address: c.address.clone(),
+        amount: c.value,
+        fee: 0,
+        txid: c.txid.clone(),
+        vout: c.vout,
+        confirmations: c.confirmations,
+        spendable: c.spendable,
+        sent: None,
+        own: false,
+    }));
+    // Heure pas encore lue : un bloc par minute, pour rester à peu près à sa place.
+    let now = now();
+    rows.sort_by_key(|m| {
+        let guess = now.saturating_sub(60 * u64::from(m.confirmations));
+        std::cmp::Reverse(m.time.unwrap_or(guess))
+    });
+    rows
+}
+
+/// Transaction de la vue d'ensemble : icône, date et montant, puis adresse.
+fn recent(ui: &mut egui::Ui, m: &Move, amount: &str) -> egui::Response {
+    let size = egui::vec2(ui.available_width(), 46.0);
+    let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click());
+    if r.hovered() {
+        ui.painter()
+            .rect_filled(rect, 3.0, ui.visuals().extreme_bg_color);
+    }
+    let color = if m.settled() {
+        ui.visuals().text_color()
+    } else {
+        gray(ui)
+    };
+    let square =
+        egui::Rect::from_min_size(rect.min + egui::vec2(4.0, 6.0), egui::Vec2::splat(34.0));
+    look::paint_icon(ui, m.icon(), square, color);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    let left = rect.left() + 48.0;
+    let (top, bottom) = (rect.top() + 13.0, rect.bottom() - 12.0);
+    let date = m.time.map_or(String::new(), look::date);
+    painter.text(
+        egui::pos2(left, top),
+        egui::Align2::LEFT_CENTER,
+        date,
+        font.clone(),
+        color,
+    );
+    let red = if m.amount < 0 { bad(ui) } else { color };
+    let plus = if m.amount < 0 { "" } else { "+" };
+    let amount = if m.settled() {
+        format!("{plus}{amount}")
+    } else {
+        format!("[{plus}{amount}]")
+    };
+    let right = egui::pos2(rect.right() - 4.0, top);
+    painter.text(
+        right,
+        egui::Align2::RIGHT_CENTER,
+        &amount,
+        font.clone(),
+        red,
+    );
+    painter.text(
+        egui::pos2(left, bottom),
+        egui::Align2::LEFT_CENTER,
+        short(&m.address),
+        font,
+        gray(ui),
+    );
+    let text = format!("{} {amount} {}", m.name(), m.status());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
+    r.on_hover_text(m.status())
 }
 
 impl eframe::App for App {
@@ -1100,7 +1644,9 @@ mod tests {
             let mut app = App::new(conf, view.clone(), std::sync::mpsc::channel().0);
             (app.tab, app.confirmed) = (Tab::Send, true);
             app.amount = "2,5".into();
-            let mut h = Harness::builder().build_ui_state(|ui, app: &mut App| app.draw(ui), app);
+            let mut h = Harness::builder()
+                .with_context_setup(look::set_style)
+                .build_ui_state(|ui, app: &mut App| app.draw(ui), app);
             h.step();
             assert_eq!(h.state().amount, "2,5", "réponse pas encore connue");
             {
@@ -1127,6 +1673,7 @@ mod tests {
         let app = App::new(conf, view.clone(), sender);
         let mut h = Harness::builder()
             .with_size([880.0, 600.0])
+            .with_context_setup(look::set_style)
             .build_ui_state(|ui, app: &mut App| app.draw(ui), app);
         let wait = |h: &mut Harness<App>, what: &str, ok: &dyn Fn(&View) -> bool| {
             for _ in 0..2400 {
@@ -1146,7 +1693,8 @@ mod tests {
         h.get_by_label("Recevoir").click();
         h.step();
         h.step();
-        h.get_by_label("Créer une adresse").click();
+        h.get_by_label("Créer une nouvelle adresse de réception")
+            .click();
         wait(&mut h, "adresse", &|v| v.addresses.len() == 1);
         let mine = view.lock().unwrap().addresses[0].clone();
         for (n, to) in [(1, &mine), (100, &elsewhere)] {
@@ -1154,13 +1702,16 @@ mod tests {
         }
         wait(&mut h, "solde", &|v| v.available > 0);
 
+        h.get_by_label("Votre adresse de réception");
+        h.get_by_label("Fermer").click();
+        h.run_steps(6);
         h.get_by_label("Envoyer").click();
         h.step();
         h.step();
         h.state_mut().dest = elsewhere.clone();
         h.state_mut().amount = "2,5".into();
         h.step();
-        h.get_by_label("Vérifier l'envoi").click();
+        h.get_by_label("Envoyer…").click();
         wait(&mut h, "confirmation", &|v| v.draft.is_some());
         assert!(view.lock().unwrap().sent.is_empty());
         h.get_by_label("Annuler").click();
@@ -1168,6 +1719,9 @@ mod tests {
 
         // Mot de passe, puis envoi : une faute de frappe d'abord.
         let secret = |s: &str| Secret(monnaie::walletlock::Password::new(s.into()));
+        h.get_by_label("Vue d'ensemble").click();
+        h.step();
+        h.step();
         h.get_by_label("Mettre un mot de passe").click();
         h.step();
         h.step();
@@ -1185,7 +1739,10 @@ mod tests {
         h.get_by_label("Enregistrer le mot de passe").click();
         wait(&mut h, "mot de passe", &|v| v.has_password);
         assert!(h.state().new_password.iter().all(|p| p.0.is_empty()));
-        h.get_by_label("Vérifier l'envoi").click();
+        h.get_by_label("Envoyer").click();
+        h.step();
+        h.step();
+        h.get_by_label("Envoyer…").click();
         wait(&mut h, "confirmation", &|v| v.draft.is_some());
         h.state_mut().password = secret("faux");
         h.step();
@@ -1202,7 +1759,24 @@ mod tests {
             (5 * COIN / 2, &elsewhere)
         );
         assert!(h.state().dest.is_empty());
-        h.get_by_label("En attente");
+        let sent = moves(&s).remove(0);
+        assert_eq!(sent.amount, -5 * COIN / 2 - s.sent[0].fee);
+        assert_eq!(sent.status(), "En attente du prochain bloc");
+        h.state_mut().selected = Some(sent.id());
+        h.step();
+        h.get_by_label("Renvoyer");
+        h.get_by_label("Détails…").click();
+        h.step();
+        h.step();
+        h.run_steps(6); // la fenêtre prend d'abord sa taille
+        h.get_by_label("Détails de la transaction");
+        assert!(h.state().details.is_some());
+        h.get_by_label("Fermer").click();
+        h.run_steps(6);
+        assert!(h.state().details.is_none());
+        h.get_by_label("Vue d'ensemble").click();
+        h.step();
+        h.step();
 
         // 24 mots : créés, recopiés, avec une faute d'abord.
         h.get_by_label("Créer mes 24 mots").click();
@@ -1238,9 +1812,8 @@ mod tests {
         h.step();
         assert!(!h.state().show_words);
         let covered = view.lock().unwrap().addresses[0].clone();
-        for (n, to) in [(1, &covered), (100, &elsewhere)] {
-            client(&addr).call("generate", json!([n, to])).unwrap();
-        }
+        // Un seul bloc : au-delà de 200 à la suite, la difficulté du réseau d'essai s'envole.
+        client(&addr).call("generate", json!([1, covered])).unwrap();
 
         // Autre ordinateur : un dossier vide, les mots, et les pièces reviennent.
         let dir2 = temp_dir("clics-retrouver");
@@ -1252,6 +1825,7 @@ mod tests {
         let app = App::new(conf, view.clone(), sender);
         let mut h = Harness::builder()
             .with_size([880.0, 600.0])
+            .with_context_setup(look::set_style)
             .build_ui_state(|ui, app: &mut App| app.draw(ui), app);
         wait(&mut h, "nœud", &|v| v.wallet == WalletState::Missing);
         h.get_by_label("Retrouver le mien avec 24 mots").click();
@@ -1262,7 +1836,7 @@ mod tests {
         h.step();
         h.get_by_label("Ces 24 mots sont valables.");
         h.get_by_label("Retrouver mes pièces").click();
-        wait(&mut h, "retrouvé", &|v| v.available > 0);
+        wait(&mut h, "retrouvé", &|v| v.maturing > 0);
         h.step();
         assert!(!h.state().show_restore && h.state().phrase.0.is_empty());
         let v = view.lock().unwrap().clone();

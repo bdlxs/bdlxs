@@ -1,7 +1,7 @@
 //! Travail du portefeuille, sans affichage : état montré par la fenêtre, commandes, et journal des
 //! envois. Tourne dans son propre fil, pour que la fenêtre ne se fige jamais.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -116,11 +116,15 @@ pub struct NodeInfo {
 #[derive(Debug, Clone)]
 pub struct CoinRow {
     pub txid: String,
+    pub vout: u32,
     pub address: String,
     pub value: i64,
     pub coinbase: bool,
     pub confirmations: u32,
     pub spendable: bool,
+    pub height: u32,
+    /// Heure du bloc, lue après les pièces.
+    pub time: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -208,6 +212,8 @@ pub struct Engine {
     backed_up: (usize, String),
     /// Bloc pour lequel les pièces ont été lues ; vide : à relire.
     coins_at: String,
+    /// Heures des blocs déjà lues, par hauteur.
+    times: HashMap<u32, u64>,
 }
 
 pub fn now() -> u64 {
@@ -228,6 +234,7 @@ impl Engine {
             sent: Vec::new(),
             backed_up: (0, String::new()),
             coins_at: String::new(),
+            times: HashMap::new(),
         };
         if let Err(err) = e.load_log() {
             // Sans le journal, une pièce déjà engagée pourrait resservir : pas de portefeuille.
@@ -369,15 +376,18 @@ impl Engine {
                 return;
             }
         };
-        let tip = node.tip.clone();
+        let (tip, height) = (node.tip.clone(), node.height);
         self.set(|v| {
             v.node = Some(node);
             v.node_error.clear();
         });
         // Pendant une synchronisation, le nœud ne donne pas toujours son dernier bloc.
         if tip.is_empty() || tip == self.coins_at {
+            self.read_times();
             return;
         }
+        // Les derniers blocs peuvent encore être remplacés.
+        self.times.retain(|h, _| u64::from(*h) + 20 < height);
         let Some(wallet) = &self.wallet else { return };
         match wallet.coins(&*self.rpc) {
             Ok(mut coins) => {
@@ -401,11 +411,14 @@ impl Engine {
                     .iter()
                     .map(|c| CoinRow {
                         txid: internal_to_hex(&c.outpoint.txid),
+                        vout: c.outpoint.vout,
                         address: wallet.address(c.key),
                         value: c.value,
                         coinbase: c.coinbase,
                         confirmations: c.confirmations,
                         spendable: c.spendable,
+                        height: c.height,
+                        time: self.times.get(&c.height).copied(),
                     })
                     .collect();
                 let sent = self.sent.iter().rev().cloned().collect();
@@ -416,8 +429,34 @@ impl Engine {
                     v.sent = sent;
                 });
                 self.coins_at = tip;
+                self.read_times();
             }
             Err(e) => self.set(|v| v.node_error = e),
+        }
+    }
+
+    /// Heures des blocs où sont les pièces, quelques pages à la fois : le nœud sert aussi le minage.
+    fn read_times(&mut self) {
+        let missing = |v: &View| v.coins.iter().find(|c| c.time.is_none()).map(|c| c.height);
+        for _ in 0..4 {
+            let Some(top) = missing(&self.view.lock().unwrap()) else {
+                return;
+            };
+            let Ok(list) = self.rpc.call("getblocks", json!([top, 50])) else {
+                return;
+            };
+            for b in list.as_array().into_iter().flatten() {
+                if let (Some(h), Some(t)) = (b["height"].as_u64(), b["time"].as_u64()) {
+                    self.times.insert(h as u32, t);
+                }
+            }
+            if !self.times.contains_key(&top) {
+                return;
+            }
+            let mut view = self.view.lock().unwrap();
+            for c in &mut view.coins {
+                c.time = c.time.or(self.times.get(&c.height).copied());
+            }
         }
     }
 
@@ -500,7 +539,7 @@ impl Engine {
         if w.key_counts().0 == 0 {
             return Err(
                 "Portefeuille créé, mais aucune pièce n'a été trouvée avec ces mots. Si vous en \
-                 attendiez, essayez « 24 mots », puis « Chercher plus loin »."
+                 attendiez, essayez « Réglages », « Mes 24 mots », puis « Chercher plus loin »."
                     .into(),
             );
         }

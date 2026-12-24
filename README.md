@@ -142,8 +142,8 @@ même machine.
 ### Portefeuille graphique
 
 Le dossier `gui/` contient une fenêtre pour voir le solde, recevoir (avec code QR), envoyer et
-sauvegarder. Elle est écrite en Rust avec egui ; sa disposition s'inspire de Bitcoin Core, sans
-reprendre son code.
+sauvegarder. Elle est écrite en Rust avec egui ; sa présentation et ses
+icônes viennent de Bitcoin Core (licences dans `gui/assets`), sans son code.
 
 ```sh
 cd gui && cargo build --release

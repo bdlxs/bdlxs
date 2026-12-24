@@ -1,8 +1,9 @@
-//! Portefeuille graphique BDLXS. Disposition inspirée de Bitcoin Core (licence MIT), sans reprise
-//! de son code. Parle au RPC local d'un nœud `monnaie`.
+//! Portefeuille graphique BDLXS. Présentation et icônes reprises de Bitcoin Core (licence MIT),
+//! sans son code. Parle au RPC local d'un nœud `monnaie`.
 
 mod app;
 mod engine;
+mod look;
 
 use engine::{Config, Engine, View};
 use monnaie::params::{self, Network};
@@ -71,7 +72,7 @@ fn start(config: Config) -> Result<(), String> {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_app_id("bdlxs-wallet")
             .with_inner_size([880.0, 600.0])
-            .with_min_inner_size([700.0, 480.0])
+            .with_min_inner_size([760.0, 500.0])
             .with_icon(icon),
         ..Default::default()
     };
@@ -79,7 +80,7 @@ fn start(config: Config) -> Result<(), String> {
         title,
         options,
         Box::new(move |cc| {
-            app::set_style(&cc.egui_ctx);
+            look::set_style(&cc.egui_ctx);
             let rpc = RpcClient::new(RpcConfig {
                 addr: config.rpc_addr.clone(),
                 user: String::new(),
