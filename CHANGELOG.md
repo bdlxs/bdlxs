@@ -6,7 +6,8 @@ Première version publique. **Expérimentale : BXL n'a aucune valeur, et aucun h
 relu ce code, écrit avec l'aide d'une IA.**
 
 - Nœud complet, serveur de minage solo (Stratum V1) et portefeuille en ligne de commande, en un programme.
-- Portefeuille graphique, avec mot de passe.
+- Portefeuille graphique, avec mot de passe, présenté comme Bitcoin Core.
+- 24 mots à noter sur papier (BIP39) pour retrouver ses pièces sans fichier.
 - Au bloc 2100 : nouvelle difficulté (ASERT et secours), pour que la chaîne ne reste pas bloquée après le départ
   d'une grosse ferme.
 - Un bloc connu depuis 2 h devient définitif sur un nœud bien relié.
