@@ -5,7 +5,8 @@
 A small SHA-256d coin you can mine at home with a Bitaxe. Node, solo Stratum server and command-line wallet in Rust,
 in a single program (`monnaie`), plus a desktop wallet.
 
-[Website](https://bdl-pool.com) · [Whitepaper](https://bdl-pool.com/whitepaper) · [Français](README.fr.md)
+[Website](https://bdl-pool.com) · [Whitepaper](https://bdl-pool.com/whitepaper) · [X](https://x.com/bdlxscoin) · [contact@bdl-pool.com](mailto:contact@bdl-pool.com) ·
+[Français](README.fr.md)
 
 > **Experimental.** BXL is worth nothing and nothing guarantees it ever will be. The code was written with the help of
 > an AI, and no human expert has reviewed it yet. The network is tiny: anyone renting enough hashrate can reverse

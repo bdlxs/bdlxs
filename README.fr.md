@@ -2,6 +2,7 @@
 
 # BDLXS (BXL)
 
+[Site](https://bdl-pool.com) · [Livre blanc](https://bdl-pool.com/whitepaper) · [X](https://x.com/bdlxscoin) · [contact@bdl-pool.com](mailto:contact@bdl-pool.com) ·
 [English](README.md)
 
 Une petite monnaie SHA-256d, que l'on peut miner chez soi avec un Bitaxe. Nœud, serveur Stratum solo et
