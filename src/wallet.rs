@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 /// Sortie de monnaie plus petite que ce seuil : laissée en frais (poussière P2WPKH).
 const DUST: i64 = 294;
 const USAGE: &str =
-    "usage : monnaie wallet new|address|balance|password|words|restore|send ADRESSE MONTANT [--fee-rate UNITÉS_PAR_VB]";
+    "usage : monnaie wallet new|address|balance|password|words|move|restore|search|send ADRESSE MONTANT [--fee-rate UNITÉS_PAR_VB]";
 /// Taux au-delà duquel des frais ne sont jamais payés sans avoir été demandés.
 const MAX_AUTO_FEE_RATE: i64 = 100 * DEFAULT_MIN_RELAY_FEE_PER_KB;
 const SIGHASH_ALL: u32 = 1;
@@ -31,8 +31,10 @@ pub const KEYPOOL_SIZE: usize = 100;
 /// Avec un mot de passe, la réserve est complétée lors d'un envoi s'il en reste moins.
 const REFILL_BELOW: usize = 20;
 /// Restauration : clés sans pièce cherchées après la dernière trouvée, puis clés gardées en réserve.
-const RESTORE_GAP: usize = 1000;
-const RESTORE_KEPT: usize = 200;
+const RESTORE_GAP: usize = 5_000;
+const RESTORE_KEPT: usize = 1_000;
+/// La même recherche, demandée par l'utilisateur.
+const SEARCH_GAP: usize = if cfg!(test) { 8_000 } else { 50_000 };
 
 /// Refus net du nœud (`sendrawtransaction`), par opposition à une réponse perdue.
 pub const REFUSED: &str = "transaction refusée";
@@ -475,36 +477,69 @@ impl Wallet {
                 path.display()
             ));
         }
-        // Un nœud en retard ne montre pas toutes les pièces.
-        if rpc.call("getblockchaininfo", json!([]))?["initialblockdownload"] == true {
+        // Un nœud vide, en retard, seul ou d'un autre réseau ne montre pas toutes les pièces.
+        let info = rpc.call("getblockchaininfo", json!([]))?;
+        if info["chain"] != network {
+            return Err("le nœud suit un autre réseau : rien n'a été créé".into());
+        }
+        let alone =
+            || Ok::<_, String>(rpc.call("getconnectioncount", json!([]))?.as_u64() == Some(0));
+        if info["initialblockdownload"] == true
+            || info["blocks"].as_u64().unwrap_or(0) == 0
+            || (network != "regtest" && alone()?)
+        {
             return Err(
-                "le nœud n'a pas fini de rattraper la chaîne : attendez, puis recommencez".into(),
+                "le nœud n'a pas fini de rattraper la chaîne, ou n'est relié à aucun autre : attendez, \
+                 puis recommencez"
+                    .into(),
             );
         }
         let mut w = Wallet::from_secrets(network, vec![])?;
         w.lock = Some(Lock::new(password)?);
         w.words_from = Some(0);
         w.entropy = Some(entropy);
-        // Une adresse vidée ne se voit plus : on cherche loin après la dernière pièce trouvée.
-        loop {
-            w.add_word_keys(KEYPOOL_SIZE)?;
-            let from = w.public.len() - KEYPOOL_SIZE;
-            if let Some(last) = w.coins_from(rpc, from)?.iter().map(|c| c.key).max() {
-                w.used = last + 1;
-            }
-            if w.public.len() >= w.used + RESTORE_GAP {
-                break;
-            }
-        }
-        w.public.truncate(w.used + RESTORE_KEPT);
-        w.keys.truncate(w.used + RESTORE_KEPT);
+        w.search(rpc, RESTORE_GAP)?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{} : {e}", dir.display()))?;
         }
-        let content = w.to_text()?;
-        write_private(path, content.as_bytes(), true)?;
-        w.on_disk = Some(sha256(content.as_bytes()));
+        w.save(path)?;
         Ok(w)
+    }
+
+    /// Avance dans la suite des mots jusqu'à `gap` clés sans pièce de suite (une adresse vidée ne se
+    /// voit plus), et garde de l'avance. Rend le nombre de pièces trouvées au-delà des clés connues.
+    fn search(&mut self, rpc: &dyn NodeRpc, gap: usize) -> Result<usize, String> {
+        let known = self.public.len();
+        let mut found = 0;
+        let mut empty = 0;
+        while empty < gap {
+            let from = self.public.len();
+            self.add_word_keys(KEYPOOL_SIZE)?;
+            let coins = self.coins_from(rpc, from)?;
+            found += coins.len();
+            match coins.iter().map(|c| c.key).max() {
+                Some(last) => {
+                    self.used = last + 1;
+                    empty = self.public.len() - self.used;
+                }
+                None => empty += KEYPOOL_SIZE,
+            }
+        }
+        let kept = known.max(self.used + RESTORE_KEPT);
+        self.public.truncate(kept);
+        self.keys.truncate(kept);
+        Ok(found)
+    }
+
+    /// Cherche des pièces bien plus loin dans la suite des 24 mots (après des milliers d'envois).
+    pub fn search_more(&mut self, path: &Path, rpc: &dyn NodeRpc) -> Result<usize, String> {
+        let mut next = self.clone();
+        let found = next.search(rpc, SEARCH_GAP)?;
+        if found > 0 {
+            next.save(path)?;
+            *self = next;
+        }
+        Ok(found)
     }
 
     /// Les 24 mots, une fois le mot de passe donné.
@@ -519,6 +554,11 @@ impl Wallet {
     /// La clé est tirée des 24 mots : ils suffisent à la retrouver.
     pub fn in_words(&self, key: usize) -> bool {
         self.words_from.is_some_and(|n| key >= n)
+    }
+
+    /// Toutes les adresses données viennent des mots : ils suffisent, même pour un paiement à venir.
+    pub fn words_cover_all(&self) -> bool {
+        self.words_from.is_some_and(|n| self.retired >= n)
     }
 
     fn add_word_keys(&mut self, count: usize) -> Result<(), String> {
@@ -945,6 +985,73 @@ impl Wallet {
         })
     }
 
+    /// Prépare le déplacement vers une nouvelle adresse des pièces que les 24 mots ne couvrent pas, et
+    /// d'elles seules. Les plus grosses d'abord ; à refaire s'il y en a trop pour une fois.
+    pub fn prepare_move(
+        &self,
+        rpc: &dyn NodeRpc,
+        reserved: &dyn Fn(&OutPoint) -> bool,
+    ) -> Result<(Draft, String), String> {
+        if !self.has_words() {
+            return Err("ce portefeuille n'a pas encore de 24 mots".into());
+        }
+        let rate = Self::fee_rate(rpc, None)?;
+        let mut coins = self.coins(rpc)?;
+        coins.retain(|c| c.spendable && !self.in_words(c.key) && !reserved(&c.outpoint));
+        coins.sort_by_key(|c| std::cmp::Reverse(c.value));
+        let mut after = self.clone();
+        let to = after.take_key()?;
+        if !after.in_words(to) {
+            return Err("prochaine adresse hors des 24 mots : rien n'a été préparé".into());
+        }
+        let mut tx = Transaction {
+            version: 2,
+            inputs: vec![],
+            outputs: vec![TxOut {
+                value: 0,
+                script_pubkey: after.script(to),
+            }],
+            witnesses: vec![],
+            lock_time: 0,
+        };
+        let mut inputs = Vec::new();
+        for c in coins {
+            tx.inputs.push(TxIn {
+                prevout: c.outpoint.clone(),
+                script_sig: vec![],
+                sequence: 0xffff_fffd,
+            });
+            tx.witnesses.push(vec![vec![0u8; 72], vec![0u8; 33]]);
+            // Le calcul complet du poids à chaque pièce serait lent : 4 × 41 + 109 par entrée, au plus.
+            if 400 + 273 * (inputs.len() + 1) > MAX_STANDARD_TX_WEIGHT {
+                tx.inputs.pop();
+                tx.witnesses.pop();
+                break;
+            }
+            inputs.push(c);
+        }
+        let total: i64 = inputs.iter().map(|c| c.value).sum();
+        let fee = ((tx.weight().div_ceil(4) as i64) * rate + 999) / 1000;
+        if total - fee < DUST {
+            return Err(
+                "aucune pièce à déplacer pour l'instant (celles du minage attendent 100 blocs)"
+                    .into(),
+            );
+        }
+        tx.outputs[0].value = total - fee;
+        let address = after.address(to);
+        let draft = Draft {
+            tx,
+            inputs,
+            amount: total - fee,
+            fee,
+            change: 0,
+            base: self.version(),
+            after,
+        };
+        Ok((draft, address))
+    }
+
     fn version(&self) -> (usize, String) {
         (self.used, self.fingerprint(self.public.len()))
     }
@@ -960,7 +1067,8 @@ impl Wallet {
             return Err("portefeuille verrouillé : mot de passe attendu".into());
         }
         self.sign(&mut draft.tx, &draft.inputs);
-        if draft.change > 0 {
+        // Une clé d'ici a été prise, pour la monnaie rendue ou un déplacement.
+        if draft.after.used != self.used {
             let mut next = self.clone();
             if draft.after.public.len() > next.public.len() {
                 next = draft.after.clone(); // clé tirée pour cet envoi, réserve vide
@@ -992,9 +1100,16 @@ pub fn broadcast(rpc: &dyn NodeRpc, tx: &Transaction) -> Result<String, String> 
 
 /// Demande un mot de passe dans le terminal, sans l'afficher.
 fn ask_terminal(question: &str) -> Result<Password, String> {
-    rpassword::prompt_password(format!("{question} : "))
+    let answer = rpassword::prompt_password(format!("{question} : "))
         .map(Zeroizing::new)
-        .map_err(|e| format!("mot de passe à taper dans un terminal : {e}"))
+        .map_err(|e| format!("mot de passe à taper dans un terminal : {e}"));
+    // Les 24 mots (seule question sur plusieurs lignes) ne restent ni à l'écran ni dans l'historique.
+    if question.contains('\n') {
+        if let Ok(mut tty) = std::fs::OpenOptions::new().write(true).open("/dev/tty") {
+            let _ = tty.write_all(b"\x1b[H\x1b[2J\x1b[3J");
+        }
+    }
+    answer
 }
 
 /// Six lignes de quatre mots numérotés.
@@ -1039,7 +1154,7 @@ pub fn quiz() -> Result<[usize; 3], String> {
     }
 }
 
-/// Commandes `wallet new | address | balance | password | words | restore | send ADRESSE MONTANT` ; renvoie le texte
+/// Commandes `wallet new | address | balance | password | words | move | restore | search | send ADRESSE MONTANT` ; renvoie le texte
 /// à afficher (jamais une clé privée).
 pub fn run_command(
     args: &[&str],
@@ -1139,18 +1254,46 @@ fn run_command_asking(
             for n in quiz()? {
                 let answer = ask(&format!("Vérification, mot n° {}", n + 1))?;
                 if Some(answer.trim().to_lowercase().as_str()) != words.split(' ').nth(n) {
-                    return Err("ce n'est pas le bon mot : rien n'a changé, recommencez".into());
+                    return Err("ce n'est pas le bon mot : rien n'a changé. Ces 24 mots ne servent à rien, \
+                                jetez-les et recommencez"
+                        .into());
                 }
             }
             w.add_words(path, entropy)?;
             let address = w.new_address(path)?;
             Ok(format!(
-                "24 mots enregistrés\nIls ne couvrent que les adresses créées à partir de maintenant. \
-                 Pour qu'ils couvrent tout, envoyez vos pièces à votre nouvelle adresse et donnez-la à \
-                 vos mineurs :\n{address}\nGardez {} et ses sauvegardes tant qu'il reste des pièces sur \
-                 les anciennes.\n",
-                path.display()
+                "24 mots enregistrés\n{}Votre nouvelle adresse :\n{address}\n",
+                if w.words_cover_all() {
+                    ""
+                } else {
+                    "Ils ne couvrent PAS les adresses déjà données. Déplacez vos pièces avec « wallet \
+                     move », donnez la nouvelle adresse à vos mineurs, et gardez pour toujours une \
+                     sauvegarde du fichier : un paiement peut encore arriver sur une ancienne adresse.\n"
+                }
             ))
+        }
+        ["move"] => {
+            let rpc = need_rpc()?;
+            let mut w = Wallet::load(path, network)?;
+            unlock(&mut w)?;
+            let (mut draft, address) = w.prepare_move(rpc, &|_| false)?;
+            w.finish(path, &mut draft)?;
+            let txid = broadcast(rpc, &draft.tx)?;
+            Ok(format!(
+                "{} déplacé(s) vers {address}, frais {}, txid {txid}\nRecommencez après le prochain bloc \
+                 s'il en reste.\n",
+                format_amount(draft.amount),
+                format_amount(draft.fee)
+            ))
+        }
+        ["search"] => {
+            let rpc = need_rpc()?;
+            let mut w = Wallet::load(path, network)?;
+            unlock(&mut w)?;
+            Ok(match w.search_more(path, rpc)? {
+                0 => "aucune autre pièce trouvée\n".into(),
+                n => format!("{n} pièce(s) trouvée(s)\n"),
+            })
         }
         ["restore"] => {
             let rpc = need_rpc()?;
@@ -1169,8 +1312,13 @@ fn run_command_asking(
             let w = Wallet::restore(path, network, entropy, &new, rpc)?;
             let b = w.balance(rpc)?;
             Ok(format!(
-                "portefeuille refait : {}\ndisponible    : {}\nen maturation : {}\n",
+                "portefeuille refait : {}\n{}disponible    : {}\nen maturation : {}\n",
                 path.display(),
+                if w.key_counts().0 == 0 {
+                    "AUCUNE PIÈCE TROUVÉE : vérifiez vos mots, ou cherchez plus loin avec « wallet search »\n"
+                } else {
+                    ""
+                },
                 format_amount(b.available),
                 format_amount(b.maturing)
             ))
@@ -2263,6 +2411,143 @@ mod tests {
         assert_eq!(mistakes.get(), 0);
         let e = run_command_asking(&["restore"], &path2, "regtest", Some(&node), &other);
         assert!(e.unwrap_err().contains("existe déjà"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn node_with(coins: Value) -> MockNode {
+        MockNode {
+            unspent: coins,
+            sent: RefCell::new(vec![]),
+        }
+    }
+
+    /// Nœud qui répond autre chose à `getblockchaininfo` et `getconnectioncount`.
+    struct StateNode(MockNode, Value, u64);
+    impl NodeRpc for StateNode {
+        fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+            match method {
+                "getblockchaininfo" => Ok(self.1.clone()),
+                "getconnectioncount" => Ok(json!(self.2)),
+                _ => self.0.call(method, params),
+            }
+        }
+    }
+
+    #[test]
+    fn restore_refuses_a_node_that_cannot_know() {
+        let dir = temp_dir("restore-node");
+        let path = dir.join("wallet.json");
+        for (chain, blocks, late, peers, ok) in [
+            ("testnet", 9, false, 3, false),
+            ("main", 0, false, 3, false),
+            ("main", 9, true, 3, false),
+            ("main", 9, false, 0, false),
+            ("main", 9, false, 1, true),
+        ] {
+            let info = json!({"chain": chain, "blocks": blocks, "initialblockdownload": late});
+            let node = StateNode(node_with(json!([])), info, peers);
+            let r = Wallet::restore(&path, "main", entropy(7), "un mot de passe", &node);
+            assert_eq!(r.is_ok(), ok, "{chain} {blocks} {late} {peers}");
+            assert_eq!(path.exists(), ok);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_and_search_go_far() {
+        let dir = temp_dir("restore-far");
+        let path = dir.join("wallet.json");
+        let mut all = Wallet::from_secrets("regtest", vec![]).unwrap();
+        all.add_keys(words::keys(&entropy(7), "regtest", 0..12_000).unwrap());
+        // Après 4 000 envois, la seule pièce est loin.
+        let node = node_with(json!([coin(&all, 4_000, COIN, false, 9)]));
+        let mut w =
+            Wallet::restore(&path, "regtest", entropy(7), "un mot de passe", &node).unwrap();
+        assert_eq!(w.balance(&node).unwrap().available, COIN);
+        // Trop loin pour la première recherche, pas pour la seconde ; sans résultat, rien ne change.
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(w.search_more(&path, &node), Ok(0));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let far = node_with(json!([coin(&all, 11_900, 2 * COIN, false, 9)]));
+        assert_eq!(w.balance(&far).unwrap().available, 0);
+        assert_eq!(w.search_more(&path, &far), Ok(1));
+        let mut w = Wallet::load(&path, "regtest").unwrap();
+        w.unlock("un mot de passe").unwrap();
+        assert_eq!(w.balance(&far).unwrap().available, 2 * COIN);
+        assert_eq!(w.keys[11_900], all.keys[11_900]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn moving_takes_only_uncovered_coins() {
+        let dir = temp_dir("move");
+        let path = dir.join("wallet.json");
+        let (mut w, _) = with_words(&path);
+        assert!(!w.words_cover_all());
+        w.new_address(&path).unwrap();
+        let (old, new) = (w.given().start, w.given().end - 1);
+        let node = node_with(json!([
+            coin(&w, old, 3 * COIN, false, 9),
+            coin(&w, old + 1, 5 * COIN, true, 10),
+            coin(&w, new, 50 * COIN, false, 9)
+        ]));
+        let used = w.key_counts().0;
+        let (mut draft, to) = w.prepare_move(&node, &|_| false).unwrap();
+        w.finish(&path, &mut draft).unwrap();
+        broadcast(&node, &draft.tx).unwrap();
+        let tx = &draft.tx;
+        assert_eq!(tx.inputs.len(), 1);
+        assert_eq!(tx.inputs[0].prevout.vout, old as u32);
+        assert_eq!(
+            (tx.outputs.len(), tx.outputs[0].value),
+            (1, 3 * COIN - draft.fee)
+        );
+        assert!(draft.fee >= tx.vsize() as i64 && draft.fee < 1_000);
+        let flags = crate::script::CONSENSUS_FLAGS;
+        assert_eq!(
+            crate::script::verify_input(tx, 0, &w.script(old), 3 * COIN, flags),
+            Ok(())
+        );
+        // L'adresse d'arrivée vient des mots et n'est plus jamais donnée.
+        let mut w = Wallet::load(&path, "regtest").unwrap();
+        assert_eq!(w.key_counts().0, used + 1);
+        assert!(w.in_words(used) && w.address(used) == to);
+        assert_ne!(w.new_address(&path).unwrap(), to);
+        // Tout est couvert, ou en maturation : rien à déplacer.
+        let rest = node_with(json!([
+            coin(&w, new, COIN, false, 9),
+            coin(&w, old, COIN, true, 5)
+        ]));
+        assert!(w.prepare_move(&rest, &|_| false).is_err());
+
+        // Trop de pièces pour une fois : ce qui tient, et le nœud l'accepterait.
+        let many: Vec<Value> = (0..2_000u32)
+            .map(|i| {
+                let mut c = coin(&w, old, COIN, false, 9);
+                c["vout"] = json!(i);
+                c
+            })
+            .collect();
+        w.unlock("un mot de passe").unwrap();
+        let node = node_with(json!(many));
+        let (mut draft, _) = w.prepare_move(&node, &|_| false).unwrap();
+        w.finish(&path, &mut draft).unwrap();
+        assert!(draft.tx.inputs.len() > 1_400 && draft.tx.weight() <= MAX_STANDARD_TX_WEIGHT);
+        assert!(draft.fee >= draft.tx.vsize() as i64);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Mots créés avant toute adresse : ils suffisent vraiment.
+    #[test]
+    fn words_cover_all_only_without_older_addresses() {
+        let dir = temp_dir("cover-all");
+        let path = dir.join("wallet.json");
+        create_wallet(&path, "regtest").unwrap();
+        let mut w = Wallet::load(&path, "regtest").unwrap();
+        w.set_password(&path, "un mot de passe").unwrap();
+        w.add_words(&path, entropy(7)).unwrap();
+        w.new_address(&path).unwrap();
+        assert!(Wallet::load(&path, "regtest").unwrap().words_cover_all());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

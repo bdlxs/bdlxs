@@ -45,6 +45,8 @@ pub struct App {
     show_words: bool,
     /// Mots écrits sur papier : place à la vérification.
     written: bool,
+    /// Heure d'affichage des mots déjà enregistrés.
+    words_since: Option<f64>,
     answers: [Secret; 3],
     show_restore: bool,
     phrase: Secret,
@@ -166,6 +168,7 @@ impl App {
             understood: false,
             show_words: false,
             written: false,
+            words_since: None,
             answers: Default::default(),
             show_restore: false,
             phrase: Secret::default(),
@@ -331,7 +334,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(
                     WARN,
-                    "Pas encore de 24 mots : notés sur papier, ils suffisent à tout retrouver.",
+                    "Pas encore de 24 mots : notés sur papier, ils permettent de retrouver ses pièces sans fichier.",
                 );
                 if ui.small_button("Créer mes 24 mots").clicked() {
                     self.show_words = true;
@@ -340,17 +343,25 @@ impl App {
         }
         let uncovered = view.uncovered.unwrap_or(0);
         if view.has_words && uncovered > 0 {
-            ui.colored_label(
-                WARN,
-                format!(
-                    "{} sont sur d'anciennes adresses, que vos 24 mots ne couvrent pas. Envoyez-les à \
-                     votre nouvelle adresse, et donnez-la à vos mineurs.",
+            ui.horizontal_wrapped(|ui| {
+                let text = format!(
+                    "{} sont sur d'anciennes adresses, que vos 24 mots ne couvrent pas. Donnez votre \
+                     nouvelle adresse à vos mineurs.",
                     coins(uncovered)
-                ),
-            );
+                );
+                ui.colored_label(WARN, text);
+                if view.movable > 0 {
+                    let b = egui::Button::new("Les déplacer").small();
+                    if ui.add_enabled(!view.busy, b).clicked() {
+                        self.order(Command::MoveCoins);
+                    }
+                } else {
+                    muted(ui, "Le minage se déplace après 100 blocs.");
+                }
+            });
         }
-        // Tout est couvert par les 24 mots : le fichier ne manquerait pas.
-        let covered = view.has_words && view.uncovered == Some(0);
+        // Une ancienne adresse vide peut encore être payée : le fichier reste nécessaire.
+        let covered = view.words_cover_all;
         if view.wallet == WalletState::Ready && view.backup_needed && !covered {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(
@@ -458,9 +469,16 @@ impl App {
                 }
                 None => {
                     ui.label(
-                        "Écrits une seule fois sur papier, ils suffisent à retrouver vos pièces, même \
-                         sans cet ordinateur ni aucun fichier.",
+                        "Écrits sur papier, ils permettent de retrouver vos pièces sans cet ordinateur ni \
+                         aucun fichier.",
                     );
+                    if !view.addresses.is_empty() && !view.words_cover_all {
+                        ui.colored_label(
+                            WARN,
+                            "Ils ne couvrent que les nouvelles adresses. Pour les anciennes, gardez aussi \
+                             une sauvegarde du fichier.",
+                        );
+                    }
                     ui.colored_label(WARN, "Personne ne doit les voir : ils donnent accès à tout.");
                     password_field(ui, "Mot de passe", &mut self.password);
                     if !view.words_error.is_empty() {
@@ -475,6 +493,17 @@ impl App {
                         if primary(ui, can, text).clicked() {
                             let password = std::mem::take(&mut self.password);
                             self.order(Command::ShowWords(password));
+                        }
+                        let b = egui::Button::new("Chercher plus loin");
+                        let b = |ui: &mut egui::Ui| ui.add_enabled(can, b);
+                        if view.has_words
+                            && b(ui)
+                                .on_hover_text("S'il manque des pièces après avoir tapé vos 24 mots")
+                                .clicked()
+                        {
+                            let password = std::mem::take(&mut self.password);
+                            self.order(Command::SearchMore(password));
+                            self.show_words = false;
                         }
                         close |= ui.button("Annuler").clicked();
                     });
@@ -500,6 +529,13 @@ impl App {
                     });
                 }
                 Some(w) => {
+                    // Une fenêtre oubliée ne les montre pas toute la journée.
+                    if w.quiz.is_none() {
+                        let now = ui.input(|i| i.time);
+                        let since = *self.words_since.get_or_insert(now);
+                        close |= now - since > 180.0;
+                        ui.ctx().request_repaint_after(std::time::Duration::from_secs(5));
+                    }
                     ui.label("Écrivez-les sur papier, dans l'ordre et avec leur numéro.");
                     ui.colored_label(WARN, "Ni photo, ni fichier, ni message.");
                     ui.add_space(6.0);
@@ -533,6 +569,7 @@ impl App {
             // Enregistrés : la réponse est dans le bandeau.
             let saved = self.written && view.words.is_none() && !view.busy;
             if close || saved {
+                self.words_since = None;
                 self.show_words = false;
                 self.written = false;
                 self.answers = Default::default();
@@ -785,7 +822,14 @@ impl App {
                     ui,
                     "Pour rester discret, une adresse par paiement est préférable.",
                 );
-                muted(ui, "Les anciennes adresses marchent toujours.");
+                muted(
+                    ui,
+                    if view.has_words && !view.words_cover_all {
+                        "Les anciennes marchent toujours, mais vos 24 mots ne les couvrent pas."
+                    } else {
+                        "Les anciennes adresses marchent toujours."
+                    },
+                );
             });
         });
         ui.add_space(10.0);
@@ -796,9 +840,12 @@ impl App {
                     ui,
                     "Celles de la monnaie rendue par vos envois y sont aussi.",
                 );
-                for a in &view.addresses {
+                for (i, a) in view.addresses.iter().enumerate() {
                     ui.horizontal(|ui| {
                         ui.monospace(a);
+                        if view.has_words && i >= view.covered_addresses {
+                            ui.colored_label(WARN, "hors des 24 mots");
+                        }
                         if ui.small_button("Copier").clicked() {
                             ui.ctx().copy_text(a.clone());
                         }

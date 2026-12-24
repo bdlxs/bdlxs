@@ -16,6 +16,8 @@ use monnaie::walletlock::{check_new_password, Password, WRONG_PASSWORD};
 use monnaie::words::Entropy;
 use serde_json::{json, Value};
 
+const UNSAVED: &str =
+    "Ces 24 mots n'ont PAS été enregistrés : si vous les avez écrits, jetez la feuille.";
 const POLL: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone)]
@@ -70,6 +72,10 @@ pub enum Command {
     /// Les trois mots demandés : s'ils sont bons, les 24 mots sont enregistrés.
     SaveWords([Secret; 3]),
     HideWords,
+    /// Prépare le déplacement des pièces que les 24 mots ne couvrent pas.
+    MoveCoins,
+    /// Cherche des pièces bien plus loin dans la suite des 24 mots.
+    SearchMore(Secret),
     /// Le mot de passe ne sert que si la réserve d'adresses est vide.
     NewAddress(Secret),
     /// Met ou change le mot de passe ; `old` est ignoré s'il n'y en a pas.
@@ -167,6 +173,12 @@ pub struct View {
     pub has_words: bool,
     /// Valeur des pièces que les 24 mots ne couvrent pas ; absente tant qu'elles ne sont pas lues.
     pub uncovered: Option<i64>,
+    /// Dont celles qui peuvent être déplacées maintenant.
+    pub movable: i64,
+    /// Aucune adresse donnée n'est hors des 24 mots.
+    pub words_cover_all: bool,
+    /// Parmi `addresses`, les premières viennent des 24 mots.
+    pub covered_addresses: usize,
     pub words: Option<WordsShown>,
     pub words_error: String,
     /// Plus d'adresse d'avance : la suivante demande le mot de passe.
@@ -260,9 +272,15 @@ impl Engine {
             }
             Command::SaveWords(answers) => self.save_words(&answers),
             Command::HideWords => {
+                let unsaved = self.new_words.is_some();
                 self.hide_words();
-                Ok(String::new())
+                match unsaved {
+                    true => Err(UNSAVED.into()),
+                    false => Ok(String::new()),
+                }
             }
+            Command::MoveCoins => self.prepare_move().map(|()| String::new()),
+            Command::SearchMore(password) => self.search_more(&password),
             Command::NewAddress(password) => self.new_address(&password),
             Command::SetPassword { old, new } => self.set_password(&old, &new),
             Command::Prepare {
@@ -319,8 +337,10 @@ impl Engine {
                 let (count, keys) = &self.backed_up;
                 let backup_needed = used >= *count || w.fingerprint(*count) != *keys;
                 let (has_password, pool_empty) = (w.has_password(), w.keypool_empty());
-                let has_words = w.has_words();
+                let (has_words, cover_all) = (w.has_words(), w.words_cover_all());
+                let covered = w.given().filter(|i| w.in_words(*i)).count();
                 self.set(|v| {
+                    (v.words_cover_all, v.covered_addresses) = (cover_all, covered);
                     v.has_words = has_words;
                     (v.has_password, v.pool_empty) = (has_password, pool_empty);
                     v.wallet = WalletState::Ready;
@@ -363,8 +383,10 @@ impl Engine {
                 let reserved = self.reserved();
                 coins.sort_by_key(|c| std::cmp::Reverse(c.height));
                 let wallet = self.wallet.as_ref().unwrap();
-                let uncovered = coins.iter().filter(|c| !wallet.in_words(c.key));
-                let uncovered = uncovered.map(|c| c.value).sum();
+                let old = || coins.iter().filter(|c| !wallet.in_words(c.key));
+                let uncovered = old().map(|c| c.value).sum();
+                let movable = old().filter(|c| c.spendable && !reserved.contains(&c.outpoint));
+                let movable = movable.map(|c| c.value).sum();
                 let sum = |ok: bool| {
                     let kept = coins.iter().filter(|c| c.spendable == ok);
                     let free = kept.filter(|c| !reserved.contains(&c.outpoint));
@@ -388,7 +410,7 @@ impl Engine {
                 self.set(|v| {
                     (v.available, v.maturing, v.returning) = (available, maturing, returning);
                     v.coins = rows;
-                    v.uncovered = Some(uncovered);
+                    (v.uncovered, v.movable) = (Some(uncovered), movable);
                     v.sent = sent;
                 });
                 self.coins_at = tip;
@@ -471,9 +493,39 @@ impl Engine {
     fn restore(&mut self, words: &Secret, password: &Secret) -> Result<String, String> {
         let entropy = monnaie::words::read(&words.0)?;
         let path = self.config.wallet_path();
-        Wallet::restore(&path, self.config.network, entropy, &password.0, &*self.rpc)?;
+        let w = Wallet::restore(&path, self.config.network, entropy, &password.0, &*self.rpc)?;
         self.coins_at.clear();
+        if w.key_counts().0 == 0 {
+            return Err(
+                "Portefeuille créé, mais aucune pièce n'a été trouvée avec ces mots. Si vous en \
+                 attendiez, essayez « 24 mots », puis « Chercher plus loin »."
+                    .into(),
+            );
+        }
         Ok("Portefeuille retrouvé. Vos pièces s'affichent dans un instant.".into())
+    }
+
+    fn search_more(&mut self, password: &Secret) -> Result<String, String> {
+        if self.node_info()?.syncing {
+            return Err("le nœud n'est pas à jour : attendez la fin de la synchronisation".into());
+        }
+        let mut w = self.fresh_wallet()?;
+        w.unlock(&password.0)?;
+        let found = w.search_more(&self.config.wallet_path(), &*self.rpc)?;
+        self.coins_at.clear();
+        Ok(match found {
+            0 => "Aucune autre pièce trouvée.".into(),
+            n => format!("{n} pièce(s) retrouvée(s)."),
+        })
+    }
+
+    fn prepare_move(&mut self) -> Result<(), String> {
+        self.ready_to_send()?;
+        let reserved = self.reserved();
+        let wallet = self.fresh_wallet()?;
+        let (draft, dest) = wallet.prepare_move(&*self.rpc, &|o| reserved.contains(o))?;
+        self.show_draft(draft, dest);
+        Ok(())
     }
 
     fn hide_words(&mut self) {
@@ -527,24 +579,40 @@ impl Engine {
             });
             return Ok(String::new());
         }
-        let Some((entropy, password)) = self.new_words.take() else {
-            return Ok(String::new());
-        };
         self.drop_draft();
-        self.hide_words();
         let path = self.config.wallet_path();
-        let mut w = self.fresh_wallet()?;
-        w.unlock(&password.0)?;
-        w.add_words(&path, entropy)?;
+        let save = || {
+            let (entropy, password) = self.new_words.as_ref().ok_or(UNSAVED)?;
+            let mut w = self.fresh_wallet()?;
+            w.unlock(&password.0)?;
+            w.add_words(&path, entropy.clone())?;
+            Ok::<_, String>(w)
+        };
+        let mut w = match save() {
+            Ok(w) => w,
+            // Les mots restent à l'écran : la feuille servira au prochain essai.
+            Err(e) => {
+                self.set(|v| {
+                    if let Some(w) = &mut v.words {
+                        w.error =
+                            format!("PAS enregistrés ({e}). Réessayez ; sinon, jetez la feuille.");
+                    }
+                });
+                return Ok(String::new());
+            }
+        };
+        self.hide_words();
         self.set(|v| v.uncovered = None);
         self.coins_at.clear();
         // Les mots sont enregistrés : une adresse manquée se redemande.
         let _ = w.new_address(&path);
-        Ok(
-            "Vos 24 mots sont enregistrés. Ils couvrent les adresses créées à partir de maintenant : \
-             une nouvelle vous attend dans « Recevoir »."
-                .into(),
-        )
+        Ok(if w.words_cover_all() {
+            "Vos 24 mots sont enregistrés. Une adresse vous attend dans « Recevoir »."
+        } else {
+            "Vos 24 mots sont enregistrés. Ils ne couvrent pas les adresses déjà données : prenez la \
+             nouvelle, dans « Recevoir », pour vos mineurs et vos prochains paiements."
+        }
+        .into())
     }
 
     fn set_password(&mut self, old: &Secret, new: &Secret) -> Result<String, String> {
@@ -566,7 +634,7 @@ impl Engine {
         .into())
     }
 
-    fn prepare(&mut self, dest: &str, amount: i64, fee_rate: Option<i64>) -> Result<(), String> {
+    fn ready_to_send(&mut self) -> Result<(), String> {
         self.drop_draft();
         if self.node_info()?.syncing {
             return Err("le nœud n'est pas à jour : attendez la fin de la synchronisation".into());
@@ -574,6 +642,21 @@ impl Engine {
         // État des envois en attente et pièces : à jour avant de choisir.
         self.coins_at.clear();
         self.refresh();
+        Ok(())
+    }
+
+    fn show_draft(&mut self, draft: Draft, dest: String) {
+        let info = DraftInfo {
+            dest: dest.clone(),
+            amount: draft.amount,
+            fee: draft.fee,
+        };
+        self.draft = Some((draft, dest));
+        self.set(|v| v.draft = Some(info));
+    }
+
+    fn prepare(&mut self, dest: &str, amount: i64, fee_rate: Option<i64>) -> Result<(), String> {
+        self.ready_to_send()?;
         let wallet = self.fresh_wallet()?;
         let reserved = self.reserved();
         let rate = fee_rate.map(|r| r * 1000);
@@ -585,13 +668,7 @@ impl Engine {
                 format!("{e} ; des pièces sont prises par un envoi en attente de confirmation")
             }
         })?;
-        let info = DraftInfo {
-            dest: dest.to_string(),
-            amount: draft.amount,
-            fee: draft.fee,
-        };
-        self.draft = Some((draft, dest.to_string()));
-        self.set(|v| v.draft = Some(info));
+        self.show_draft(draft, dest.to_string());
         Ok(())
     }
 
@@ -773,6 +850,7 @@ pub fn supervise(view: &Mutex<View>, work: impl FnOnce()) {
         let mut v = view.lock().unwrap();
         v.busy = false;
         v.draft = None;
+        v.words = None;
         v.wallet = WalletState::Error(
             "Le portefeuille s'est arrêté sur une erreur imprévue. Fermez cette fenêtre et \
              rouvrez-la ; avant de refaire un envoi, regardez dans Transactions."
@@ -1146,6 +1224,89 @@ pub(crate) mod tests {
                 .count(),
             0
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn right_answers(v: &View) -> [Secret; 3] {
+        let w = v.words.clone().unwrap();
+        w.quiz
+            .unwrap()
+            .map(|n| pass(w.text.split(' ').nth(n).unwrap()))
+    }
+
+    #[test]
+    fn old_addresses_keep_the_backup_warning_and_can_be_moved() {
+        let dir = temp_dir("moteur-mots");
+        let addr = node(&dir.join("noeud"));
+        let (mut e, v) = engine(&dir, &addr);
+        step(&mut e, &v, Command::CreateWallet);
+        let new = pass("mot de passe 1");
+        step(&mut e, &v, Command::SetPassword { old: pass(""), new });
+        let old = step(&mut e, &v, Command::NewAddress(pass(""))).addresses[0].clone();
+        let s = step(&mut e, &v, Command::ShowWords(pass("faux")));
+        assert!(s.words.is_none() && !s.words_error.is_empty());
+
+        // Abandonnés après avoir été montrés : c'est dit.
+        step(&mut e, &v, Command::ShowWords(pass("mot de passe 1")));
+        let s = step(&mut e, &v, Command::HideWords);
+        assert!(matches!(&s.notice, Some((false, t)) if t.contains("jetez la feuille")));
+
+        // Enregistrement impossible : les mots restent, et le nouvel essai réussit.
+        let s = step(&mut e, &v, Command::ShowWords(pass("mot de passe 1")));
+        let shown = s.words.clone().unwrap().text;
+        let (path, aside) = (dir.join("wallet.json"), dir.join("ailleurs"));
+        std::fs::rename(&path, &aside).unwrap();
+        let s = step(&mut e, &v, Command::SaveWords(right_answers(&s)));
+        assert!(s.words.as_ref().unwrap().error.contains("PAS enregistrés"));
+        std::fs::rename(&aside, &path).unwrap();
+        let s = step(&mut e, &v, Command::SaveWords(right_answers(&s)));
+        assert!(s.has_words && s.words.is_none());
+
+        // Ancienne adresse vide : elle peut encore être payée.
+        assert!(!s.words_cover_all && s.backup_needed);
+        assert_eq!((s.addresses.len(), s.covered_addresses), (2, 1));
+        let new = s.addresses[0].clone();
+        let elsewhere = monnaie::address::p2wpkh_address(&[7; 20]);
+        for (n, to) in [(1, &old), (1, &new), (100, &elsewhere)] {
+            client(&addr).call("generate", json!([n, to])).unwrap();
+        }
+        let s = step(&mut e, &v, Command::Cancel);
+        assert_eq!((s.uncovered, s.movable), (Some(50 * COIN), 50 * COIN));
+        let s = step(&mut e, &v, Command::MoveCoins);
+        assert!(s.draft.is_some(), "{:?}", s.notice);
+        let s = step(&mut e, &v, Command::Confirm(pass("mot de passe 1")));
+        assert_eq!((s.sent.len(), s.movable), (1, 0), "{:?}", s.notice);
+        client(&addr)
+            .call("generate", json!([1, elsewhere]))
+            .unwrap();
+        let s = step(&mut e, &v, Command::Cancel);
+        assert_eq!(s.uncovered, Some(0));
+        assert_eq!(s.sent[0].state, SendState::Confirmed);
+
+        // Les mots seuls retrouvent tout ; un arrêt imprévu les efface de l'écran.
+        let dir2 = temp_dir("moteur-mots-2");
+        let (mut e2, v2) = engine(&dir2, &addr);
+        let (words, password) = (pass(&shown), pass("autre secret"));
+        let r = step(&mut e2, &v2, Command::Restore { words, password });
+        assert_eq!(r.available, s.available, "{:?}", r.notice);
+        step(&mut e2, &v2, Command::ShowWords(pass("autre secret")));
+        assert!(v2.lock().unwrap().words.is_some());
+        supervise(&v2, || panic!("essai"));
+        assert!(v2.lock().unwrap().words.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn empty_node_restores_nothing() {
+        let dir = temp_dir("moteur-vide");
+        let addr = node(&dir.join("noeud"));
+        let (mut e, v) = engine(&dir, &addr);
+        let words = pass(&format!("{}art", "abandon ".repeat(23)));
+        let password = pass("autre secret");
+        let s = step(&mut e, &v, Command::Restore { words, password });
+        assert_eq!(s.wallet, WalletState::Missing);
+        assert!(matches!(&s.notice, Some((false, _))));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

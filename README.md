@@ -121,15 +121,18 @@ même machine.
 
 ```sh
 ./target/release/monnaie wallet words      # crée les 24 mots, ou les remontre
+./target/release/monnaie wallet move       # déplace les anciennes pièces sous leur protection
 ./target/release/monnaie wallet restore    # refait un portefeuille depuis 24 mots
 ```
 
 - Il faut d'abord un mot de passe. Écrivez les mots sur papier, dans l'ordre : **qui les a peut prendre vos
   pièces**, et ils suffisent à les retrouver sans aucun fichier, même si le mot de passe est oublié.
-- Dans un portefeuille déjà utilisé, ils ne couvrent que les adresses créées ensuite. Envoyez vos pièces à
-  une nouvelle adresse et donnez-la à vos mineurs. Gardez les sauvegardes du fichier jusque-là.
-- `restore` demande un nœud à jour et n'écrase jamais un portefeuille. Il cherche 1 000 adresses après la
-  dernière qui a encore des pièces. Il ne retrouve pas la liste des envois passés.
+- Dans un portefeuille déjà utilisé, ils ne couvrent que les adresses créées ensuite. `wallet move` déplace
+  les pièces des anciennes ; donnez la nouvelle adresse à vos mineurs. **Gardez quand même une sauvegarde du
+  fichier** : un paiement peut encore arriver sur une ancienne adresse.
+- `restore` demande un nœud à jour, relié à d'autres, et n'écrase jamais un portefeuille. Il cherche 5 000
+  adresses après la dernière qui a encore des pièces ; `wallet search` va jusqu'à 50 000. Il ne retrouve pas la
+  liste des envois passés, et peut redonner comme neuve une adresse déjà donnée mais vide.
 - Normes de Bitcoin : BIP39 (liste anglaise, sans mot supplémentaire), BIP32 et BIP84, chemin
   `m/84'/4347980'/0'/0/n`. Le numéro 4347980 (« BXL ») n'est pas inscrit à SLIP-0044.
 - Une version du programme d'avant les 24 mots ne sait pas lire ce fichier, et n'y touche pas.
