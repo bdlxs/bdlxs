@@ -35,10 +35,6 @@ h2{font-size:clamp(2.1rem,5vw,3.35rem);font-weight:500;line-height:1.08;letter-s
 h3{font-size:1.15rem;font-weight:600;margin:0 0 .25rem}
 p{margin:0 0 1.1rem;max-width:66ch}
 .muted{color:var(--muted)}
-.rows{list-style:none;margin:0;padding:0}
-.rows li{padding-block:1.25rem;border-bottom:1px solid var(--line)}
-.rows li:first-child{padding-top:.3rem}
-.rows p{margin:0;color:var(--muted)}
 dl.keys{margin:0 0 1.6rem}
 dl.keys div{padding-block:.85rem;border-bottom:1px solid var(--line)}
 dl.keys div:first-child{padding-top:.3rem}
