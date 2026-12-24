@@ -182,6 +182,8 @@ impl Finality {
         self.doubt && tree.final_block().is_none()
     }
 
+    /// Une chaîne de peu de travail suffit exprès : après le passage d'une ferme, la bonne chaîne en a
+    /// bien moins que le bloc caché. Au pire, un menteur retarde la protection d'un nœud neuf, averti.
     fn look_for_rival(&mut self, tree: &HeaderTree, now: Instant) {
         if tree.final_block().is_some() {
             self.doubt = false;
@@ -223,6 +225,13 @@ impl Finality {
                      vérifier son empreinte, puis `monnaie chain choose`, ou repartir d'un dossier \
                      neuf (garder wallet.json)"
                 ))
+            }
+            // Jamais à la place d'un bloc définitif : rien ne dit que celui-ci en descend.
+            None if tree.final_block().is_some_and(|f| f != hash) => {
+                return Err(format!(
+                "ce nœud a déjà des blocs définitifs, et pas encore le bloc {height} : relancer \
+                     sans --trusted-block, qui sert au premier démarrage"
+            ))
             }
             None => {
                 let chosen = tree.chosen();
@@ -394,7 +403,13 @@ mod tests {
         n.finality.trust(&mut n.tree, 5, last).unwrap();
         let err = n.finality.trust(&mut n.tree, 5, [7; 32]).unwrap_err();
         assert!(err.contains("bloc de confiance 5"), "{err}");
-        assert_eq!(n.tree.final_block(), Some(last));
+        // Plus haut que la chaîne : le bloc définitif reste en place.
+        let err = n.finality.trust(&mut n.tree, 50, [7; 32]).unwrap_err();
+        assert!(err.contains("déjà des blocs définitifs"), "{err}");
+        assert_eq!(
+            (n.tree.final_block(), n.tree.final_height()),
+            (Some(last), 5)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -60,6 +60,11 @@ pub fn is_local(ip: &IpAddr) -> bool {
     is_loopback(ip) || private_block(ip).is_some()
 }
 
+/// Comme `is_local`, sans 100.64.0.0/10 : ces adresses sont partagées entre abonnés d'un opérateur.
+pub fn is_home(ip: &IpAddr) -> bool {
+    is_local(ip) && private_block(ip) != Some(100)
+}
+
 fn is_loopback(ip: &IpAddr) -> bool {
     ip.to_canonical().is_loopback()
 }

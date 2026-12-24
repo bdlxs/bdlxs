@@ -1047,8 +1047,8 @@ impl Protocol {
         *count
     }
 
-    /// Assez bien relié pour rendre des blocs définitifs : un pair donné par `--peer` ou de la
-    /// maison, sinon deux pairs que ce nœud a appelés, dans des réseaux différents. Un inconnu qui
+    /// Assez bien relié pour rendre des blocs définitifs : un pair donné par `--peer` et appelé, ou
+    /// un pair de la maison, sinon deux pairs que ce nœud a appelés, dans des réseaux différents. Un inconnu qui
     /// se connecte ici ne prouve rien, ni un pair qui suit une autre chaîne.
     ///
     /// Une chaîne plus lourde annoncée sans ses blocs n'y change rien exprès : la retenir suffirait
@@ -1061,10 +1061,14 @@ impl Protocol {
             .filter(|p| p.last_known.is_none_or(|h| n.tree.is_active(&h)))
             .any(|p| {
                 let ip = p.addr.ip().to_canonical();
-                if self.trusted.contains(&ip) || crate::addrbook::is_local(&ip) {
+                if p.inbound {
+                    // Ceux de la maison, qui peuvent être seuls à pouvoir appeler l'autre.
+                    return crate::addrbook::is_home(&ip);
+                }
+                if self.trusted.contains(&ip) || crate::addrbook::is_home(&ip) {
                     return true;
                 }
-                !p.inbound && groups.insert(crate::addrbook::group(&ip)) && groups.len() >= 2
+                groups.insert(crate::addrbook::group(&ip)) && groups.len() >= 2
             })
     }
 
@@ -2109,8 +2113,10 @@ mod tests {
 
     #[test]
     fn strangers_alone_do_not_make_blocks_final() {
-        // (adresse, entrant) des pairs présents, `--peer`, assez bien relié.
-        let cases: [(&[(&str, bool)], &str, bool); 9] = [
+        // (adresse, entrant) des pairs présents, `--peer`, bien relié ou non.
+        let cases: [(&[(&str, bool)], &str, bool); 11] = [
+            (&[("203.0.113.1:5000", true)], "203.0.113.1", false),
+            (&[("100.64.0.9:5000", true)], "", false),
             (&[], "", false),
             (
                 &[("203.0.113.1:5000", true), ("8.8.8.8:5000", true)],

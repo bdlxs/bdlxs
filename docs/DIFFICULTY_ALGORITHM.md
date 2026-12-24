@@ -84,7 +84,7 @@ lui-même, pas de la hausse limitée.
 > contient pas, quel que soit son travail. Seul compte le temps passé bien relié : un nœud isolé ne fige
 > rien, et rejoint les autres à son retour.
 
-- **Bien relié** : un pair donné par `--peer` ou de la maison, sinon deux pairs que le nœud a lui-même
+- **Bien relié** : un pair donné par `--peer` (et appelé par ce nœud) ou de la maison, sinon deux pairs que le nœud a lui-même
   appelés, dans des réseaux différents. Les inconnus qui se connectent ne comptent pas, ni les pairs qui
   suivent une autre chaîne. Une chaîne plus lourde annoncée sans ses blocs n'arrête pas le compteur : la
   retenir suffirait sinon à suspendre la protection.
@@ -147,6 +147,8 @@ Prix à payer :
 - un nœud neuf n'a rien vu en direct : sans bloc de confiance, il suivrait la chaîne au bloc secret pendant
   6 jours environ. Il avertit s'il connaît aussi l'autre chaîne, mais ne le peut pas si tous ses pairs la cachent ;
 - un nœud relié seulement à un inconnu ne fige rien : il n'est pas protégé contre un bloc caché ;
+- dix blocs faciles à fabriquer suffisent à mettre un nœud neuf dans le doute : il n'est pas protégé tant que
+  son utilisateur n'a pas choisi. Exiger plus de travail cacherait la bonne chaîne dans le cas du bloc secret ;
 - une box qui remplace l'adresse des visiteurs par la sienne les ferait passer pour des pairs de la maison ;
 - un nœud qui télécharge pendant plus de 2 h une meilleure chaîne fige la sienne : il faut alors
   choisir à la main (le journal le signale) ;
