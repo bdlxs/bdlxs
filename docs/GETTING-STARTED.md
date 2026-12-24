@@ -42,8 +42,8 @@ In **Receive**, create an address and copy it. In your miner (a Bitaxe, for exam
 
 | | |
 |---|---|
-| Server | `stratum.bdl-pool.com` |
-| Port | `36757` |
+| Server | `pool.bdl-pool.com` |
+| Port | `53933` |
 | Username | `YOUR_BXL_ADDRESS.bitaxe` |
 | Password | `x` |
 

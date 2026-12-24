@@ -108,7 +108,7 @@ Sur le mineur (un Bitaxe, par exemple) :
 - Mot de passe : `x`
 
 Sans nœud à vous, vous pouvez miner sur la pool solo publique : les réglages sont sur
-[bdl-pool.com](https://bdl-pool.com) (`stratum.bdl-pool.com`, port `36757`).
+[bdl-pool.com](https://bdl-pool.com) (`pool.bdl-pool.com`, port `53933`).
 
 La récompense d'un bloc est utilisable 100 blocs plus tard, soit environ 1 h 40.
 
