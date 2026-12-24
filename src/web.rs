@@ -190,7 +190,9 @@ fn visitor(peer: IpAddr, request: &str) -> IpAddr {
         let ok = k.eq_ignore_ascii_case("cf-connecting-ip");
         ok.then(|| v.trim().parse().ok()).flatten()
     });
-    match named.filter(|_| peer.is_loopback()).unwrap_or(peer) {
+    let peer = peer.to_canonical();
+    let named = named.filter(|_| peer.is_loopback());
+    match named.unwrap_or(peer).to_canonical() {
         IpAddr::V6(a) => Ipv6Addr::from_bits(a.to_bits() >> 64 << 64).into(),
         v4 => v4,
     }
@@ -348,6 +350,11 @@ mod tests {
             visitor(home, &req("2001:db8::2"))
         );
         assert_eq!(visitor(home, &req("n'importe")), home);
+        // IPv4 écrite en IPv6 : la même adresse, et pas une même place pour tout l'IPv4.
+        assert_eq!(
+            visitor(ip("::ffff:127.0.0.1"), &req("::ffff:203.0.113.9")),
+            ip("203.0.113.9")
+        );
         // Venu directement du réseau : il ne choisit pas son nom.
         assert_eq!(
             visitor(ip("192.168.1.9"), &req("203.0.113.9")),

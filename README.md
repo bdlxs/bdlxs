@@ -211,7 +211,8 @@ toute adresse autre que celle de la machine elle-même. Chaque mineur reçoit la
 directement à son adresse : la pool ne garde l'argent de personne. Stratum V1 n'est pas chiffré.
 
 `monnaie web` affiche l'état du réseau, les mineurs et les blocs. C'est un programme à part, en lecture seule,
-sans accès au portefeuille ; à placer derrière un relais ou un serveur HTTPS. Les mêmes chiffres en JSON :
+sans accès au portefeuille ; à placer derrière un tunnel Cloudflare. Un autre serveur HTTPS sur la même machine
+doit effacer l'en-tête `CF-Connecting-IP` reçu des visiteurs, qui sert à limiter chacun. Les mêmes chiffres en JSON :
 `/api/v1/status`, `/api/v1/blocks[/HAUTEUR]`, `/api/v1/block/HAUTEUR_OU_EMPREINTE`, `/api/v1/miner/ADRESSE`.
 
 ## Suivre le nœud (RPC)
