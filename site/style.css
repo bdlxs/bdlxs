@@ -23,7 +23,8 @@ button,input{font:inherit;color:inherit}
 .top button{background:none;border:0;padding:.3rem 0;font-weight:600;cursor:pointer}
 .top button:hover{color:var(--accent)}
 .intro{margin-block:auto;padding-block:4rem 9rem}
-h1{font-size:clamp(4rem,13vw,7.6rem);font-weight:550;line-height:.95;letter-spacing:-.065em;margin:0}
+h1{font-size:clamp(3.4rem,13vw,7.6rem);font-weight:550;line-height:.95;letter-spacing:-.065em;margin:0;display:flex;align-items:center;gap:.2em}
+h1 svg{width:.86em;height:.86em;flex:none}
 .intro p{font-size:clamp(1.15rem,2.4vw,1.45rem);line-height:1.4;max-width:32ch;margin:1.6rem 0 2.2rem}
 .go{display:inline-block;background:var(--ink);color:var(--base);font-weight:600;text-decoration:none;border-radius:8px;padding:.9rem 1.5rem}
 .go:hover{background:var(--accent);color:var(--base)}
@@ -73,7 +74,8 @@ footer{padding-block:2.5rem 3rem;color:var(--muted);display:flex;flex-wrap:wrap;
 .split{grid-template-columns:1fr}
 .top{gap:.5rem 1.1rem}.brand{flex:1}
 .top nav{order:1;flex-basis:100%;justify-content:space-between;gap:.2rem .9rem}
-.hero{background-position:0 0,0 0,68% 40%}
-html[data-theme=light]{--veil:#eef4f6e0}
+.hero{background:linear-gradient(transparent 48%,var(--base) 74%),var(--scene) 68% 40%/cover var(--sky)}
+.reading .hero{background:none}
+.intro{margin-bottom:0;padding-block:20rem 4rem}
 .rhythm{gap:3px;height:8rem}}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
