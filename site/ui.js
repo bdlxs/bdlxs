@@ -16,7 +16,7 @@ const save = (key, value) => {
   }
 };
 
-root.lang = saved("lang") || (navigator.language.toLowerCase().startsWith("fr") ? "fr" : "en");
+root.lang = saved("lang") || "en";
 if (saved("theme")) root.dataset.theme = saved("theme");
 
 const t = (fr, en) => (root.lang === "fr" ? fr : en);

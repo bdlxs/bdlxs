@@ -1,43 +1,48 @@
-# Versions
+# Changelog
+
+[Français](CHANGELOG.fr.md)
+
+## Next version
+
+- Wallet window: English by default, whatever the computer's language. French stays available in "Settings".
+- README, changelog and website in English by default.
 
 ## 1.1.0
 
-- Portefeuille graphique : il contient son propre nœud, comme Bitcoin Core. Si un nœud tourne déjà sur l'ordinateur, il
-  s'en sert. `--rpc` seul désigne un nœud précis et n'en lance jamais.
-- Versions prêtes à l'emploi pour Linux et Windows. Celle de Windows est à l'essai : elle n'a tourné que sous Wine.
-- Fenêtre en français ou en anglais, au choix dans « Réglages ».
-- Onglet « Miner » : ouvre une pool solo sur cet ordinateur, pour ses propres mineurs.
-- La porte `--stratum` peut être ouverte sur Internet : les visiteurs y ont des places comptées et des limites.
-- Site : téléchargements, annonce de lancement, livre blanc en PDF, et les mêmes pages sous `/bdlxs`.
-- Guides en anglais : `docs/GETTING-STARTED.md` et `docs/RUN-A-POOL.md`.
+- Desktop wallet: it includes its own node, like Bitcoin Core. If a node already runs on the computer, it uses that one.
+  `--rpc` alone points to a specific node and never starts one.
+- Ready-to-run programs for Linux and Windows. The Windows one is experimental: it has only run under Wine.
+- Window in French or English, chosen in "Settings".
+- "Mining" tab: opens a solo pool on this computer, for your own miners.
+- The `--stratum` port can be opened to the Internet: visitors have counted places and limits.
+- Website: downloads, launch announcement, whitepaper as PDF, and the same pages under `/bdlxs`.
+- English guides: `docs/GETTING-STARTED.md` and `docs/RUN-A-POOL.md`.
 
-Les règles de la monnaie n'ont pas changé : un nœud 1.0.0 continue de marcher.
+Consensus rules are unchanged: a 1.0.0 node keeps working.
 
 ## 1.0.1
 
-- Portefeuille graphique : « Les déplacer » ne crée plus une adresse à chaque fois ; les adresses vides sont
-  cachées, et chaque adresse montre ce qu'elle contient.
-- Site : état de chaque bloc en barre de progression (maturation, mature, orphelin), à la place du nombre
-  d'envois.
-- Site : un ancien fichier gardé par le navigateur ne décale plus les colonnes après une mise à jour.
+- Desktop wallet: "Move them" no longer creates a new address each time; empty addresses are hidden, and each address
+  shows what it holds.
+- Website: each block's status as a progress bar (maturing, mature, orphaned), instead of the number of transactions.
+- Website: an old file kept by the browser no longer shifts the columns after an update.
 
-Les règles de la monnaie n'ont pas changé : un nœud 1.0.0 continue de marcher.
+Consensus rules are unchanged: a 1.0.0 node keeps working.
 
 ## 1.0.0
 
-Première version publique. **Expérimentale : BXL n'a aucune valeur, et aucun humain spécialiste n'a encore
-relu ce code, écrit avec l'aide d'une IA.**
+First public version. **Experimental: BXL is worth nothing, and no human expert has reviewed this code yet. It was
+written with the help of an AI.**
 
-- Nœud complet, serveur de minage solo (Stratum V1) et portefeuille en ligne de commande, en un programme.
-- Portefeuille graphique, avec mot de passe, présenté comme Bitcoin Core.
-- 24 mots à noter sur papier (BIP39) pour retrouver ses pièces sans fichier.
-- Au bloc 2100 : nouvelle difficulté (ASERT et secours), pour que la chaîne ne reste pas bloquée après le départ
-  d'une grosse ferme.
-- Un bloc connu depuis 2 h devient définitif sur un nœud bien relié.
-- `--trusted-block` et avertissement quand un nœud neuf voit deux chaînes qui se contredisent.
-- `--relay-listen` et `--only-peers` : être joignable par un relais sans montrer son adresse.
-- `--stratum-relay` : porte de minage pour une pool solo publique ; `monnaie web` : site de la pool et
-  de la monnaie, avec explorateur de blocs, en français et en anglais, thème clair ou sombre.
-- `--testnet` : réseau de test, sans valeur.
+- Full node, solo mining server (Stratum V1) and command-line wallet, in one program.
+- Desktop wallet with a password, laid out like Bitcoin Core.
+- 24 words to write on paper (BIP39), to recover coins without a file.
+- At block 2100: new difficulty (ASERT with a fallback), so the chain does not stall after a big farm leaves.
+- A block known for 2 h becomes final on a well-connected node.
+- `--trusted-block`, and a warning when a new node sees two chains that contradict each other.
+- `--relay-listen` and `--only-peers`: be reachable through a relay without showing your address.
+- `--stratum-relay`: mining port for a public solo pool; `monnaie web`: website of the pool and the coin, with a block
+  explorer, in French and English, light or dark.
+- `--testnet`: worthless test network.
 
-Un nœud plus ancien s'arrête au bloc 2100 : il faut le mettre à jour.
+An older node stops at block 2100: it has to be updated.

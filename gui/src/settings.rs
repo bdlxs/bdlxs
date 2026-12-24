@@ -9,7 +9,7 @@ const FILE: &str = "wallet-gui-settings.json";
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Settings {
-    /// `None` : celle de l'ordinateur.
+    /// `None` : pas encore choisi, donc anglais.
     pub english: Option<bool>,
     pub pool: bool,
 }

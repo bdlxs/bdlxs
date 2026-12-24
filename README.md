@@ -1,275 +1,250 @@
-<img src="gui/assets/bdlxs.png" alt="Logo BDLXS" width="96">
+<img src="gui/assets/bdlxs.png" alt="BDLXS logo" width="96">
 
 # BDLXS (BXL)
 
-Une petite monnaie SHA-256d, que l'on peut miner chez soi avec un Bitaxe. Nœud, serveur Stratum solo et
-portefeuille en ligne de commande en Rust, dans un seul programme (`monnaie`).
+A small SHA-256d coin you can mine at home with a Bitaxe. Node, solo Stratum server and command-line wallet in Rust,
+in a single program (`monnaie`), plus a desktop wallet.
 
-> **Expérimental.** BXL n'a aucune valeur et rien ne garantit qu'il en ait un jour. Le code a été écrit avec
-> l'aide d'une IA et aucun humain spécialiste ne l'a encore relu. Le réseau est minuscule : quelqu'un qui loue
-> assez de puissance peut annuler des paiements récents (attaque à 51 %). N'y mettez pas d'argent.
+[Website](https://bdl-pool.com) · [Whitepaper](https://bdl-pool.com/whitepaper) · [Français](README.fr.md)
 
-> **Origine** : genesis miné le 22 décembre 2026 à 12 h 19 (heure de Paris). Le créateur a miné seul jusqu'à
-> l'ouverture du réseau. Aucune pièce n'a été créée avant le genesis : la coinbase de chaque
-> bloc ne peut pas dépasser la récompense plus les frais.
+> **Experimental.** BXL is worth nothing and nothing guarantees it ever will be. The code was written with the help of
+> an AI, and no human expert has reviewed it yet. The network is tiny: anyone renting enough hashrate can reverse
+> recent payments (51% attack). Do not put money into it.
 
-## Commencer / Get started
+> **Origin**: genesis mined on 22 December 2026 at 12:19 Paris time. The creator mined alone until the network opened.
+> No coins were created before the genesis: a block's coinbase cannot exceed the reward plus the fees.
 
-**[Télécharger le portefeuille](https://github.com/bdlxs/bdlxs/releases/latest)** pour Windows ou Linux : il contient
-déjà un nœud, et peut ouvrir votre propre pool.
+## Get started
 
-**English:** [Getting started](docs/GETTING-STARTED.md) (wallet, node, mining) and [Run a pool](docs/RUN-A-POOL.md).
+**[Download the wallet](https://github.com/bdlxs/bdlxs/releases/latest)** for Linux or Windows (the Windows version is
+experimental). It already includes a node and can run your own pool.
+
+- [Getting started](docs/GETTING-STARTED.md): wallet, node, mining
+- [Run a pool](docs/RUN-A-POOL.md): at home or for everyone
 
 ## Documents
 
-[Installer un nœud](docs/INSTALLER-UN-NOEUD.md) · [Miner à la maison](docs/HOME_MINING.md) ·
-[Règles exactes](docs/CONSENSUS_SPEC.md) · [Difficulté](docs/DIFFICULTY_ALGORITHM.md) ·
-[Résistance à la centralisation](docs/ASIC_RESISTANCE.md) · [Menaces](docs/THREAT_MODEL.md) ·
-[Sécurité](docs/SECURITY_ANALYSIS.md) · [Mesures](docs/BENCHMARKS.md) ·
-[Réseaux de test](docs/TESTNET_PLAN.md) · [Activation](docs/ACTIVATION.md) ·
-[Dossier de relecture](docs/RELECTURE.md) · [Feuille de route](docs/ROADMAP.md) · [Versions](CHANGELOG.md) ·
-[Signaler un défaut](SECURITY.md)
+[Changelog](CHANGELOG.md) · [Report a vulnerability](SECURITY.md)
 
-## Règles de la monnaie
+Technical documents, in French for now: [Installing a node](docs/INSTALLER-UN-NOEUD.md) ·
+[Home mining](docs/HOME_MINING.md) · [Exact consensus rules](docs/CONSENSUS_SPEC.md) ·
+[Difficulty](docs/DIFFICULTY_ALGORITHM.md) · [Resistance to centralisation](docs/ASIC_RESISTANCE.md) ·
+[Threat model](docs/THREAT_MODEL.md) · [Security analysis](docs/SECURITY_ANALYSIS.md) ·
+[Benchmarks](docs/BENCHMARKS.md) · [Test networks](docs/TESTNET_PLAN.md) · [Activation](docs/ACTIVATION.md) ·
+[Review guide](docs/RELECTURE.md) · [Roadmap](docs/ROADMAP.md)
 
-- **PoW** : sha256d sur l'en-tête de 80 octets, comme Bitcoin. Pas d'autre algorithme.
-- **Temps de bloc visé** : 60 secondes.
-- **Difficulté dès le bloc 2100** : ASERT (demi-vie 1 h), avec un secours quand aucun bloc ne vient
-  pendant 20 min ; voir les [règles exactes](docs/CONSENSUS_SPEC.md).
-- **Blocs définitifs** : un bloc connu depuis 2 h ne peut plus être effacé par une chaîne publiée tard.
-- **Difficulté jusqu'au bloc 2099** : LWMA-1 réajustée à chaque bloc, fenêtre de 60 blocs, temps de résolution
-  plafonné à 6 × 60 s. Difficulté de départ 13 970 (~1 TH/s pour un bloc par minute) pendant
-  les 60 premiers blocs ; limite basse : difficulté 1 (`0x1d00ffff`).
-- **Version des blocs** : les 3 bits de tête valent `001` (`version & 0xE0000000 ==
-  0x20000000`) ; les bits 13 à 28 sont libres pour le version rolling (le BM1370 mine à
-  pleine vitesse). Aucun déploiement versionbits.
-- **Récompense** : 50 BXL par bloc, divisée par deux tous les 2 102 400 blocs (~4 ans),
-  8 décimales. Offre totale ≈ 210,24 millions de BXL. Aucun pré-minage ; la sortie du genesis
-  est un `OP_RETURN`, impossible à dépenser.
-- **Maturité de la coinbase** : 100 blocs.
-- **Soft forks** : BIP34, BIP65, BIP66, BIP68/112/113 et segwit v0 actifs dès le genesis.
-- **Horodatage dès le bloc 2100** : après le bloc précédent, au plus 2 minutes dans le futur. Avant : après
-  la médiane des 11 derniers blocs, au plus 10 minutes dans le futur.
-- **Adresses** : bech32 `bxl1q…` (P2WPKH, par défaut) ; base58 `N…` (P2PKH) et `W…` (P2SH)
-  acceptées.
+Messages printed by the command-line program and comments in the code are in French.
+
+## Coin rules
+
+- **PoW**: sha256d over the 80-byte header, like Bitcoin. No other algorithm.
+- **Target block time**: 60 seconds.
+- **Difficulty from block 2100**: ASERT (1 h half-life), with a fallback when no block arrives for 20 minutes; see the
+  [exact rules](docs/CONSENSUS_SPEC.md).
+- **Final blocks**: a block known for 2 h can no longer be erased by a chain published late.
+- **Difficulty up to block 2099**: LWMA-1 adjusted every block, 60-block window, solve times capped at 6 × 60 s.
+  Starting difficulty 13,970 (~1 TH/s for one block a minute) for the first 60 blocks; floor: difficulty 1
+  (`0x1d00ffff`).
+- **Block version**: the top 3 bits are `001` (`version & 0xE0000000 == 0x20000000`); bits 13 to 28 are free for
+  version rolling (the BM1370 mines at full speed). No versionbits deployment.
+- **Reward**: 50 BXL per block, halved every 2,102,400 blocks (~4 years), 8 decimals. Total supply ≈ 210.24 million
+  BXL. No premine; the genesis output is an `OP_RETURN` and cannot be spent.
+- **Coinbase maturity**: 100 blocks.
+- **Soft forks**: BIP34, BIP65, BIP66, BIP68/112/113 and segwit v0 active from genesis.
+- **Timestamps from block 2100**: after the previous block, at most 2 minutes in the future. Before: after the median
+  of the last 11 blocks, at most 10 minutes in the future.
+- **Addresses**: bech32 `bxl1q…` (P2WPKH, default); base58 `N…` (P2PKH) and `W…` (P2SH) accepted.
 
 ### Genesis
 
 | | |
 |---|---|
 | Message | `Euronews 22/12/2026 L'Europe durcit le ton face à la Chine, mais est-elle prête à en payer le prix ?` |
-| Heure (Unix) | 1797938362 |
+| Time (Unix) | 1797938362 |
 | Nonce | 2161818382 |
-| Racine de Merkle | `0fd032f1886ecde96b8445b13c091f4dc1a1dab9a24440c285abd165aba6f858` |
+| Merkle root | `0fd032f1886ecde96b8445b13c091f4dc1a1dab9a24440c285abd165aba6f858` |
 | Hash | `00000000bc5af3eaeb3645bd8112dfcd58c3b6ef57817a5adf18a9829cdd267e` |
 
-Reproductible : `monnaie --mine-genesis --main --time 1797938362 --message "<message>"`.
+To reproduce it: `monnaie --mine-genesis --main --time 1797938362 --message "<message>"`.
 
-### Réseau principal
+### Main network
 
 | | |
 |---|---|
 | Magic | `b3 7a e1 5d` |
-| Port P2P | 39735 |
-| Port RPC (127.0.0.1 seulement) | 39736 |
-| Port Stratum | 39737 |
+| P2P port | 39735 |
+| RPC port (127.0.0.1 only) | 39736 |
+| Stratum port | 39737 |
 
-## Compiler
+## Build
 
 ```sh
 cargo build --release
 cargo test --release
-python3 tests/e2e_regtest.py   # regtest de bout en bout : affiche « TOUT OK »
-python3 tests/e2e_p2p.py       # trois nœuds, transaction, réorganisation : « TOUT OK »
+python3 tests/e2e_regtest.py   # end-to-end regtest: prints "TOUT OK" (all good)
+python3 tests/e2e_p2p.py       # three nodes, transaction, reorganisation: "TOUT OK"
 ```
 
-## Portefeuille
+## Wallet
 
-Le fichier est `<datadir>/wallet.json` (par défaut `monnaie-data/wallet.json`), en
-permissions 600.
+The file is `<datadir>/wallet.json` (`monnaie-data/wallet.json` by default), with permissions 600.
 
 ```sh
-./target/release/monnaie wallet new        # crée le portefeuille et 100 clés d'avance
-./target/release/monnaie wallet address    # nouvelle adresse bxl1q…
-./target/release/monnaie wallet balance    # disponible / en maturation (nœud lancé)
-./target/release/monnaie wallet send ADRESSE 1.5
+./target/release/monnaie wallet new        # create the wallet and 100 spare keys
+./target/release/monnaie wallet address    # new bxl1q… address
+./target/release/monnaie wallet balance    # available / maturing (node running)
+./target/release/monnaie wallet send ADDRESS 1.5
 ```
 
-Les frais sont au minimum du nœud, soit 1 unité (0,00000001 BXL) par vB en temps normal, et
-montent seuls si sa file d'attente est pleine. `--fee-rate N` les fixe à N unités par vB. Un envoi
-sorti de la file y revient tant qu'il n'est pas confirmé (48 h au plus) : ne le refaites pas
-aussitôt, il pourrait partir deux fois.
+The fee is the node's minimum, normally 1 unit (0.00000001 BXL) per vB, and rises by itself when the queue is full.
+`--fee-rate N` sets it to N units per vB. A payment that drops out of the queue goes back in until it is confirmed (48 h
+at most): do not send it again right away, or it could go out twice.
 
-**Sauvegardez `wallet.json` juste après `wallet new`** : la copie couvre les 100 premières
-adresses et monnaies rendues. Le portefeuille parle au RPC local du nœud ; gardez-les sur la
-même machine.
+**Back up `wallet.json` right after `wallet new`**: the copy covers the first 100 addresses and change outputs. The
+wallet talks to the node's local RPC; keep them on the same machine.
 
-### Mot de passe
+### Password
 
 ```sh
-./target/release/monnaie wallet password    # le met, ou le change
+./target/release/monnaie wallet password    # set it, or change it
 ```
 
-- Il est demandé à chaque envoi. Le solde, les adresses et le minage n'en ont pas besoin.
-- **Oublié, personne ne peut le retrouver : les pièces sont perdues.**
-- Refaites une sauvegarde après l'avoir mis ou changé. Celles d'avant contiennent les anciennes clés
-  sans protection (ou avec l'ancien mot de passe) : qui en a une peut encore prendre les pièces des
-  adresses déjà données. Pour s'en protéger aussi, envoyez ces pièces à une nouvelle adresse et
-  minez sur une nouvelle adresse.
-- Les clés privées sont chiffrées par XChaCha20-Poly1305, avec une clé tirée du mot de passe par
-  Argon2id (256 Mio). Un programme espion présent au moment où il est tapé peut le voler.
-- Les clés publiques et les adresses restent lisibles, et une modification du fichier n'est vue qu'au
-  prochain mot de passe tapé. Qui peut déjà écrire dans ce dossier pourrait donc y glisser son
-  adresse : avant de recevoir une grosse somme, tapez votre mot de passe une fois (petit envoi).
-- Effacer un ancien `wallet.json` ne garantit pas qu'il disparaisse du disque.
-- Une version du programme d'avant le mot de passe ne sait pas lire ce fichier, et n'y touche pas.
+- It is asked for every payment. The balance, addresses and mining do not need it.
+- **If you forget it, nobody can recover it: the coins are lost.**
+- Make a new backup after setting or changing it. Earlier ones hold the old keys unprotected (or with the old
+  password): anyone who has one can still take the coins of addresses already given out. To be safe from that too, send
+  those coins to a new address and mine to a new address.
+- Private keys are encrypted with XChaCha20-Poly1305, using a key derived from the password with Argon2id (256 MiB).
+  Spyware present while you type it can steal it.
+- Public keys and addresses stay readable, and a change to the file is only noticed the next time the password is typed.
+  Someone who can already write to this folder could slip in their own address: before receiving a large amount, type
+  your password once (a small payment).
+- Deleting an old `wallet.json` does not guarantee it is gone from the disk.
+- A version of the program from before passwords cannot read this file, and leaves it alone.
 
-### 24 mots
+### 24 words
 
 ```sh
-./target/release/monnaie wallet words      # crée les 24 mots, ou les remontre
-./target/release/monnaie wallet move       # déplace les anciennes pièces sous leur protection
-./target/release/monnaie wallet restore    # refait un portefeuille depuis 24 mots
+./target/release/monnaie wallet words      # create the 24 words, or show them again
+./target/release/monnaie wallet move       # move old coins under their protection
+./target/release/monnaie wallet restore    # rebuild a wallet from 24 words
 ```
 
-- Il faut d'abord un mot de passe. Écrivez les mots sur papier, dans l'ordre : **qui les a peut prendre vos
-  pièces**, et ils suffisent à les retrouver sans aucun fichier, même si le mot de passe est oublié.
-- Dans un portefeuille déjà utilisé, ils ne couvrent que les adresses créées ensuite. `wallet move` déplace
-  les pièces des anciennes ; donnez la nouvelle adresse à vos mineurs. **Gardez quand même une sauvegarde du
-  fichier** : un paiement peut encore arriver sur une ancienne adresse.
-- `restore` demande un nœud à jour, relié à d'autres, et n'écrase jamais un portefeuille. Il cherche 5 000
-  adresses après la dernière qui a encore des pièces ; `wallet search` va jusqu'à 50 000. Il ne retrouve pas la
-  liste des envois passés, et peut redonner comme neuve une adresse déjà donnée mais vide.
-- En ligne de commande, les mots sont effacés de l'écran après Entrée, mais pas après Ctrl+C : fermez alors
-  le terminal.
-- Normes de Bitcoin : BIP39 (liste anglaise, sans mot supplémentaire), BIP32 et BIP84, chemin
-  `m/84'/4347980'/0'/0/n`. Le numéro 4347980 (« BXL ») n'est pas inscrit à SLIP-0044.
-- Une version du programme d'avant les 24 mots ne sait pas lire ce fichier, et n'y touche pas.
+- A password is needed first. Write the words on paper, in order: **anyone who has them can take your coins**, and they
+  are enough to recover them without any file, even if the password is forgotten.
+- In a wallet already in use, they only cover addresses created afterwards. `wallet move` moves the coins of the older
+  ones; give your miners the new address. **Keep a backup of the file anyway**: a payment can still arrive at an old
+  address.
+- `restore` needs an up-to-date node connected to others, and never overwrites a wallet. It searches 5,000 addresses past
+  the last one that still holds coins; `wallet search` goes up to 50,000. It does not recover the list of past payments,
+  and may hand out as new an address already given but empty.
+- On the command line, the words are cleared from the screen after Enter, but not after Ctrl+C: close the terminal then.
+- Bitcoin standards: BIP39 (English list, no extra word), BIP32 and BIP84, path `m/84'/4347980'/0'/0/n`. The number
+  4347980 ("BXL") is not registered in SLIP-0044.
+- A version of the program from before the 24 words cannot read this file, and leaves it alone.
 
-### Portefeuille graphique
+### Desktop wallet
 
-Le dossier `gui/` contient une fenêtre pour voir le solde, recevoir (avec code QR), envoyer et
-sauvegarder. Elle est écrite en Rust avec egui ; sa présentation et ses
-icônes viennent de Bitcoin Core (licences dans `gui/assets`), sans son code.
+The `gui/` folder holds a window to see the balance, receive (with a QR code), send and back up. It is written in Rust
+with egui; its layout and icons come from Bitcoin Core (licences in `gui/assets`), without its code.
 
 ```sh
 cd gui && cargo build --release
-./target/release/bdlxs-wallet --datadir DOSSIER    # dossier de wallet.json, ~/.bdlxs par défaut
+./target/release/bdlxs-wallet --datadir FOLDER    # folder of wallet.json, ~/.bdlxs by default
 ```
 
-- Si aucun nœud ne tourne sur la machine, elle lance le sien, relié au réseau. `--node` l'y oblige ; `--rpc IP:PORT`
-  désigne un nœud précis, et n'en lance alors jamais.
-- L'onglet « Miner » ouvre une pool solo sur le port 39737, avec le nœud de la fenêtre seulement.
-- Français ou anglais, selon l'ordinateur ou au choix dans « Réglages ».
-- Elle utilise le même `wallet.json` que la ligne de commande. Son journal des envois est dans
-  `wallet-gui.json`, à côté.
-- Les deux peuvent servir en même temps : si l'autre a modifié le portefeuille entre-temps, rien n'est
-  écrasé et l'opération est à recommencer.
-- Un envoi prend au plus 1 470 pièces environ (récompenses de minage, par exemple). Au-delà, le
-  programme donne le montant possible en une fois.
-- Les frais sont montrés avant l'envoi, et rien ne part sans confirmation.
-- Un mot de passe peut protéger `wallet.json` et ses sauvegardes (voir ci-dessus).
-- Copie automatique : un autre ordinateur peut copier `wallet.json` régulièrement, puis écrire dans le même
-  dossier un fichier `copie-ailleurs` avec le double SHA-256 de sa copie (hexadécimal, à l'envers comme un txid). La fenêtre compte alors
-  la sauvegarde comme faite.
-- Le nœud ne garde pas l'historique : la fenêtre montre les pièces présentes et les envois faits
-  depuis elle, pas les anciens mouvements.
+- If no node runs on the machine, it starts its own, connected to the network. `--node` forces this; `--rpc IP:PORT`
+  points to a specific node, and then never starts one.
+- The "Mining" tab opens a solo pool on port 39737, only with the window's own node.
+- English or French, chosen in "Settings".
+- It uses the same `wallet.json` as the command line. Its payment log is in `wallet-gui.json`, next to it.
+- Both can be used at once: if the other changed the wallet meanwhile, nothing is overwritten and you try again.
+- One payment takes at most about 1,470 coins (mining rewards, for example). Beyond that, the program tells you how much
+  can be sent at once.
+- Fees are shown before sending, and nothing leaves without confirmation.
+- Automatic copy: another computer can copy `wallet.json` regularly, then write a file named `copie-ailleurs` in the same
+  folder with the double SHA-256 of its copy (hex, reversed like a txid). The window then counts the backup as done.
+- The node keeps no history: the window shows coins present now and payments made from it, not older activity.
 
-## Lancer le nœud
+## Run a node
 
 ```sh
-./target/release/monnaie --node --stratum IP_DU_PC:39737
+./target/release/monnaie --node --peer node.bdl-pool.com:29650 --trusted-block HEIGHT:HASH
 ```
 
-Le nœud mine seul tant que ni pair (`--peer IP:PORT`) ni écoute (`--listen IP:PORT`) n'est
-donné. Le RPC n'écoute que sur 127.0.0.1. Options : `--datadir`, `--min-diff N` (256 par défaut, plancher du BM1370),
-`--testnet` pour le réseau de test, `--regtest` pour des essais sur une seule machine.
+`--trusted-block`, recommended on first start, is a recent block given by someone you trust: a new node can then not be
+fooled by a false chain.
 
-Le port Stratum peut être redirigé sur la box pour accueillir des mineurs d'Internet : ils se partagent 192 places et
-ont les mêmes limites que par un relais. Tout est expliqué dans [RUN-A-POOL.md](docs/RUN-A-POOL.md) (en anglais).
+The node downloads and checks all headers and blocks, then follows the chain with the most cumulative work that contains
+its final blocks. `--peer` can be repeated; addresses learned from other nodes are kept in `<datadir>/peers.dat`, banned
+IP addresses (24 h) in `banned.dat`. Without any peer or `--listen`, the node mines a chain of its own.
 
-## Rejoindre le réseau
+Add `--stratum PC_IP:39737` to mine: work is only handed out when the node is on the best known chain. With `--peer`, it
+first waits for a peer to answer: without limit if the node is new (it would otherwise start a separate chain), 10
+minutes at most if it already has blocks. Without `--peer`, it waits one minute at most if `peers.dat` holds addresses.
+After that, losing its peers does not stop mining.
 
-```sh
-./target/release/monnaie --node --peer node.bdl-pool.com:29650 --trusted-block HAUTEUR:EMPREINTE
-```
+The RPC only listens on 127.0.0.1. Other options: `--datadir`, `--min-diff N` (256 by default, the BM1370's floor),
+`--testnet` for the test network, `--regtest` for trials on a single machine.
 
-`--trusted-block`, conseillé au premier démarrage, est un bloc récent donné par quelqu'un de confiance : un nœud
-neuf ne peut alors pas être trompé par une fausse chaîne.
+**Keep the clock right (NTP)**: a block dated more than 2 minutes in the future is rejected, and the node never adjusts
+its time from the network.
 
-Le nœud télécharge et vérifie tous les en-têtes et tous les blocs, puis suit la chaîne de plus
-grand travail cumulé qui contient ses blocs définitifs. `--peer` peut être répété ; les adresses apprises des autres nœuds sont
-gardées dans `<datadir>/peers.dat`, les adresses IP bannies (24 h) dans `banned.dat`. Ajoutez
-`--stratum IP_DU_PC:39737` pour miner : le travail n'est distribué que lorsque le nœud est sur
-la meilleure chaîne connue. Attendez la fin de la synchronisation avant de brancher un mineur.
-
-Avec `--peer`, le nœud attend la réponse d'un premier pair avant de distribuer du travail : sans
-limite s'il est neuf (il commencerait sinon une chaîne à part), 10 minutes au plus s'il a déjà
-des blocs. Sans `--peer`, l'attente est d'une minute au plus si `peers.dat` contient des adresses.
-Ensuite, perdre ses pairs n'arrête pas le minage.
-
-**Gardez l'horloge à l'heure (NTP)** : un bloc daté de plus de 2 minutes dans le futur est
-refusé, et le nœud n'ajuste jamais son heure d'après le réseau.
-
-## Ouvrir son nœud
+## Open your node
 
 ```sh
 ./target/release/monnaie --node --listen 0.0.0.0:39735 --peer node.bdl-pool.com:29650
 ```
 
-Pour être joignable depuis Internet, redirigez sur la box **le seul port TCP 39735** vers le PC
-et autorisez-le dans le pare-feu. **Jamais 39736 (RPC).** Un nœud ouvert
-montre son adresse IP publique aux autres nœuds. Limites : 32 pairs entrants
-(`--max-inbound N`), 4 par adresse IP (par /64 en IPv6), 8 sortants.
+To be reachable from the Internet, forward **TCP port 39735** in your router to the PC and allow it in the firewall.
+**Never 39736 (RPC).** An open node shows its public IP address to other nodes. Limits: 32 inbound peers
+(`--max-inbound N`), 4 per IP address (per /64 in IPv6), 8 outbound.
 
-### Sans montrer son adresse
+### Without showing your address
 
 ```sh
 ./target/release/monnaie --node --only-peers --relay-listen 127.0.0.1:39745
 ```
 
-Un relais (petit serveur loué, service de tunnel) reçoit les visiteurs et les transmet à ce port. Le nœud les
-traite tous comme des inconnus, et `--only-peers`, obligatoire ici, l'empêche d'appeler des adresses apprises, ce qui montrerait la
-sienne. Le relais, lui, connaît votre adresse. Ne donnez pas ce port à un autre programme, et n'envoyez pas le
-relais vers le port de `--listen` : ses visiteurs passeraient pour des machines de la maison. Ne donnez pas non plus
-à ce nœud l'adresse de son propre relais avec `--peer`.
+A relay (small rented server, tunnel service) receives visitors and passes them to this port. The node treats them all as
+strangers, and `--only-peers`, required here, stops it from calling learned addresses, which would reveal its own. The
+relay itself knows your address. Do not give this port to another program, and do not point the relay at the `--listen`
+port: its visitors would pass for machines of your home. Do not give this node the address of its own relay with `--peer`
+either.
 
-### Pool solo publique et explorateur
+### Public solo pool and explorer
 
 ```sh
-./target/release/monnaie --node --stratum IP_DU_PC:39737 --stratum-relay 127.0.0.1:39747
-./target/release/monnaie web 127.0.0.1:39750 pool.exemple:PORT
+./target/release/monnaie --node --stratum PC_IP:39737 --stratum-relay 127.0.0.1:39747
+./target/release/monnaie web 127.0.0.1:39750 pool.example:PORT
 ```
 
-`--stratum-relay` ouvre une seconde porte de minage, réservée aux mineurs amenés par un relais : 192 au plus,
-comptés à part de ceux de la maison, coupés s'ils envoient trop de messages ou de fausses parts. Elle refuse
-toute adresse autre que celle de la machine elle-même. Chaque mineur reçoit la récompense entière de ses blocs,
-directement à son adresse : la pool ne garde l'argent de personne. Stratum V1 n'est pas chiffré.
+The Stratum port can be opened to the Internet, directly or through a relay with `--stratum-relay`. Each miner receives
+the whole reward of its blocks, straight to its address: the pool holds nobody's money. Everything is explained in
+[Run a pool](docs/RUN-A-POOL.md).
 
-`monnaie web` affiche l'état du réseau, les mineurs et les blocs. C'est un programme à part, en lecture seule,
-sans accès au portefeuille ; à placer derrière un tunnel Cloudflare. Un autre serveur HTTPS sur la même machine
-doit effacer l'en-tête `CF-Connecting-IP` reçu des visiteurs, qui sert à limiter chacun. Les mêmes chiffres en JSON :
-`/api/v1/status`, `/api/v1/blocks[/HAUTEUR]`, `/api/v1/block/HAUTEUR_OU_EMPREINTE`, `/api/v1/miner/ADRESSE`.
+`monnaie web` shows the network, miners and blocks. It is a separate, read-only program with no access to the wallet. The
+same figures as JSON: `/api/v1/status`, `/api/v1/blocks[/HEIGHT]`, `/api/v1/block/HEIGHT_OR_HASH`,
+`/api/v1/miner/ADDRESS`.
 
-## Suivre le nœud (RPC)
+## Query the node (RPC)
 
 ```sh
 curl -s http://127.0.0.1:39736 -d '{"id":1,"method":"getpeerinfo","params":[]}'
 ```
 
-- `getblockchaininfo`, `getblockcount`, `getbestblockhash` : état de la chaîne
-- `getconnectioncount`, `getpeerinfo` : pairs connectés (`addr`, `inbound`)
-- `getmempoolinfo` : transactions en attente
-- `generate [N, ADRESSE]` : mine N blocs sur le CPU, en `--regtest` seulement
+- `getblockchaininfo`, `getblockcount`, `getbestblockhash`: chain state
+- `getconnectioncount`, `getpeerinfo`: connected peers (`addr`, `inbound`)
+- `getmempoolinfo`: waiting transactions
+- `getblocktemplate`, `submitblock`: mining
+- `generate [N, ADDRESS]`: mine N blocks on the CPU, with `--regtest` only
 
-## Régler le Bitaxe (AxeOS)
+## Bitaxe settings (AxeOS)
 
-- URL : `IP_DU_PC`, port `39737` (Stratum TCP, sans TLS)
-- Utilisateur : `<votre adresse bxl1q…>.bitaxe` — la récompense de chaque bloc va à cette
-  adresse
-- Mot de passe : `x` (ignoré)
-- Monnaie : « BDLXS (BXL) » ou « Auto »
+- URL: `PC_IP`, port `39737` (Stratum TCP, no TLS)
+- User: `<your bxl1q… address>.bitaxe`; each block's reward goes to that address
+- Password: `x` (ignored)
 
 ## Licence
 
-[MIT](LICENSE). Les exemples de `tests/data` viennent de Bitcoin Core et de Bitcoin Cash Node, aussi sous licence MIT.
+[MIT](LICENSE). The examples in `tests/data` come from Bitcoin Core and Bitcoin Cash Node, also under the MIT licence.

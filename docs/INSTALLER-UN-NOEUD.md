@@ -119,7 +119,7 @@ La récompense d'un bloc est utilisable 100 blocs plus tard, soit environ 1 h 40
 - Votre adresse IP est visible des nœuds auxquels vous vous connectez.
 - Gardez l'horloge du PC à l'heure automatique : un bloc trop en avance est refusé.
 - Pour rendre votre nœud joignable depuis Internet, lisez « Ouvrir son nœud » dans le
-  [README](../README.md).
+  [README](../README.fr.md).
 
 ## En cas de problème
 

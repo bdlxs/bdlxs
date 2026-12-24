@@ -1,4 +1,4 @@
-//! Français ou anglais. Le code écrit ses textes en français ; `tr` les traduit au moment de les
+//! Anglais par défaut, ou français. Le code écrit ses textes en français ; `tr` les traduit au moment de les
 //! afficher, y compris les messages venus du nœud et du portefeuille.
 
 use std::collections::HashMap;
@@ -13,11 +13,6 @@ pub fn set_english(on: bool) {
 
 pub fn english() -> bool {
     ENGLISH.load(Ordering::Relaxed)
-}
-
-/// La langue de l'ordinateur est-elle autre que le français ?
-pub fn system_is_english() -> bool {
-    !sys_locale::get_locale().is_some_and(|l| l.to_lowercase().starts_with("fr"))
 }
 
 /// Le texte dans la langue choisie ; tel quel si la table ne le connaît pas.

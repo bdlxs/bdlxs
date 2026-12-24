@@ -66,7 +66,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Config, String> {
 }
 
 fn main() {
-    lang::set_english(lang::system_is_english());
+    lang::set_english(true);
     let result = parse_args(std::env::args().skip(1)).and_then(start);
     if let Err(e) = result {
         let e = tr(e);
