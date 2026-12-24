@@ -31,3 +31,4 @@ pub mod utxo_db;
 pub mod wallet;
 pub mod walletlock;
 pub mod web;
+pub mod words;
