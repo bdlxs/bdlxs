@@ -300,7 +300,14 @@ impl App {
     fn status_bar(&self, ui: &mut egui::Ui, view: &View) {
         ui.horizontal(|ui| {
             let (state, height) = match &view.node {
-                None => (Err("Nœud injoignable"), 0),
+                None => match view.own_node.as_deref() {
+                    None => (Err("Nœud injoignable"), 0),
+                    Some("") => (Err("Démarrage du nœud…"), 0),
+                    Some(_) => (Err("Nœud arrêté"), 0),
+                },
+                Some(n) if n.peers == 0 && view.own_node.is_some() => {
+                    (Err("Connexion au réseau BDLXS…"), n.height)
+                }
                 Some(n) if n.syncing => (Err("Synchronisation en cours"), n.height),
                 Some(n) if n.peers == 0 => (Err("Aucun autre nœud connecté"), n.height),
                 Some(n) => (Ok("À jour"), n.height),
@@ -310,7 +317,11 @@ impl App {
                 Err(t) => ui
                     .colored_label(bad(ui), t)
                     .on_hover_text(match &view.node {
-                        None => format!("{} : {}", self.config.rpc_addr, view.node_error),
+                        None => match view.own_node.as_deref() {
+                            None => format!("{} : {}", self.config.rpc_addr, view.node_error),
+                            Some("") => "Encore quelques secondes.".into(),
+                            Some(why) => why.into(),
+                        },
                         Some(_) => "Le solde affiché peut être ancien.".into(),
                     }),
             };

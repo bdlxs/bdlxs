@@ -1,26 +1,31 @@
 //! Portefeuille graphique BDLXS. Présentation et icônes reprises de Bitcoin Core (licence MIT),
-//! sans son code. Parle au RPC local d'un nœud `monnaie`.
+//! sans son code. Parle au RPC local d'un nœud `monnaie` : celui qui tourne déjà, ou le sien.
 
 mod app;
 mod engine;
 mod look;
+mod own_node;
 
-use engine::{Config, Engine, View};
+use engine::{Config, Engine, OwnNode, View};
 use monnaie::params::{self, Network};
 use monnaie::rpc_client::{RpcClient, RpcConfig};
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 
 const USAGE: &str =
-    "usage : bdlxs-wallet [--datadir DOSSIER] [--rpc IP:PORT] [--testnet|--regtest]";
+    "usage : bdlxs-wallet [--datadir DOSSIER] [--rpc IP:PORT] [--node] [--testnet|--regtest]";
 
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Config, String> {
-    let (mut datadir, mut rpc_addr) = (None, None);
+    let (mut datadir, mut rpc_addr, mut own_node) = (None, None, false);
     let mut network = Network::Main;
     let mut args = args;
     while let Some(a) = args.next() {
         if let Some(n) = Network::from_flag(&a) {
             network = n;
+            continue;
+        }
+        if a == "--node" {
+            own_node = true;
             continue;
         }
         let mut value = || args.next().ok_or(format!("{a} attend une valeur\n{USAGE}"));
@@ -37,7 +42,15 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Config, String> {
         Network::Testnet => ".bdlxs-testnet",
         Network::Regtest => ".bdlxs-regtest",
     };
+    // `--rpc` seul désigne un nœud précis : ne jamais en lancer un à sa place, même s'il ne répond
+    // pas encore (service en train de redémarrer sur le même dossier).
+    let own_node = match (own_node, &rpc_addr) {
+        (true, _) => OwnNode::Always,
+        (false, Some(_)) => OwnNode::Never,
+        (false, None) => OwnNode::IfNone,
+    };
     Ok(Config {
+        own_node,
         datadir: datadir.unwrap_or_else(|| home.join(folder)),
         rpc_addr: rpc_addr.unwrap_or_else(|| format!("127.0.0.1:{}", params::chain().rpc_port)),
         network: network.name(),
@@ -62,6 +75,14 @@ fn start(config: Config) -> Result<(), String> {
         .map_err(|_| "ce portefeuille est déjà ouvert dans une autre fenêtre")?;
 
     let view = Arc::new(Mutex::new(View::default()));
+    let start_node = match config.own_node {
+        OwnNode::Always => true,
+        OwnNode::Never => false,
+        OwnNode::IfNone => !own_node::already_running(&config.rpc_addr),
+    };
+    if start_node {
+        own_node::start(&config, &view)?;
+    }
     let (sender, commands) = mpsc::channel();
     let icon = eframe::icon_data::from_png_bytes(app::LOGO).map_err(|e| e.to_string())?;
     let title = match config.network {
@@ -88,13 +109,14 @@ fn start(config: Config) -> Result<(), String> {
             });
             let ctx = cc.egui_ctx.clone();
             let (shared, conf) = (Arc::clone(&view), config.clone());
-            std::thread::spawn(move || {
+            let thread = std::thread::Builder::new().name(own_node::WALLET_THREAD.into());
+            thread.spawn(move || {
                 engine::supervise(&shared, || {
                     let engine = Engine::new(conf, Box::new(rpc), Arc::clone(&shared));
                     engine.run(commands, || ctx.request_repaint())
                 });
                 ctx.request_repaint();
-            });
+            })?;
             Ok(Box::new(app::App::new(config, view, sender)))
         }),
     )

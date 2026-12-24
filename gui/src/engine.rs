@@ -20,8 +20,18 @@ const UNSAVED: &str =
     "Ces 24 mots n'ont PAS été enregistrés : si vous les avez écrits, jetez la feuille.";
 const POLL: Duration = Duration::from_secs(3);
 
+/// Quand lancer un nœud avec la fenêtre.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OwnNode {
+    /// Si aucun ne répond déjà sur cette machine.
+    IfNone,
+    Always,
+    Never,
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
+    pub own_node: OwnNode,
     pub datadir: PathBuf,
     pub rpc_addr: String,
     /// `main` ou `regtest`.
@@ -163,6 +173,8 @@ pub struct View {
     pub wallet: WalletState,
     pub node: Option<NodeInfo>,
     pub node_error: String,
+    /// Nœud lancé par cette fenêtre : pourquoi il s'est arrêté, ou vide. `None` : un autre nœud.
+    pub own_node: Option<String>,
     pub available: i64,
     pub maturing: i64,
     /// Monnaie rendue par des envois pas encore confirmés.
@@ -988,6 +1000,7 @@ pub(crate) mod tests {
 
     pub fn config(dir: &Path, addr: &str) -> Config {
         Config {
+            own_node: OwnNode::Never,
             datadir: dir.into(),
             rpc_addr: addr.into(),
             network: "regtest",
