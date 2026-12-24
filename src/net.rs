@@ -141,6 +141,11 @@ pub fn start(cfg: NetConfig, node: Arc<Mutex<LocalNode>>) -> io::Result<NetHandl
             let why = "l'écoute du relais doit rester sur cette machine (127.0.0.1)";
             return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
         }
+        Some(_) if !cfg.only_peers => {
+            // Sinon il appellerait des inconnus, qui verraient son adresse, ou lui-même par le relais.
+            let why = "--relay-listen demande aussi --only-peers";
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+        }
         Some(a) => Some(TcpListener::bind(a)?),
         None => None,
     };
@@ -1210,6 +1215,7 @@ mod tests {
         let t = test_node(name, 0);
         let mut c = cfg(&t, true, vec![]);
         c.relay = Some("127.0.0.1:0".parse().unwrap());
+        c.only_peers = true;
         let h = start(c, Arc::clone(&t.node)).unwrap();
         (t, h)
     }
@@ -1246,6 +1252,7 @@ mod tests {
         let t = test_node("relayroom", 0);
         let mut c = cfg(&t, true, vec![]);
         c.relay = Some("127.0.0.1:0".parse().unwrap());
+        c.only_peers = true;
         c.max_inbound = RELAY_SPARE + 2;
         let h = start(c, Arc::clone(&t.node)).unwrap();
         let relay = h.relay_addr().unwrap();
@@ -1279,7 +1286,12 @@ mod tests {
     fn relay_listens_on_this_machine_only() {
         let t = test_node("relaylan", 0);
         let mut c = cfg(&t, false, vec![]);
+        c.only_peers = true;
         c.relay = Some("0.0.0.0:0".parse().unwrap());
+        assert!(start(c, Arc::clone(&t.node)).is_err());
+        // Ni sans `only_peers`.
+        let mut c = cfg(&t, false, vec![]);
+        c.relay = Some("127.0.0.1:0".parse().unwrap());
         assert!(start(c, Arc::clone(&t.node)).is_err());
     }
 
