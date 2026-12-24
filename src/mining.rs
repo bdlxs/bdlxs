@@ -95,7 +95,7 @@ pub struct LocalNode {
 
 /// Transactions locales suivies au plus, et durée pendant laquelle elles sont réannoncées.
 const MAX_LOCAL_TXS: usize = 1_000;
-const LOCAL_TX_KEEP: Duration = Duration::from_secs(48 * 3600);
+const LOCAL_TX_KEEP: Duration = Duration::from_secs(14 * 24 * 3600);
 
 /// Une transaction locale n'est oubliée que sous ce nombre de blocs : un changement de chaîne
 /// peut retirer celui qui la contient.

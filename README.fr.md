@@ -105,7 +105,7 @@ permissions 600.
 
 Les frais sont au minimum du nœud, soit 1 unité (0,00000001 BXL) par vB en temps normal, et
 montent seuls si sa file d'attente est pleine. `--fee-rate N` les fixe à N unités par vB. Un envoi
-sorti de la file y revient tant qu'il n'est pas confirmé (48 h au plus) : ne le refaites pas
+sorti de la file y revient tant qu'il n'est pas confirmé (14 jours au plus) : ne le refaites pas
 aussitôt, il pourrait partir deux fois.
 
 **Sauvegardez `wallet.json` juste après `wallet new`** : la copie couvre les 100 premières

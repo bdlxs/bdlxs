@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Passage à un bloc toutes les 10 minutes, et protection des blocs définitifs, sur de vrais nœuds regtest."""
+"""Passage à un bloc toutes les 7 heures, et protection des blocs définitifs, sur de vrais nœuds regtest."""
 
 import subprocess
 import sys
@@ -51,7 +51,7 @@ def main():
             rpc(a.rpc_port, "generate", [SLOW + 15, a.wallet("address")])
             before, first, after = (difficulty(a, h) for h in (SLOW - 1, SLOW, SLOW + 1))
             # 1,2 : hausse permise d'un bloc au suivant, en plus du changement de rythme.
-            assert 9.5 < first / before < 12.1, (before, first)
+            assert 400 < first / before < 506, (before, first)
             assert after / first < 1.21, (first, after)
             print(f"OK  bloc {SLOW} : {first / before:.1f} fois plus dur que le précédent, puis {after / first:.2f}")
             wait("b suit a", lambda: height(b) == SLOW + 15)

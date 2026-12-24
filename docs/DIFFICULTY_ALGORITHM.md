@@ -31,31 +31,32 @@ Soit `A` la hauteur d'activation. Les blocs avant `A` suivent LWMA-1. Pour un bl
 L'en-tête doit porter exactement la cible obtenue. L'horloge de chaque nœud et de chaque serveur de
 minage doit être juste à moins de 2 min.
 
-## Rythme lent : un bloc toutes les 10 minutes
+## Rythme lent : un bloc toutes les 7 heures
 
 **À l'essai en regtest seulement** (`--slow-height S`, plus haut que `--asert-height`). Rien n'est programmé sur le
 réseau principal ni sur le réseau de test : `slow_height` y vaut `None`.
 
-À partir du bloc `S`, toutes les durées ci-dessus sont 10 fois plus longues : 600 s par bloc, demi-vie de 10 h,
-secours après 3 h 20 puis toutes les 1 h 40. L'horaire repart du bloc `S - 1`, avec la cible qu'ASERT donnait au
-bloc `S`, divisée par 10. Pour le bloc `S` seulement, la hausse limitée compare à la cible du parent divisée par
-10 : le changement se fait donc en un bloc. Les dates (point 6) et les 100 blocs d'attente d'une récompense ne
-changent pas.
+À partir du bloc `S` : 25 200 s par bloc, demi-vie de 2 jours (comme Bitcoin Cash), secours après 2 jours sans bloc
+puis chaque jour. L'horaire repart du bloc `S - 1`, avec la cible qu'ASERT donnait au bloc `S`, divisée par 420. Pour
+le bloc `S` seulement, la hausse limitée compare à la cible du parent divisée par 420 : le changement se fait donc en
+un bloc. Les dates (point 6) et les 100 blocs d'attente d'une récompense ne changent pas : cette attente passe donc à
+29 jours environ.
 
-**Monnaie** : 50 BXL par bloc, et le compte des moitiés repart du bloc `S`, tous les 210 240 blocs : toujours 4 ans.
-Le total baisse : environ 21 millions, plus ce qui est créé avant `S`, au lieu de 210 millions.
+La difficulté passe d'environ 25 000 à 10 millions avec 1,8 TH/s, puis suit les mineurs : ce n'est pas un minimum. Dix
+fois plus de mineurs la portent à 100 millions, dix fois moins à 1 million. Des durées toutes multipliées par 420
+suivraient trop lentement ; une demi-vie d'un jour ferait trop varier la difficulté
+([slow.md](../research/sim/slow.md)).
 
-**Blocs définitifs** : 2 h ne suffisent plus, il faut aussi 6 blocs au-dessus. Le secours commence après 3 h 20 :
-sans cette deuxième condition, deux nœuds avec un dernier bloc différent pendant 2 h sans bloc figeraient chacun le
-leur et resteraient séparés. Prix à payer : quand les blocs tardent, les 6 derniers peuvent encore être remplacés
-après 2 h.
+**Monnaie** : 50 BXL par bloc, et le compte des moitiés repart du bloc `S`, tous les 5 006 blocs : toujours 4 ans.
+Après `S`, il ne se crée plus qu'environ 500 000 BXL en tout. Avec `S` = 23 000, 1 150 000 BXL existent déjà : 70 % du
+total, minés pendant les premières semaines.
 
-Conséquences :
+**Blocs définitifs** : 2 h ne suffisent plus, il faut aussi 6 blocs au-dessus, soit environ 42 h. Sans cette deuxième
+condition, deux nœuds avec un dernier bloc différent figeraient chacun le leur et resteraient séparés.
 
-- si presque toute la puissance part, la reprise est 10 fois plus lente (11 h sans bloc dans la simulation) ;
-- un nœud pas mis à jour bannit les nœuds à jour (`bad-diffbits`) et reste à part.
+Un nœud pas mis à jour bannit les nœuds à jour (`bad-diffbits`) et reste à part.
 
-`python3 research/sim/slow.py` ([slow.md](../research/sim/slow.md)) et `python3 tests/e2e_slow.py`.
+`python3 research/sim/slow.py` et `python3 tests/e2e_slow.py`.
 
 ## Conséquences pour le minage
 

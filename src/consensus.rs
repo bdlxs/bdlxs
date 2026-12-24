@@ -718,7 +718,7 @@ mod tests {
     }
 
     #[test]
-    fn slow_pace_is_ten_times_harder_from_its_height_only() {
+    fn slow_pace_is_much_harder_from_its_height_only() {
         params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(101)));
         let mut hist = history(150, TARGET_SPACING, 0x1e00_ffff);
         let t = hist.0[150].time;
@@ -732,7 +732,7 @@ mod tests {
         }
         // Le saut est immédiat, sans être freiné par la hausse limitée à 20 %.
         let first = required_bits(&mut hist, 150, t + 60);
-        assert_eq!(first, harder(before[50], 10));
+        assert_eq!(first, harder(before[50], params::SLOWDOWN));
         // À l'heure du nouvel horaire : rien ne bouge. En avance : plus dur, d'un cinquième au plus.
         fn add(hist: &mut VecHistory, n: u32, dt: u32) -> u32 {
             for _ in 0..n {
@@ -743,17 +743,18 @@ mod tests {
             }
             hist.0.last().unwrap().bits
         }
-        assert_eq!(add(&mut hist, 30, 600), first);
-        let fast = add(&mut hist, 40, 60); // 6 h d'avance : presque une demi-vie de 10 h
+        let on_time = params::SLOW.spacing;
+        assert_eq!(add(&mut hist, 30, on_time), first);
+        let fast = add(&mut hist, 6, 60); // presque 42 h d'avance, pour une demi-vie de 48 h
         assert!(target(fast) < target(first).div_u64(10).mul_u64(7));
         assert!(target(fast) > target(first).div_u64(2));
-        // Le secours attend dix fois plus : 3 h 20, puis 1 h 40 par palier.
-        let base = add(&mut hist, 1, 600);
+        // Le secours attend 2 jours, puis un jour par palier.
+        let base = add(&mut hist, 1, on_time);
         let h = hist.height();
         let t = hist.0[h as usize].time;
-        let normal = required_bits(&mut hist, h, t + 12_000);
+        let normal = required_bits(&mut hist, h, t + 172_800);
         assert!(target(normal) < target(base).mul_u64(2));
-        for (after, times) in [(12_001, 2), (17_999, 2), (18_000, 4), (24_000, 8)] {
+        for (after, times) in [(172_801, 2), (259_199, 2), (259_200, 4), (345_600, 8)] {
             let (bits, from, to) = required_bits_until(&mut hist, h, t + after);
             assert_eq!(bits, rescue_bits(&params::SLOW, normal, after, 0x207f_ffff));
             assert!(target(bits) > target(normal).mul_u64(times - 1), "{after}");

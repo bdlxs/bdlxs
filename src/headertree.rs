@@ -1695,7 +1695,9 @@ mod tests {
         let mut all = Vec::new();
         for i in 0..260u32 {
             let dt = match i % 50 {
+                49 if i > 170 => 200_000,
                 49 => 9_000,
+                r if i > 170 => 20_000 + 200 * r,
                 r => 20 + r,
             };
             let h = child(&tree, &tip, dt, 1);

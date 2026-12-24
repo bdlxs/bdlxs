@@ -101,7 +101,7 @@ The file is `<datadir>/wallet.json` (`monnaie-data/wallet.json` by default), wit
 ```
 
 The fee is the node's minimum, normally 1 unit (0.00000001 BXL) per vB, and rises by itself when the queue is full.
-`--fee-rate N` sets it to N units per vB. A payment that drops out of the queue goes back in until it is confirmed (48 h
+`--fee-rate N` sets it to N units per vB. A payment that drops out of the queue goes back in until it is confirmed (14 days
 at most): do not send it again right away, or it could go out twice.
 
 **Back up `wallet.json` right after `wallet new`**: the copy covers the first 100 addresses and change outputs. The

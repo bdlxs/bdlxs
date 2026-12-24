@@ -274,15 +274,19 @@ pub static FAST: Pace = Pace {
     final_depth: 0,
 };
 
-/// Un bloc toutes les 10 minutes : toutes les durées de `FAST`, `SLOWDOWN` fois plus longues.
+/// Un bloc toutes les 7 heures. Demi-vie de 2 jours, comme Bitcoin Cash : avec des durées
+/// `SLOWDOWN` fois celles de `FAST`, la difficulté mettrait des mois à suivre les mineurs (voir
+/// `research/sim/slow.md`).
 pub static SLOW: Pace = Pace {
     spacing: TARGET_SPACING * SLOWDOWN,
-    half_life: 3_600 * SLOWDOWN,
-    rescue_start: 1_200 * SLOWDOWN,
-    rescue_step: 600 * SLOWDOWN,
+    half_life: 2 * 86_400,
+    rescue_start: 2 * 86_400,
+    rescue_step: 86_400,
     final_depth: 6,
 };
-pub const SLOWDOWN: u32 = 10;
+pub const SLOWDOWN: u32 = 420;
+/// Blocs entre deux moitiés au rythme `SLOW` : 4 ans.
+pub const SLOW_HALVING_INTERVAL: u32 = 5_006;
 
 pub const HALVING_INTERVAL: u32 = 2_102_400;
 pub const COINBASE_MATURITY: u32 = 100;
@@ -310,7 +314,7 @@ pub fn block_subsidy(height: u32) -> i64 {
 /// Au rythme lent, le compte des moitiés repart du premier bloc `slow` : toujours 4 ans.
 fn subsidy(height: u32, slow: Option<u32>) -> i64 {
     let (start, blocks, interval) = match slow {
-        Some(s) if height >= s => (subsidy(s, None), height - s, HALVING_INTERVAL / SLOWDOWN),
+        Some(s) if height >= s => (subsidy(s, None), height - s, SLOW_HALVING_INTERVAL),
         _ => (50 * COIN, height, HALVING_INTERVAL),
     };
     start.checked_shr(blocks / interval).unwrap_or(0)
@@ -326,7 +330,7 @@ fn supply_with(tip: u32, slow: Option<u32>) -> i64 {
     while height <= tip {
         // Dernier bloc avant la prochaine moitié ou le changement de rythme.
         let (start, interval, stop) = match slow {
-            Some(s) if height >= s => (s, HALVING_INTERVAL / SLOWDOWN, tip),
+            Some(s) if height >= s => (s, SLOW_HALVING_INTERVAL, tip),
             Some(s) => (0, HALVING_INTERVAL, tip.min(s - 1)),
             None => (0, HALVING_INTERVAL, tip),
         };
@@ -369,11 +373,10 @@ mod tests {
 
     #[test]
     fn slow_pace_keeps_fifty_and_halves_every_four_years() {
-        let (s, era) = (25_000, 210_240);
-        assert_eq!(
-            era as u64 * SLOW.spacing as u64,
-            HALVING_INTERVAL as u64 * FAST.spacing as u64
-        );
+        let (s, era) = (25_000, 5_006);
+        let years = |blocks: u32, pace: &Pace| blocks as u64 * pace.spacing as u64;
+        let gap = years(era, &SLOW).abs_diff(years(HALVING_INTERVAL, &FAST));
+        assert!(gap < SLOW.spacing as u64, "{gap}");
         for (height, coins) in [(s - 1, 50), (s, 50), (s + era - 1, 50), (s + era, 25)] {
             assert_eq!(subsidy(height, Some(s)), coins * COIN, "{height}");
         }
@@ -390,9 +393,9 @@ mod tests {
             one_by_one += subsidy(h, Some(s));
         }
         assert_eq!(supply_with(s + 2 * era + 5, Some(s)), one_by_one);
-        // Total : 25 000 blocs déjà à 50, puis 21 millions.
+        // Total : 25 000 blocs déjà à 50, puis environ 500 000 pièces.
         let total = supply_with(s + 40 * era, Some(s)) / COIN;
-        assert!((22_273_000..=22_274_000).contains(&total), "{total}");
+        assert!((1_750_000..=1_750_600).contains(&total), "{total}");
     }
 
     #[test]

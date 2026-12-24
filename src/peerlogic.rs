@@ -55,7 +55,8 @@ const CLOCK_WARN_EVERY: Duration = Duration::from_secs(600);
 /// Version minimale de protocole acceptée.
 const MIN_PROTOCOL: i32 = 70015;
 /// Au-delà de cet âge de la pointe, le nœud se considère en synchronisation : il n'annonce
-/// pas les blocs reçus et ne demande pas de transactions.
+/// pas les blocs reçus et ne demande pas de transactions. Au moins 20 blocs de retard : au
+/// rythme lent, 24 h sans bloc sont normales.
 const RECENT_TIP: u32 = 24 * 3600;
 
 /// Délais du protocole (abaissés dans les tests).
@@ -183,9 +184,11 @@ fn random_nonce() -> u64 {
 /// pair qui les retient empêcherait d'annoncer les blocs minés ici.
 fn synced(n: &LocalNode) -> bool {
     crate::params::chain().network == crate::params::Network::Regtest
-        || n.tree
-            .get(&n.tree.active_tip())
-            .is_some_and(|h| h.time.saturating_add(RECENT_TIP) >= crate::consensus::now())
+        || n.tree.get(&n.tree.active_tip()).is_some_and(|h| {
+            let height = n.tree.height_of(&n.tree.active_tip()).unwrap_or(0);
+            let old = RECENT_TIP.max(20 * crate::params::pace(height + 1).spacing);
+            h.time.saturating_add(old) >= crate::consensus::now()
+        })
 }
 
 /// Transactions à annoncer : le mempool, ou un échantillon au hasard s'il est trop grand. Celles
