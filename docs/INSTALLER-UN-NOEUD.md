@@ -36,17 +36,17 @@ La compilation est finie quand la ligne `Finished` s'affiche.
 
 ## 3. Lancer le nœud
 
-`node.bdl-pool.com:29650` est le nœud public de départ :
+`pool.bdl-pool.com:53933` est le nœud public de départ :
 
 ```sh
-./target/release/monnaie --node --peer node.bdl-pool.com:29650
+./target/release/monnaie --node --peer pool.bdl-pool.com:53933
 ```
 
 Mieux, au premier lancement : ajoutez un bloc récent, donné par quelqu'un de confiance (hauteur, deux
 points, empreinte). Votre nœud ne pourra pas être trompé par une fausse chaîne :
 
 ```sh
-./target/release/monnaie --node --peer node.bdl-pool.com:29650 --trusted-block HAUTEUR:EMPREINTE
+./target/release/monnaie --node --peer pool.bdl-pool.com:53933 --trusted-block HAUTEUR:EMPREINTE
 ```
 
 Pour en donner un à votre tour : `./target/release/monnaie chain list`, lignes `final_height` et `final`.
@@ -98,7 +98,7 @@ Attendez que le nœud ait rattrapé la chaîne, puis arrêtez-le et relancez-le 
 votre PC (`hostname -I` l'affiche, par exemple `192.168.1.50`) :
 
 ```sh
-./target/release/monnaie --node --peer node.bdl-pool.com:29650 --stratum 192.168.1.50:39737
+./target/release/monnaie --node --peer pool.bdl-pool.com:53933 --stratum 192.168.1.50:39737
 ```
 
 Sur le mineur (un Bitaxe, par exemple) :
@@ -127,5 +127,5 @@ La récompense d'un bloc est utilisable 100 blocs plus tard, soit environ 1 h 40
 |---|---|
 | `Connection refused` pour le nœud | Le nœud d'en face est arrêté ou l'adresse est fausse. Le vôtre réessaie tout seul. |
 | `en attente d'un premier pair avant de miner` | Normal : le nœud attend de joindre le réseau. |
-| `node.bdl-pool.com` introuvable | Certains filtres DNS bloquent ce nom : essayez `13.143.243.147:29650`. |
+| `pool.bdl-pool.com` introuvable | Certains filtres DNS bloquent ce nom : essayez `193.161.193.99:53933`. |
 | Le portefeuille ne répond pas | Le nœud doit tourner sur le même PC, dans un autre terminal. |

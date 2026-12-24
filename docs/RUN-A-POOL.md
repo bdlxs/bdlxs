@@ -21,7 +21,7 @@ For a small PC that stays on. Get `monnaie`, in `bdlxs-node-linux.tar.gz`, from 
 [latest release](https://github.com/bdlxs/bdlxs/releases/latest):
 
 ```sh
-./monnaie --node --peer node.bdl-pool.com:29650 --stratum 0.0.0.0:39737
+./monnaie --node --peer pool.bdl-pool.com:53933 --stratum 0.0.0.0:39737
 ```
 
 Wait for the chain to be downloaded: the pool hands out no work before that. In the miner:
@@ -47,7 +47,7 @@ that your own machines keep some, and are cut off when they send too many messag
 passes them to a second, local-only door:
 
 ```sh
-./monnaie --node --only-peers --peer node.bdl-pool.com:29650 --stratum 192.168.1.50:39737 --stratum-relay 127.0.0.1:39747
+./monnaie --node --only-peers --peer pool.bdl-pool.com:53933 --stratum 192.168.1.50:39737 --stratum-relay 127.0.0.1:39747
 ```
 
 Send the relay to `127.0.0.1:39747`, never to the first port: its visitors would count as machines of your home. The relay
@@ -95,7 +95,7 @@ Description=BDLXS node and pool
 
 [Service]
 WorkingDirectory=%h/bdlxs
-ExecStart=%h/bdlxs/monnaie --node --peer node.bdl-pool.com:29650 --stratum 0.0.0.0:39737
+ExecStart=%h/bdlxs/monnaie --node --peer pool.bdl-pool.com:53933 --stratum 0.0.0.0:39737
 Restart=always
 RestartSec=10
 

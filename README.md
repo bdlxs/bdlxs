@@ -173,7 +173,7 @@ cd gui && cargo build --release
 ## Run a node
 
 ```sh
-./target/release/monnaie --node --peer node.bdl-pool.com:29650 --trusted-block HEIGHT:HASH
+./target/release/monnaie --node --peer pool.bdl-pool.com:53933 --trusted-block HEIGHT:HASH
 ```
 
 `--trusted-block`, recommended on first start, is a recent block given by someone you trust: a new node can then not be
@@ -197,7 +197,7 @@ its time from the network.
 ## Open your node
 
 ```sh
-./target/release/monnaie --node --listen 0.0.0.0:39735 --peer node.bdl-pool.com:29650
+./target/release/monnaie --node --listen 0.0.0.0:39735 --peer pool.bdl-pool.com:53933
 ```
 
 To be reachable from the Internet, forward **TCP port 39735** in your router to the PC and allow it in the firewall.

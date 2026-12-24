@@ -12,10 +12,12 @@ import socket
 import sys
 
 NODE_BYTE = 0xB3  # premier octet des messages du réseau principal (`magic`, src/params.rs)
+STUCK = 60  # secondes sans rien lire avant d'être coupé
 SILENCE = 10  # secondes d'attente du premier octet
 MAX_NODE, MAX_POOL = 64, 400  # connexions en même temps : le nœud ne peut pas prendre les places de la pool
 MAX_WAITING = 200  # connexions encore muettes
 
+stopping = asyncio.Event()
 count = {"node": 0, "pool": 0, "waiting": 0}
 
 
@@ -30,9 +32,21 @@ def set_keepalive(writer):
 async def copy(reader, writer):
     while data := await reader.read(65536):
         writer.write(data)
-        await writer.drain()
+        await asyncio.wait_for(writer.drain(), STUCK)
     if writer.can_write_eof():
         writer.write_eof()
+
+
+async def shut(writer):
+    """Ferme, en laissant 5 s à ce qui reste à envoyer : un visiteur qui ne lit rien est coupé."""
+    writer.close()
+    try:
+        if not stopping.is_set():
+            await asyncio.wait_for(writer.wait_closed(), 5)
+    except (OSError, asyncio.TimeoutError):
+        pass
+    finally:
+        writer.transport.abort()
 
 
 async def first_bytes(reader):
@@ -75,11 +89,10 @@ async def serve(reader, writer, ports):
     except (OSError, asyncio.TimeoutError):
         pass
     finally:
+        # La place n'est rendue qu'une fois les deux connexions vraiment fermées.
+        await asyncio.gather(*(shut(w) for w in (writer, out) if w))
         if kind:
             count[kind] -= 1
-        for w in (writer, out):
-            if w:
-                w.close()
 
 
 async def main():
@@ -88,10 +101,9 @@ async def main():
     server = await asyncio.start_server(
         lambda r, w: serve(r, w, ports), "127.0.0.1", listen, limit=65536)
     print(f"127.0.0.1:{listen} : pool {pool}, nœud {node}", flush=True)
-    stop = asyncio.Event()
     for s in (signal.SIGTERM, signal.SIGINT):
-        asyncio.get_running_loop().add_signal_handler(s, stop.set)
-    await stop.wait()
+        asyncio.get_running_loop().add_signal_handler(s, stopping.set)
+    await stopping.wait()
     server.close()
 
 

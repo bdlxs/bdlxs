@@ -199,7 +199,7 @@ ont les mêmes limites que par un relais. Tout est expliqué dans [RUN-A-POOL.md
 ## Rejoindre le réseau
 
 ```sh
-./target/release/monnaie --node --peer node.bdl-pool.com:29650 --trusted-block HAUTEUR:EMPREINTE
+./target/release/monnaie --node --peer pool.bdl-pool.com:53933 --trusted-block HAUTEUR:EMPREINTE
 ```
 
 `--trusted-block`, conseillé au premier démarrage, est un bloc récent donné par quelqu'un de confiance : un nœud
@@ -222,7 +222,7 @@ refusé, et le nœud n'ajuste jamais son heure d'après le réseau.
 ## Ouvrir son nœud
 
 ```sh
-./target/release/monnaie --node --listen 0.0.0.0:39735 --peer node.bdl-pool.com:29650
+./target/release/monnaie --node --listen 0.0.0.0:39735 --peer pool.bdl-pool.com:53933
 ```
 
 Pour être joignable depuis Internet, redirigez sur la box **le seul port TCP 39735** vers le PC

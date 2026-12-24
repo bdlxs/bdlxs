@@ -19,7 +19,7 @@ def backend(name):
         try:
             c.sendall(name)
             while d := c.recv(65536):
-                c.sendall(d)
+                c.sendall(bytes(30_000_000) if d.endswith(b"BIG") else d)
         except OSError:
             pass
         c.close()
@@ -82,6 +82,19 @@ def main():
         time.sleep(6)
         assert read(dial(b"\xb3"), 5) == b"NODE\xb3"
         print("OK  80 nœuds d'un coup : 64 servis, la pool reste ouverte, les places reviennent")
+        # Des visiteurs qui demandent beaucoup, raccrochent à moitié et ne lisent rien.
+        fds = lambda: len(os.listdir(f"/proc/{p.pid}/fd"))
+        time.sleep(1)
+        before, deaf = fds(), []
+        for _ in range(20):
+            c = dial(b"\xb3BIG")
+            c.shutdown(socket.SHUT_WR)
+            deaf.append(c)
+        time.sleep(1)
+        most = fds()
+        time.sleep(12)
+        assert most > before + 20 and fds() <= before + 1, (before, most, fds())
+        print("OK  ceux qui ne lisent rien sont coupés, leurs connexions aussi")
         assert p.poll() is None
     finally:
         p.terminate()

@@ -59,7 +59,7 @@ To help the network more, leave a node running all the time and let others reach
 `bdlxs-node-linux.tar.gz` on the release page (`bdlxs-node-windows.exe` for Windows), does this without a window:
 
 ```sh
-./monnaie --node --listen 0.0.0.0:39735 --peer node.bdl-pool.com:29650
+./monnaie --node --listen 0.0.0.0:39735 --peer pool.bdl-pool.com:53933
 ```
 
 Then forward TCP port **39735** in your router to that computer. **Never forward port 39736**: it controls the node.
