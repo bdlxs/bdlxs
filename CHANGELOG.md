@@ -4,7 +4,7 @@
 
 - Portefeuille graphique : il contient son propre nœud, comme Bitcoin Core. Si un nœud tourne déjà sur l'ordinateur, il
   s'en sert. `--rpc` seul désigne un nœud précis et n'en lance jamais.
-- Versions prêtes à l'emploi pour Windows et Linux.
+- Versions prêtes à l'emploi pour Linux et Windows. Celle de Windows est à l'essai : elle n'a tourné que sous Wine.
 - Fenêtre en français ou en anglais, au choix dans « Réglages ».
 - Onglet « Miner » : ouvre une pool solo sur cet ordinateur, pour ses propres mineurs.
 - La porte `--stratum` peut être ouverte sur Internet : les visiteurs y ont des places comptées et des limites.

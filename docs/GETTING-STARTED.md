@@ -7,7 +7,8 @@ and nobody promises that will change.
 
 From the [latest release](https://github.com/bdlxs/bdlxs/releases/latest):
 
-- **Windows 10 or 11 (64-bit):** `bdlxs-wallet-windows.exe`
+- **Windows 10 or 11 (64-bit), experimental:** `bdlxs-wallet-windows.exe`. So far only tested with Wine, not on a real
+  Windows PC.
 - **Linux (64-bit PC):** `bdlxs-wallet-linux.tar.gz`. Extract it and open `bdlxs-wallet`.
 
 The program is not signed, so Windows may say it does not recognise it. Check the file before running it: its SHA-256
