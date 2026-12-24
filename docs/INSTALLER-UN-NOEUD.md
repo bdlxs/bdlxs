@@ -21,7 +21,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 ## 2. Télécharger et compiler
 
 ```sh
-git clone https://commons.fjord.host/chauvecrane2/bdlxs.git
+git clone https://github.com/bdlxs/bdlxs.git
 cd bdlxs
 cargo build --release
 ```
