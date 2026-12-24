@@ -195,7 +195,8 @@ montre son adresse IP publique aux autres nœuds. Limites : 32 pairs entrants
 Un relais (petit serveur loué, service de tunnel) reçoit les visiteurs et les transmet à ce port. Le nœud les
 traite tous comme des inconnus, et `--only-peers` l'empêche d'appeler des adresses apprises, ce qui montrerait la
 sienne. Le relais, lui, connaît votre adresse. Ne donnez pas ce port à un autre programme, et n'envoyez pas le
-relais vers le port de `--listen` : ses visiteurs passeraient pour des machines de la maison.
+relais vers le port de `--listen` : ses visiteurs passeraient pour des machines de la maison. Ne donnez pas non plus
+à ce nœud l'adresse de son propre relais avec `--peer`.
 
 ## Suivre le nœud (RPC)
 

@@ -471,12 +471,12 @@ impl Protocol {
     }
 
     fn on_version(&mut self, node: &Mutex<LocalNode>, id: PeerId, v: VersionMsg) -> Vec<Action> {
-        let (nonce, relay_nonce) = (self.nonce, self.relay_nonce);
+        let own_nonce = self.nonce;
         let p = self.peers.get_mut(&id).unwrap();
         let hidden = is_relayed(&p.addr.ip());
-        // Ce nœud s'est appelé lui-même. Par un relais, c'est le côté appelant qui s'en aperçoit : couper
-        // ici un visiteur qui répète `nonce` lui dirait quel nœud se cache derrière.
-        let myself = (v.nonce == nonce && !hidden) || (v.nonce == relay_nonce && !p.inbound);
+        // Ce nœud s'est appelé lui-même. Rien de tel à travers un relais : réagir à `nonce` d'un côté, ou
+        // à `relay_nonce` de l'autre, dirait à qui les répète quel nœud se cache derrière.
+        let myself = v.nonce == own_nonce && !hidden;
         if p.got_version || myself || v.version < MIN_PROTOCOL {
             return self.disconnect(id);
         }
@@ -1430,11 +1430,11 @@ mod tests {
         // Répéter l'identifiant vu de l'autre côté ne change pas la réponse.
         answer(3, "240.0.0.3:5000", direct.nonce);
         answer(4, "203.0.113.6:5000", relayed.nonce);
-        // Appelé par lui-même à travers le relais, le nœud s'en aperçoit.
+        // Ni quand c'est lui qui appelle.
         a.proto
             .on_connected(&a.node, 5, addr("203.0.113.9:1"), false, t);
         let acts = a.proto.on_message(&a.node, 5, version(relayed.nonce), t);
-        assert!(acts.contains(&Action::Disconnect(5)));
+        assert!(!acts.contains(&Action::Disconnect(5)));
     }
 
     #[test]
