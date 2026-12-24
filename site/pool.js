@@ -36,10 +36,7 @@ const blockLink = (h) => el("a", number(h), { href: `#bloc/${h}` });
 const minerLink = (a) => (a ? el("a", short(a), { href: `#mineur/${a}`, title: a }) : t("inconnu", "unknown"));
 const row = (cells) => el("tr", cells.map((c) => el("td", [].concat(c))));
 const line = (name, value) => el("tr", [el("th", name, { scope: "row" }), el("td", [].concat(value), { class: "long" })]);
-const wide = (table) => {
-  table.classList.add("data");
-  return el("div", table, { class: "wide" });
-};
+const wide = (table) => el("div", table, { class: "wide" });
 
 let oldest = null;
 let paged = false;
@@ -85,7 +82,7 @@ function showBlocks(list, append) {
 
 async function showBlock(id) {
   const b = await api(`block/${encodeURIComponent(id)}`);
-  const nav = [el("a", t("Retour à la pool", "Back to the pool"), { href: "#" })];
+  const nav = [el("a", t("Retour à l'accueil", "Back to home"), { href: "#" })];
   if (b.height > 0) nav.push(" ", el("a", t("Bloc précédent", "Previous block"), { href: `#bloc/${b.height - 1}` }));
   if (b.confirmations > 1) nav.push(" ", el("a", t("Bloc suivant", "Next block"), { href: `#bloc/${b.height + 1}` }));
   const txs = b.txs.map((tx) =>
@@ -96,7 +93,7 @@ async function showBlock(id) {
     ]),
   );
   const parts = [
-    el("nav", nav),
+    el("nav", nav, { class: "steps" }),
     el("h2", `${t("Bloc", "Block")} ${number(b.height)}`),
     wide(el("table", [
       line(t("Empreinte", "Hash"), el("code", b.hash)),
@@ -106,7 +103,7 @@ async function showBlock(id) {
       line(t("Difficulté", "Difficulty"), number(b.difficulty)),
       line(t("Taille", "Size"), `${number(b.size)} ${t("octets", "bytes")}`),
     ])),
-    el("h2", "Transactions"),
+    el("h3", "Transactions"),
     wide(el("table", txs)),
   ];
   if (b.tx_count > b.txs.length) parts.push(el("p", t(`Les ${b.txs.length} premières sur ${number(b.tx_count)}.`, `First ${b.txs.length} of ${number(b.tx_count)}.`)));
@@ -116,7 +113,7 @@ async function showBlock(id) {
 async function showMiner(address) {
   const m = await api(`miner/${encodeURIComponent(address)}`);
   const parts = [
-    el("p", el("a", t("Retour à la pool", "Back to the pool"), { href: "#" })),
+    el("p", el("a", t("Retour à l'accueil", "Back to home"), { href: "#" })),
     el("h2", t("Mineur", "Miner")),
     el("p", el("code", m.address)),
   ];
@@ -155,14 +152,20 @@ async function route() {
   const [kind, id] = decodeURIComponent(location.hash.slice(1)).split("/");
   const page = { bloc: showBlock, mineur: showMiner }[kind];
   $("home").hidden = !!page;
+  document.body.classList.toggle("reading", !!page);
   $("detail").hidden = !page;
-  if (!page) return;
+  if (!page) {
+    // Les parties de l'accueil étaient peut-être cachées quand le navigateur a voulu y aller.
+    document.getElementById(kind)?.scrollIntoView();
+    return;
+  }
+  scrollTo(0, 0);
   $("detail").replaceChildren(el("p", t("Chargement…", "Loading…")));
   let parts;
   try {
     parts = await page(id || "");
   } catch (e) {
-    parts = [el("p", el("a", t("Retour à la pool", "Back to the pool"), { href: "#" })), el("p", e.message)];
+    parts = [el("p", el("a", t("Retour à l'accueil", "Back to home"), { href: "#" })), el("p", e.message)];
   }
   // Une autre page a pu être demandée entre-temps.
   if (mine === turn) $("detail").replaceChildren(...parts);

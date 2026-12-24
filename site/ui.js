@@ -20,14 +20,13 @@ root.lang = saved("lang") || (navigator.language.toLowerCase().startsWith("fr") 
 if (saved("theme")) root.dataset.theme = saved("theme");
 
 const t = (fr, en) => (root.lang === "fr" ? fr : en);
-const isDark = () =>
-  root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+const isDark = () => root.dataset.theme !== "light"; // La nuit par défaut.
 
 addEventListener("DOMContentLoaded", () => {
   const theme = document.getElementById("theme");
   const lang = document.getElementById("lang");
   const label = () => {
-    theme.textContent = isDark() ? t("Thème clair", "Light theme") : t("Thème sombre", "Dark theme");
+    theme.textContent = isDark() ? t("Jour", "Day") : t("Nuit", "Night");
     lang.textContent = t("English", "Français");
     lang.lang = "";
     document.title = t(document.body.dataset.fr, document.body.dataset.en);
@@ -43,6 +42,5 @@ addEventListener("DOMContentLoaded", () => {
     label();
     dispatchEvent(new Event("lang"));
   });
-  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", label);
   label();
 });

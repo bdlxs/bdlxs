@@ -3,55 +3,111 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>BDLXS, la pool</title>
-<meta name="description" content="Pool solo et explorateur de blocs BDLXS (BXL).">
+<title>BDLXS, une petite monnaie à miner chez soi</title>
+<meta name="description" content="BDLXS (BXL) : pool solo, état du réseau et explorateur de blocs.">
 <link rel="icon" href="bdlxs.png">
+<link rel="preload" href="dm-sans.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 <script src="ui.js"></script>
 </head>
-<body data-fr="BDLXS, la pool" data-en="BDLXS, the pool">
-<header class="top">
-<a class="brand" href="./"><img src="bdlxs.png" alt="">BDLXS</a>
+<body data-fr="BDLXS, une petite monnaie à miner chez soi" data-en="BDLXS, a small coin to mine at home">
+<header class="hero">
+<div class="top in">
+<a class="brand" href="#"><svg viewBox="0 0 220 220" aria-hidden="true"><circle cx="110" cy="110" r="106" fill="currentColor"/><path d="M65 45 H128 L153 70 V91 L137 107 L153 123 V142 L128 167 H65 V137 L88 114 V145 H117 L130 132 L117 119 H98 V96 H117 L130 83 L117 67 H88 V91 L65 114 Z" fill="var(--base)"/></svg>BDLXS</a>
 <nav>
-<a href="./" aria-current="page"><span lang="fr">La pool</span><span lang="en">The pool</span></a>
-<a href="monnaie"><span lang="fr">La monnaie</span><span lang="en">The coin</span></a>
+<a href="#reseau"><span lang="fr">Réseau</span><span lang="en">Network</span></a>
+<a href="#miner"><span lang="fr">Miner</span><span lang="en">Mining</span></a>
+<a href="#monnaie"><span lang="fr">Monnaie</span><span lang="en">Coin</span></a>
+<a href="#blocs"><span lang="fr">Blocs</span><span lang="en">Blocks</span></a>
 </nav>
-<button id="lang" type="button">English</button>
-<button id="theme" type="button">Thème sombre</button>
+<button id="theme" type="button"></button>
+<button id="lang" type="button"></button>
+</div>
+<div class="intro in">
+<h1>BDLXS</h1>
+<p lang="fr">Une petite monnaie, minée à la maison.</p>
+<p lang="en">A small coin, mined at home.</p>
+<a class="go" href="#miner"><span lang="fr">Brancher un mineur</span><span lang="en">Connect a miner</span></a>
+</div>
 </header>
-<main>
-<section id="home">
-<h1 lang="fr">Le bloc que vous trouvez est à vous</h1>
-<h1 lang="en">The block you find is yours</h1>
-<p lang="fr">C'est une pool solo pour BXL. Quand votre mineur trouve un bloc, les 50 BXL vont droit à votre adresse. Je ne prends pas de frais et je ne garde les pièces de personne.</p>
-<p lang="en">This is a solo pool for BXL. When your miner finds a block, the full 50 BXL go straight to your address. I take no fee and never hold anyone's coins.</p>
+<main class="in">
+<div id="home">
+<section class="part" id="reseau">
+<h2><span lang="fr">Le réseau en ce moment</span><span lang="en">The network right now</span></h2>
 <div id="rhythm" class="rhythm"></div>
-<p class="soft" lang="fr">Les derniers blocs, du plus ancien au plus récent. Plus la barre est haute, plus le bloc s'est fait attendre.</p>
-<p class="soft" lang="en">The latest blocks, oldest to newest. The taller the bar, the longer that block took.</p>
-<p id="state" role="status" class="soft"></p>
-<noscript><p class="note">Il faut JavaScript pour voir les chiffres. / JavaScript is needed to show the figures.</p></noscript>
+<p class="muted" lang="fr">Chaque barre est un bloc, le plus récent à droite. Une barre haute, c'est un bloc qui a traîné.</p>
+<p class="muted" lang="en">Each bar is a block, with the newest on the right. A tall bar means a slow block.</p>
+<p id="state" role="status" class="muted"></p>
+<noscript><p>Les chiffres ont besoin de JavaScript. / The figures need JavaScript.</p></noscript>
 <dl class="facts" id="facts"></dl>
-<h2 lang="fr">Brancher votre mineur</h2>
-<h2 lang="en">Point your miner here</h2>
-<div class="wide"><table>
-<tr><th scope="row"><span lang="fr">Serveur</span><span lang="en">Server</span></th><td class="long"><code id="stratum"></code></td></tr>
-<tr><th scope="row"><span lang="fr">Utilisateur</span><span lang="en">Username</span></th><td class="long"><code><span lang="fr">VOTRE_ADRESSE_BXL.salon</span><span lang="en">YOUR_BXL_ADDRESS.garage</span></code></td></tr>
-<tr><th scope="row"><span lang="fr">Mot de passe</span><span lang="en">Password</span></th><td><code>x</code></td></tr>
-</table></div>
-<p lang="fr">Le mot après le point sert juste à reconnaître vos machines. Un Bitaxe ou tout autre mineur SHA-256d convient. Pas encore d'adresse ? Elle se crée avec le portefeuille, expliqué dans <a href="monnaie">la page de la monnaie</a>.</p>
-<p lang="en">The word after the dot is only there to tell your machines apart. A Bitaxe or any other SHA-256d miner will do. No address yet? The wallet creates one; see <a href="monnaie">the coin page</a>.</p>
-<p class="note" lang="fr">Le solo demande de la patience : une petite machine peut attendre très longtemps, ou ne jamais trouver. La pool peut aussi s'arrêter sans prévenir, alors réglez une adresse de secours dans votre mineur.</p>
-<p class="note" lang="en">Solo mining takes patience: a small machine may wait a very long time, or never find a block. The pool can also go down without notice, so set a fallback in your miner.</p>
-<h2 lang="fr">Retrouver un bloc ou un mineur</h2>
-<h2 lang="en">Look up a block or a miner</h2>
-<form id="search"><label for="wanted"><span lang="fr">Numéro de bloc, empreinte ou adresse BXL</span><span lang="en">Block number, block hash or BXL address</span></label><input id="wanted" autocomplete="off" spellcheck="false" maxlength="90"><button><span lang="fr">Chercher</span><span lang="en">Search</span></button></form>
-<h2 lang="fr">Derniers blocs</h2>
-<h2 lang="en">Latest blocks</h2>
-<div class="wide"><table class="data"><thead><tr><th scope="col"><span lang="fr">Bloc</span><span lang="en">Block</span></th><th scope="col"><span lang="fr">Heure</span><span lang="en">Time</span></th><th scope="col"><span lang="fr">Paiements</span><span lang="en">Payments</span></th><th scope="col"><span lang="fr">Trouvé par</span><span lang="en">Found by</span></th></tr></thead><tbody id="blocks"></tbody></table></div>
-<p><button id="older" type="button"><span lang="fr">Voir les précédents</span><span lang="en">Show earlier blocks</span></button></p>
 </section>
-<section id="detail" hidden></section>
-<script src="pool.js"></script>
+
+<section class="part split" id="miner">
+<h2><span lang="fr">Miner</span><span lang="en">Mining</span></h2>
+<div>
+<dl class="keys">
+<div><dt><span lang="fr">Serveur</span><span lang="en">Server</span></dt><dd><span id="stratum"></span></dd></div>
+<div><dt><span lang="fr">Utilisateur</span><span lang="en">Username</span></dt><dd><span lang="fr">ADRESSE_BXL.salon</span><span lang="en">BXL_ADDRESS.garage</span></dd></div>
+<div><dt><span lang="fr">Mot de passe</span><span lang="en">Password</span></dt><dd>x</dd></div>
+</dl>
+<p lang="fr">« salon » est un nom au choix, pour reconnaître la machine. Bitaxe et autres mineurs SHA-256d conviennent. L'adresse BXL vient du portefeuille, fourni avec le nœud.</p>
+<p lang="en">“garage” can be any name that identifies the machine. Bitaxe and other SHA-256d miners work. The BXL address comes from the wallet, which ships with the node.</p>
+<p lang="fr">La pool est en solo : la récompense d'un bloc va entière à l'adresse qui l'a trouvé, sans frais et sans passer par un compte de la pool.</p>
+<p lang="en">The pool is solo: a block's whole reward goes to the address that found it, with no fee and no pool account in between.</p>
+<p class="muted" lang="fr">Une petite machine peut attendre très longtemps, ou ne rien trouver du tout si de plus grosses arrivent. La pool peut aussi tomber en panne : mieux vaut régler un serveur de secours dans le mineur.</p>
+<p class="muted" lang="en">A small machine may wait a very long time, or find nothing at all if bigger ones turn up. The pool can also go down, so it is worth setting a fallback server in the miner.</p>
+</div>
+</section>
+
+<section class="part split" id="monnaie">
+<h2><span lang="fr">La monnaie</span><span lang="en">The coin</span></h2>
+<div>
+<p lang="fr">BDLXS a démarré le 22 décembre 2026 avec un seul Bitaxe. C'est une expérience : BXL ne vaut rien, ne s'échange nulle part, et personne ne promet que cela changera.</p>
+<p lang="en">BDLXS started on 22 December 2026 with a single Bitaxe. It is an experiment: BXL is worth nothing, trades nowhere, and nobody promises that will change.</p>
+<dl class="keys">
+<div><dt><span lang="fr">Rythme</span><span lang="en">Block time</span></dt><dd><span lang="fr">un bloc par minute environ</span><span lang="en">about one block a minute</span></dd></div>
+<div><dt><span lang="fr">Récompense</span><span lang="en">Reward</span></dt><dd><span lang="fr">50 BXL, moitié moins tous les 4 ans environ</span><span lang="en">50 BXL, halved about every 4 years</span></dd></div>
+<div><dt><span lang="fr">Maximum</span><span lang="en">Maximum supply</span></dt><dd><span lang="fr">un peu moins de 210 240 000 BXL</span><span lang="en">just under 210,240,000 BXL</span></dd></div>
+<div><dt><span lang="fr">Algorithme</span><span lang="en">Algorithm</span></dt><dd>SHA-256d</dd></div>
+<div><dt><span lang="fr">Pièces du début</span><span lang="en">Early coins</span></dt><dd><span lang="fr">Aucune créée d'avance. Le créateur a miné seul jusqu'à l'ouverture.</span><span lang="en">None created in advance. The creator mined alone until opening.</span></dd></div>
+</dl>
+<p lang="fr">Pour tenir un nœud ou créer une adresse, il faut un PC sous Linux et le <a href="https://github.com/bdlxs/bdlxs/blob/master/docs/INSTALLER-UN-NOEUD.md">guide d'installation</a>.</p>
+<p lang="en">Running a node or creating an address takes a Linux PC and the <a href="https://github.com/bdlxs/bdlxs/blob/master/docs/INSTALLER-UN-NOEUD.md">install guide</a> (in French).</p>
+</div>
+</section>
+
+<section class="part split">
+<h2><span lang="fr">Les limites</span><span lang="en">The limits</span></h2>
+<ul class="rows">
+<li><h3><span lang="fr">Un paiement peut être annulé</span><span lang="en">Payments can be reversed</span></h3>
+<p lang="fr">Le réseau est minuscule. Il suffit de louer assez de puissance pour effacer des paiements récents.</p>
+<p lang="en">The network is tiny. Renting enough hashrate is all it takes to undo recent payments.</p>
+</li>
+<li><h3><span lang="fr">Les grosses machines sont acceptées</span><span lang="en">Big machines are allowed</span></h3>
+<p lang="fr">Une ferme de minage peut venir et prendre presque tous les blocs.</p>
+<p lang="en">A mining farm can show up and take almost every block.</p>
+</li>
+<li><h3><span lang="fr">Le code n'a pas été relu</span><span lang="en">The code has not been reviewed</span></h3>
+<p lang="fr">Il a été écrit avec l'aide d'une IA, et aucun spécialiste ne l'a encore vérifié. Le <a href="https://github.com/bdlxs/bdlxs/blob/master/docs/RELECTURE.md">dossier de relecture</a> attend des volontaires.</p>
+<p lang="en">It was written with the help of an AI, and no specialist has checked it yet. The <a href="https://github.com/bdlxs/bdlxs/blob/master/docs/RELECTURE.md">review notes</a> (in French) are waiting for volunteers.</p>
+</li>
+<li><h3><span lang="fr">Un portefeuille perdu l'est pour toujours</span><span lang="en">A lost wallet stays lost</span></h3>
+<p lang="fr">Sans sauvegarde ni mot de passe, personne ne peut rendre les pièces.</p>
+<p lang="en">Without a backup and the password, nobody can bring the coins back.</p>
+</li>
+</ul>
+</section>
+
+<section class="part" id="blocs">
+<h2><span lang="fr">Les blocs</span><span lang="en">Blocks</span></h2>
+<form id="search"><label for="wanted"><span lang="fr">Numéro de bloc, empreinte ou adresse BXL</span><span lang="en">Block number, block hash or BXL address</span></label><input id="wanted" autocomplete="off" spellcheck="false" maxlength="90"><button><span lang="fr">Chercher</span><span lang="en">Search</span></button></form>
+<div class="wide"><table><thead><tr><th scope="col"><span lang="fr">Bloc</span><span lang="en">Block</span></th><th scope="col"><span lang="fr">Heure</span><span lang="en">Time</span></th><th scope="col"><span lang="fr">Paiements</span><span lang="en">Payments</span></th><th scope="col"><span lang="fr">Trouvé par</span><span lang="en">Found by</span></th></tr></thead><tbody id="blocks"></tbody></table></div>
+<button id="older" class="more" type="button"><span lang="fr">Blocs plus anciens</span><span lang="en">Older blocks</span></button>
+</section>
+</div>
+<div id="detail" hidden></div>
 </main>
+<footer class="in"><span><span lang="fr">Code libre, licence MIT</span><span lang="en">Free code, MIT licence</span></span><a href="https://github.com/bdlxs/bdlxs">GitHub</a></footer>
+<script src="pool.js"></script>
 </body>
 </html>

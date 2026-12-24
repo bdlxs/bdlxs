@@ -26,7 +26,9 @@ const MAX_ASKED_EACH: u32 = 4;
 const PAGE: u32 = 20;
 
 const HTML: &str = include_str!("../site/pool.html");
-const COIN: &str = include_str!("../site/monnaie.html");
+const FONT: &[u8] = include_bytes!("../site/dm-sans.woff2");
+const NIGHT: &str = include_str!("../site/lac-nuit.svg");
+const DAY: &str = include_str!("../site/lac-jour.svg");
 const STYLE: &str = include_str!("../site/style.css");
 const UI: &str = include_str!("../site/ui.js");
 const SCRIPT: &str = include_str!("../site/pool.js");
@@ -72,7 +74,9 @@ impl Site {
     fn get(&self, path: &str, visitor: IpAddr) -> Reply {
         match path {
             "/" => return reply("200 OK", "text/html; charset=utf-8", HTML),
-            "/monnaie" => return reply("200 OK", "text/html; charset=utf-8", COIN),
+            "/dm-sans.woff2" => return reply("200 OK", "font/woff2", FONT),
+            "/lac-nuit.svg" => return reply("200 OK", "image/svg+xml", NIGHT),
+            "/lac-jour.svg" => return reply("200 OK", "image/svg+xml", DAY),
             "/style.css" => return reply("200 OK", "text/css; charset=utf-8", STYLE),
             "/ui.js" => return reply("200 OK", "text/javascript; charset=utf-8", UI),
             "/pool.js" => return reply("200 OK", "text/javascript; charset=utf-8", SCRIPT),
@@ -244,7 +248,7 @@ fn serve(site: &Site, s: &mut TcpStream) -> io::Result<()> {
         "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\
          Cache-Control: {}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\
          Content-Security-Policy: default-src 'none'; img-src 'self'; script-src 'self'; \
-         connect-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; \
+         connect-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; \
          frame-ancestors 'none'\r\n{}\r\n",
         r.status,
         r.kind,
@@ -390,18 +394,16 @@ mod tests {
         };
 
         assert!(get("/").contains("<!DOCTYPE html>"));
-        // Tout ce que les pages demandent existe.
-        for page in ["/", "/monnaie"] {
-            let html = get(page);
-            for part in html
-                .split(['"'])
-                .filter(|p| p.ends_with(".js") || p.ends_with(".css") || p.ends_with(".png"))
-            {
-                assert!(
-                    get(&format!("/{part}")).starts_with("HTTP/1.1 200"),
-                    "{part}"
-                );
-            }
+        // Tout ce que la page et son style demandent existe.
+        let asked = get("/") + &get("/style.css");
+        let ends = [".js", ".css", ".png", ".svg", ".woff2"];
+        let parts = asked.split(['"', '(', ')']);
+        let parts: Vec<_> = parts
+            .filter(|p| ends.iter().any(|e| p.ends_with(e)))
+            .collect();
+        assert!(parts.len() >= 7, "{parts:?}");
+        for p in parts {
+            assert!(get(&format!("/{p}")).starts_with("HTTP/1.1 200"), "{p}");
         }
         let status = body(&get("/api/v1/status"));
         assert_eq!(status["network"]["height"], 30);
