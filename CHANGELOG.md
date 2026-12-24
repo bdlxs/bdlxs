@@ -13,4 +13,4 @@ relu ce code, écrit avec l'aide d'une IA.**
 - `--trusted-block` et avertissement quand un nœud neuf voit deux chaînes qui se contredisent.
 - `--testnet` : réseau de test, sans valeur.
 
-Tous les nœuds doivent avoir au moins cette version avant le bloc 2100.
+Un nœud plus ancien s'arrête au bloc 2100 : il faut le mettre à jour.
