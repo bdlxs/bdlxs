@@ -643,7 +643,7 @@ pub(crate) fn dispatch_rpc(
                 "done": n.tree.is_active(&hash),
             }))
         }
-        "getblocks" => crate::explorer::blocks(&mut node.lock().unwrap(), params_val),
+        "getblocks" => crate::explorer::blocks(node, params_val),
         "getblock" => crate::explorer::block(&mut node.lock().unwrap(), params_val),
         "getnetworkstats" => crate::explorer::network(&mut node.lock().unwrap()),
         // Sans adresse : totaux. Avec : appareils de cette adresse.

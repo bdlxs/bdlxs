@@ -6,6 +6,7 @@ use crate::mining::LocalNode;
 use crate::pool::network_difficulty;
 use crate::store::HeaderStore;
 use serde_json::{json, Value};
+use std::sync::Mutex;
 
 /// Blocs au plus par appel, et transactions détaillées au plus par bloc.
 const MAX_BLOCKS: u64 = 50;
@@ -36,14 +37,15 @@ fn header_at(headers: &mut HeaderStore, h: u32) -> Result<crate::header::BlockHe
 }
 
 /// `getblocks [HAUTEUR, NOMBRE]` : du plus récent au plus ancien.
-pub fn blocks(n: &mut LocalNode, params: &Value) -> Result<Value, String> {
-    let tip = n.utxo.height();
+/// Le nœud est rendu entre deux blocs : une grosse page ne retarde pas le minage.
+pub fn blocks(node: &Mutex<LocalNode>, params: &Value) -> Result<Value, String> {
+    let tip = node.lock().unwrap().utxo.height();
     let from = params[0].as_u64().map_or(tip, |h| h.min(tip as u64) as u32);
     let count = params[1].as_u64().unwrap_or(20).min(MAX_BLOCKS) as u32;
     let last = (from + 1).saturating_sub(count);
     let mut list = Vec::new();
     for h in (last..=from).rev() {
-        let b = block_at(n, h)?;
+        let b = block_at(&mut node.lock().unwrap(), h)?;
         list.push(json!({
             "height": h, "hash": internal_to_hex(&b.header.hash()), "time": b.header.time,
             "difficulty": network_difficulty(b.header.bits), "txs": b.txs.len(), "miner": miner(&b),

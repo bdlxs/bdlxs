@@ -1061,7 +1061,8 @@ fn handle_stratum_client(
             LOGIN_TIMEOUT
         };
     let mut bad_shares = 0;
-    let (mut period, mut messages) = (Instant::now(), 0);
+    let connected = Instant::now();
+    let (mut period, mut messages) = (connected, 0);
     let mut reader = BufReader::new(stream);
     // Extranonce unique dès subscribe : Stratum exige sa valeur dans la réponse subscribe.
     let connection_extranonce1 = state.lock().unwrap().alloc_extranonce1();
@@ -1115,11 +1116,15 @@ fn handle_stratum_client(
                     Ok(script) => {
                         let sid = {
                             let mut st = state.lock().unwrap();
+                            // S'identifier de nouveau ne rajeunit pas un mineur sans part.
+                            let old = session_id.and_then(|old| st.sessions.get(&old));
+                            let active = old.map_or(connected, |s| s.active);
                             st.remove_sessions(&writer);
                             let (w, name) = (Arc::clone(&writer), username.to_string());
                             let sid = st.add_session(w, name, script, connection_extranonce1);
                             st.set_version_mask(sid, version_mask);
-                            st.sessions.get_mut(&sid).unwrap().relayed = relayed;
+                            let session = st.sessions.get_mut(&sid).unwrap();
+                            (session.relayed, session.active) = (relayed, active);
                             sid
                         };
                         session_id = Some(sid);
@@ -2083,6 +2088,30 @@ mod tests {
         while read_until(&mut login(addr), |v| v["id"] == 2).is_none() {
             assert!(Instant::now() < end, "place jamais rendue");
         }
+    }
+
+    #[test]
+    fn logging_in_again_does_not_renew_a_place() {
+        let (addr, state) = server_with(true);
+        let mut c = login(addr);
+        assert!(read_until(&mut c, |v| v["id"] == 2).is_some());
+        let seen = || {
+            state
+                .lock()
+                .unwrap()
+                .sessions
+                .values()
+                .next()
+                .unwrap()
+                .active
+        };
+        let before = seen();
+        let user = format!("{}.autre", crate::address::p2wpkh_address(&[8; 20]));
+        let again = json!({"id": 3, "method": "mining.authorize", "params": [user, "x"]});
+        writeln!(c.get_mut(), "{again}").unwrap();
+        assert!(read_until(&mut c, |v| v["id"] == 3).is_some());
+        assert_eq!(state.lock().unwrap().sessions.len(), 1);
+        assert_eq!(seen(), before);
     }
 
     #[test]

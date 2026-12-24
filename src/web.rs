@@ -19,6 +19,8 @@ const DEADLINE: Duration = Duration::from_secs(5);
 /// Une réponse sert de nouveau pendant ce temps : le nœud n'est pas dérangé à chaque visite.
 const FRESH: Duration = Duration::from_secs(5);
 const MAX_CACHED: usize = 500;
+/// Questions posées au nœud par seconde au plus, hors page d'accueil.
+const MAX_ASKED: u32 = 10;
 /// Blocs par page.
 const PAGE: u32 = 20;
 
@@ -56,9 +58,9 @@ struct Site {
     rpc: RpcClient,
     /// Adresse et port à donner aux mineurs.
     stratum: Option<String>,
-    cache: Mutex<HashMap<String, (Instant, Reply)>>,
-    /// Une seule question à la fois au nœud.
-    asking: Mutex<()>,
+    cache: Mutex<HashMap<Question, (Instant, Reply)>>,
+    /// Une seule question à la fois au nœud ; début de la seconde en cours, et questions posées.
+    asking: Mutex<(Instant, u32)>,
 }
 
 impl Site {
@@ -72,30 +74,45 @@ impl Site {
         let Some(question) = Question::parse(path) else {
             return reply("404 Not Found", "text/plain; charset=utf-8", "introuvable");
         };
-        if let Some(r) = self.cached(path) {
+        if let Some(r) = self.cached(&question) {
             return r;
         }
-        let _one = self.asking.lock().unwrap();
+        let mut asked = self.asking.lock().unwrap();
         // Un autre visiteur a pu poser la même question entre-temps.
-        if let Some(r) = self.cached(path) {
+        if let Some(r) = self.cached(&question) {
             return r;
         }
-        let r = self.ask(question);
+        // L'accueil passe toujours : ses deux réponses servent à tous pendant `FRESH`.
+        if !matches!(question, Question::Status | Question::Blocks(None)) {
+            if asked.0.elapsed() >= Duration::from_secs(1) {
+                *asked = (Instant::now(), 0);
+            }
+            if asked.1 >= MAX_ASKED {
+                let why = json!({ "error": "trop de demandes, réessayez" }).to_string();
+                return reply("503 Service Unavailable", "application/json", why);
+            }
+            asked.1 += 1;
+        }
+        let r = self.ask(&question);
         let mut cache = self.cache.lock().unwrap();
         cache.retain(|_, (at, _)| at.elapsed() < FRESH);
-        if cache.len() < MAX_CACHED {
-            cache.insert(path.to_string(), (Instant::now(), r.clone()));
+        if cache.len() >= MAX_CACHED {
+            let oldest = cache.iter().min_by_key(|(_, (at, _))| *at);
+            if let Some(q) = oldest.map(|(q, _)| q.clone()) {
+                cache.remove(&q);
+            }
         }
+        cache.insert(question, (Instant::now(), r.clone()));
         r
     }
 
-    fn cached(&self, path: &str) -> Option<Reply> {
+    fn cached(&self, question: &Question) -> Option<Reply> {
         let cache = self.cache.lock().unwrap();
-        let (at, r) = cache.get(path)?;
+        let (at, r) = cache.get(question)?;
         (at.elapsed() < FRESH).then(|| r.clone())
     }
 
-    fn ask(&self, question: Question) -> Reply {
+    fn ask(&self, question: &Question) -> Reply {
         match question {
             Question::Status => {
                 let all = self
@@ -130,7 +147,7 @@ impl Site {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Question {
     Status,
     /// Page de blocs, à partir de cette hauteur en descendant.
@@ -151,7 +168,11 @@ impl Question {
             None if path == "status" => Some(Question::Status),
             None if path == "blocks" => Some(Question::Blocks(None)),
             Some(("blocks", from)) => Some(Question::Blocks(Some(from.parse().ok()?))),
-            Some(("block", b)) => Some(Question::Block(word(b, 64)?)),
+            // Une seule écriture par bloc : « 007 » ou des majuscules ne font pas une autre question.
+            Some(("block", b)) if b.len() == 64 && b.bytes().all(|c| c.is_ascii_hexdigit()) => {
+                Some(Question::Block(b.to_ascii_lowercase()))
+            }
+            Some(("block", b)) => Some(Question::Block(b.parse::<u32>().ok()?.to_string())),
             Some(("miner", a)) => Some(Question::Miner(word(a, 90)?)),
             _ => None,
         }
@@ -239,7 +260,7 @@ pub fn run(listener: TcpListener, rpc_addr: String, stratum: Option<String>) {
         }),
         stratum,
         cache: Mutex::new(HashMap::new()),
-        asking: Mutex::new(()),
+        asking: Mutex::new((Instant::now(), 0)),
     });
     let open = Arc::new(AtomicUsize::new(0));
     for s in listener.incoming() {
@@ -271,9 +292,14 @@ mod tests {
         assert_eq!(q("/api/v1/status"), Some(Question::Status));
         assert_eq!(q("/api/v1/blocks/12"), Some(Question::Blocks(Some(12))));
         assert_eq!(q("/api/v1/block/7"), Some(Question::Block("7".into())));
+        assert_eq!(q("/api/v1/block/007"), q("/api/v1/block/7"));
+        let hash = "AB".repeat(32);
+        let same = q(&format!("/api/v1/block/{}", hash.to_lowercase()));
+        assert_eq!(q(&format!("/api/v1/block/{hash}")), same);
         for bad in [
             "/api/v1/generate",
             "/api/v1/block/",
+            "/api/v1/block/abc",
             "/api/v1/block/../x",
             "/api/v1/miner/a%20b",
             "/api/v1/blocks/-1",
@@ -327,6 +353,12 @@ mod tests {
         assert_eq!(block, body(&get("/api/v1/block/30")));
         assert!(get("/api/v1/block/31").starts_with("HTTP/1.1 404"));
         assert!(get("/api/v1/miner/pas-une").starts_with("HTTP/1.1 404"));
+        // Des demandes toutes différentes : le nœud n'en voit que quelques-unes, l'accueil marche.
+        let refused = (1_000..1_060)
+            .filter(|h| get(&format!("/api/v1/block/{h}")).starts_with("HTTP/1.1 503"))
+            .count();
+        assert!(refused > 0);
+        assert!(get("/api/v1/status").starts_with("HTTP/1.1 200"));
         assert!(fetch(to, "POST / HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 405"));
         let huge = format!("GET / HTTP/1.1\r\nX: {}", "a".repeat(2 * MAX_REQUEST));
         assert_eq!(fetch(to, &huge), "");
