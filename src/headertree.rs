@@ -220,7 +220,17 @@ impl HeaderTree {
     /// Ce bloc de la chaîne active ne peut plus être remplacé ; `None` si le réseau n'a pas cette règle.
     pub fn is_final(&self, height: u32) -> Option<bool> {
         crate::params::max_split()?;
-        Some(self.final_block().is_some() && height <= self.final_height())
+        Some(
+            self.active_final_height()
+                .is_some_and(|last| height <= last),
+        )
+    }
+
+    /// Hauteur du bloc définitif, s'il est dans la chaîne active : il peut manquer encore (bloc de
+    /// confiance attendu, données anciennes), et alors rien n'est définitif.
+    pub fn active_final_height(&self) -> Option<u32> {
+        let last = self.final_block()?;
+        self.is_active(&last).then(|| self.final_height())
     }
 
     pub fn final_height(&self) -> u32 {

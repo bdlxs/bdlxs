@@ -27,7 +27,7 @@ const MAX_ASKED_EACH: u32 = 4;
 /// Demande du portefeuille en ligne (un envoi de 1 470 pièces tient dedans).
 const MAX_BODY: usize = 512 * 1024;
 /// Ses questions, à part : chacune parcourt toutes les pièces.
-const MAX_WALLET_ASKED: u32 = 6;
+const MAX_WALLET_ASKED: u32 = 10;
 const MAX_WALLET_ASKED_EACH: u32 = 3;
 /// Demandes en cours à la fois : si le nœud est lent, le reste du site garde ses connexions.
 const MAX_WALLET_WAITING: usize = 8;
@@ -168,7 +168,9 @@ fn allowed(
         *asked = (Instant::now(), HashMap::new());
     }
     let mine = asked.1.get(&visitor).copied().unwrap_or(0);
-    if mine >= each || asked.1.values().sum::<u32>() >= all {
+    // La seconde moitié est pour ceux qui n'ont encore rien demandé.
+    let room = if mine == 0 { all } else { all / 2 };
+    if mine >= each || asked.1.values().sum::<u32>() >= room {
         return false;
     }
     asked.1.insert(visitor, mine + 1);
@@ -536,6 +538,7 @@ fn serve(site: &Site, s: &mut TcpStream) -> io::Result<()> {
     let mut out = format!(
         "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\
          Cache-Control: {}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\
+         Strict-Transport-Security: max-age=31536000\r\n\
          Content-Security-Policy: default-src 'none'; img-src 'self'; script-src 'self'{}; \
          connect-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; \
          frame-ancestors 'none'\r\n{}\r\n",
@@ -667,6 +670,16 @@ mod tests {
         ] {
             assert!(!ok(bad.clone()), "{bad}");
         }
+    }
+
+    #[test]
+    fn insistent_visitors_leave_room_for_others() {
+        let mut asked = (Instant::now() + Duration::from_secs(60), HashMap::new());
+        let mut ask = |n: u8| allowed(&mut asked, IpAddr::from([10, 0, 0, n]), 3, 10);
+        let pushy = (0..20).filter(|i| ask(1 + i % 2)).count();
+        assert_eq!(pushy, 5);
+        let others = (3..20).filter(|n| ask(*n)).count();
+        assert_eq!(others, 5);
     }
 
     #[test]

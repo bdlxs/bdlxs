@@ -6,6 +6,7 @@
 
 - 51% attack: wallets now show which coins are not final yet (about 2 h) and can still be undone. The site shows the
   last final block, and a warning for 24 h when 10 blocks or more are replaced at once. No consensus rule changes.
+- `--rpc-listen` only accepts this machine: node commands have no password and are never opened to others.
 - Online wallet, in `monnaie web` (`/wallet`): create, restore, receive and send from a browser. Keys, words and
   password stay in the browser. It uses the same code, 24 words and file as the desktop wallet.
 - Website: license, legal notice, privacy and contact.

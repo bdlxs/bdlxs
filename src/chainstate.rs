@@ -1157,6 +1157,19 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_final_while_the_final_block_is_missing() {
+        let dir = temp_dir("finalmissing");
+        let mut n = open_node(&dir).unwrap();
+        let tip = *grow(&mut n, g(), 5, 1).last().unwrap();
+        n.tree.restore_final(Some(([7; 32], 100)), None);
+        assert_eq!(n.tree.active_final_height(), None);
+        assert!(crate::explorer::network(&mut n).unwrap()["final_height"].is_null());
+        n.tree.restore_final(Some((tip, 5)), None);
+        assert_eq!(n.tree.active_final_height(), Some(5));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_deep_reorg_is_reported() {
         let dir = temp_dir("undone");
         let mut n = open_node(&dir).unwrap();

@@ -80,6 +80,14 @@ fn run_node(a: NodeArgs) {
             std::process::exit(1);
         }
     }
+    if let Some(l) = &a.rpc_listen {
+        // Ces commandes n'ont pas de mot de passe : jamais ouvertes aux autres machines.
+        let here = l.to_socket_addrs();
+        if !here.is_ok_and(|mut all| all.all(|x| x.ip().is_loopback())) {
+            eprintln!("--rpc-listen : 127.0.0.1:PORT attendu, ces commandes ne s'ouvrent pas aux autres machines");
+            std::process::exit(1);
+        }
+    }
     let stratum = a.listen.clone().map(|listen| {
         let payout_script = a
             .payout
@@ -122,7 +130,7 @@ fn run_node(a: NodeArgs) {
 
 fn usage() -> ! {
     eprintln!(
-        "usage : monnaie --node [--testnet | --regtest [--asert-height N] [--max-split SECONDES]] [--datadir DOSSIER] [--rpc-listen IP:PORT] \
+        "usage : monnaie --node [--testnet | --regtest [--asert-height N] [--max-split SECONDES]] [--datadir DOSSIER] [--rpc-listen 127.0.0.1:PORT] \
          [--stratum IP:PORT --stratum-relay 127.0.0.1:PORT --payout ADRESSE --diff N --min-diff N]\n\
          \x20              [--listen IP:PORT] [--max-inbound N] [--peer IP:PORT]... [--only-peers] [--relay-listen 127.0.0.1:PORT] [--trusted-block HAUTEUR:HASH]\n\
          \x20       monnaie --mine-genesis --main|--testnet|--regtest --time UNIX --message TEXTE\n\

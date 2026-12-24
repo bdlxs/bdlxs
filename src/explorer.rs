@@ -116,7 +116,7 @@ pub fn network(n: &mut LocalNode) -> Result<Value, String> {
         "difficulty": network_difficulty(last.bits), "hashrate": work, "spacing": spacing,
         "reward": crate::params::block_subsidy(tip + 1), "supply": supply(tip),
         "waiting_txs": n.mempool.len(),
-        "final_height": n.tree.final_block().map(|_| n.tree.final_height()),
+        "final_height": n.tree.active_final_height(),
         "undone": n.undone.filter(|(_, t)| crate::consensus::now().saturating_sub(*t) < UNDONE_FOR)
             .map(|(blocks, time)| json!({ "blocks": blocks, "time": time })),
     }))

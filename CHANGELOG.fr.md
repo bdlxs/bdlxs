@@ -7,6 +7,8 @@
 - Attaque à 51 % : les portefeuilles montrent les pièces pas encore définitives (environ 2 h), qui peuvent encore être
   annulées. Le site montre le dernier bloc définitif, et avertit pendant 24 h quand 10 blocs ou plus sont remplacés
   d'un coup. Aucune règle de consensus ne change.
+- `--rpc-listen` n'accepte que cette machine : les commandes du nœud n'ont pas de mot de passe et ne s'ouvrent jamais
+  aux autres.
 - Portefeuille en ligne, dans `monnaie web` (`/wallet`) : créer, refaire, recevoir et envoyer depuis un navigateur. Les
   clés, les mots et le mot de passe y restent. Même code, mêmes 24 mots et même fichier que la fenêtre.
 - Site : licence, mentions légales, confidentialité et contact.
