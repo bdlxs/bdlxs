@@ -83,6 +83,9 @@ pub fn relayed(id: u64, port: u16) -> SocketAddr {
     SocketAddr::from(([240, 0, (id >> 8) as u8, id as u8], port))
 }
 
+/// Adresse commune à tous les visiteurs d'un relais, pour les compter ensemble.
+pub const RELAY_HOST: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(240, 0, 0, 0));
+
 pub fn is_relayed(ip: &IpAddr) -> bool {
     matches!(ip.to_canonical(), IpAddr::V4(v4) if v4.octets()[..2] == [240, 0])
 }

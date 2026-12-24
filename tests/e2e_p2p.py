@@ -80,7 +80,11 @@ class Node:
             self.proc = None
 
     def rpc(self, method, params=None):
-        return rpc(self.rpc_port, method, params)
+        try:
+            return rpc(self.rpc_port, method, params)
+        except ConnectionError as e:
+            state = self.proc.poll() if self.proc else "arrêté"
+            raise RuntimeError(f"{self.name} (sortie : {state}) : {e}\n{''.join(self.log[-30:])}") from e
 
     def choose(self, block):
         r = subprocess.run([BIN, "chain", "choose", block, "--regtest", "--datadir", self.dir,

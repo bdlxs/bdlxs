@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::addrbook::{host, is_relayed, same_network, shuffle, AddrBook};
+use crate::addrbook::{host, is_relayed, same_network, shuffle, AddrBook, RELAY_HOST};
 use crate::block::Block;
 use crate::chainstate::{self, BlockOutcome, BlockReject, MAX_MISSING};
 use crate::header::Hash256;
@@ -157,6 +157,9 @@ pub struct Protocol {
     pub book: AddrBook,
     listen: Option<SocketAddr>,
     nonce: u64,
+    /// Donné aux visiteurs d'un relais à la place de `nonce`, qui permettrait de reconnaître ce nœud
+    /// en l'appelant par son adresse.
+    relay_nonce: u64,
     pub timeouts: Timeouts,
     last_reannounce: Instant,
     /// Dernier avertissement sur l'horloge.
@@ -217,6 +220,7 @@ impl Protocol {
             book,
             listen,
             nonce: random_nonce(),
+            relay_nonce: random_nonce(),
             timeouts: Timeouts::default(),
             last_reannounce: Instant::now(),
             clock_warned: None,
@@ -232,6 +236,16 @@ impl Protocol {
         ids.iter()
             .copied()
             .filter(|id| self.peers.get(id).is_some_and(late))
+            .min()
+    }
+
+    /// Le plus ancien pair de `ids` qui n'a rien apporté en `grace` ou plus.
+    pub fn idle(&self, ids: &[PeerId], now: Instant, grace: Duration) -> Option<PeerId> {
+        let idle =
+            |p: &PeerInfo| !p.useful && now.saturating_duration_since(p.connected_at) > grace;
+        ids.iter()
+            .copied()
+            .filter(|id| self.peers.get(id).is_some_and(idle))
             .min()
     }
 
@@ -290,7 +304,7 @@ impl Protocol {
             services: SERVICES,
             timestamp: crate::consensus::now() as i64,
             addr_from: self.listen.filter(|_| !hidden),
-            nonce: self.nonce,
+            nonce: if hidden { self.relay_nonce } else { self.nonce },
             user_agent: USER_AGENT.to_string(),
             start_height: n.utxo.height() as i32,
             relay: true,
@@ -457,14 +471,17 @@ impl Protocol {
     }
 
     fn on_version(&mut self, node: &Mutex<LocalNode>, id: PeerId, v: VersionMsg) -> Vec<Action> {
-        let own_nonce = self.nonce;
+        let (nonce, relay_nonce) = (self.nonce, self.relay_nonce);
         let p = self.peers.get_mut(&id).unwrap();
-        if p.got_version || v.nonce == own_nonce || v.version < MIN_PROTOCOL {
+        let hidden = is_relayed(&p.addr.ip());
+        // Ce nœud s'est appelé lui-même. Par un relais, c'est le côté appelant qui s'en aperçoit : couper
+        // ici un visiteur qui répète `nonce` lui dirait quel nœud se cache derrière.
+        let myself = (v.nonce == nonce && !hidden) || (v.nonce == relay_nonce && !p.inbound);
+        if p.got_version || myself || v.version < MIN_PROTOCOL {
             return self.disconnect(id);
         }
         p.got_version = true;
         let inbound = p.inbound;
-        let hidden = is_relayed(&p.addr.ip());
         if inbound {
             // Un pair entrant qui écoute : son adresse vue d'ici, avec le port qu'il annonce.
             if let Some(listen) = v.addr_from {
@@ -1024,7 +1041,14 @@ impl Protocol {
             // relais différentes : quelques-unes sont tolérées.
             Err(crate::mempool::ODD_SCRIPT) => {
                 drop(n);
-                let count = self.count_odd_tx(host(self.peers[&id].addr.ip()), now);
+                // Les visiteurs d'un relais sont comptés ensemble : revenir ne remet pas à zéro.
+                let ip = self.peers[&id].addr.ip();
+                let ip = if is_relayed(&ip) {
+                    RELAY_HOST
+                } else {
+                    host(ip)
+                };
+                let count = self.count_odd_tx(ip, now);
                 if count > MAX_ODD_TXS {
                     return self.ban(id, "transactions-non-standard");
                 }
@@ -1044,7 +1068,7 @@ impl Protocol {
         }
         let (count, since) = self.odd_txs.entry(ip).or_insert((0, now));
         let gone = minutes(*since);
-        *count = count.saturating_sub(gone) + 1;
+        *count = (count.saturating_sub(gone) + 1).min(MAX_ODD_TXS + 1);
         *since += Duration::from_secs(60 * gone as u64);
         *count
     }
@@ -1384,6 +1408,33 @@ mod tests {
             matches!(got.as_slice(), [NetMsg::Version(_), NetMsg::Verack]),
             "{got:?}"
         );
+    }
+
+    #[test]
+    fn relay_visitor_cannot_tell_which_node_answers() {
+        let mut a = side("relaynonce", 0);
+        a.proto.listen = Some(addr("192.168.1.22:39735"));
+        let t = Instant::now();
+        let mut answer = |id: PeerId, from: &str, nonce: u64| {
+            a.proto.on_connected(&a.node, id, addr(from), true, t);
+            let acts = a.proto.on_message(&a.node, id, version(nonce), t);
+            let Some(NetMsg::Version(v)) = sends(&acts, id).into_iter().next() else {
+                panic!("{acts:?}")
+            };
+            v
+        };
+        let direct = answer(1, "203.0.113.5:5000", 7);
+        let relayed = answer(2, "240.0.0.2:5000", 8);
+        assert_ne!(direct.nonce, relayed.nonce);
+        assert_eq!(relayed.addr_from, None);
+        // Répéter l'identifiant vu de l'autre côté ne change pas la réponse.
+        answer(3, "240.0.0.3:5000", direct.nonce);
+        answer(4, "203.0.113.6:5000", relayed.nonce);
+        // Appelé par lui-même à travers le relais, le nœud s'en aperçoit.
+        a.proto
+            .on_connected(&a.node, 5, addr("203.0.113.9:1"), false, t);
+        let acts = a.proto.on_message(&a.node, 5, version(relayed.nonce), t);
+        assert!(acts.contains(&Action::Disconnect(5)));
     }
 
     #[test]
@@ -2273,6 +2324,14 @@ mod tests {
         handshake(&mut a, 1, "203.0.113.5:6000", at);
         let acts = a.proto.on_message(&a.node, 1, NetMsg::Tx(tx.clone()), at);
         assert!(banned(&acts), "{acts:?}");
+
+        // Par un relais, chaque visite a une autre adresse : le compte est commun.
+        for i in 0..=MAX_ODD_TXS {
+            a.proto.on_disconnected(&a.node, 1);
+            handshake(&mut a, 1, &format!("240.0.1.{i}:6000"), at);
+            let acts = a.proto.on_message(&a.node, 1, NetMsg::Tx(tx.clone()), at);
+            assert_eq!(banned(&acts), i == MAX_ODD_TXS, "{i} {acts:?}");
+        }
 
         // Fausse pour tout le monde : bannie dès la première.
         let mut a = side("badsig2", 101);

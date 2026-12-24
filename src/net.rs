@@ -21,6 +21,8 @@ use crate::peerlogic::{Action, PeerId, Protocol, Timeouts};
 pub const MAX_PER_IP: usize = 4;
 /// Places entrantes que les visiteurs d'un relais ne peuvent pas prendre.
 pub const RELAY_SPARE: usize = 8;
+/// Relais plein : un visiteur qui n'a rien apporté depuis ce délai laisse sa place à un nouveau.
+const RELAY_GRACE: Duration = Duration::from_secs(600);
 /// Attente entre deux visiteurs d'un relais : sans leur adresse, rien d'autre ne freine celui qui
 /// revient sans cesse. Les suivants patientent dans la file du système.
 const RELAY_PACE: Duration = Duration::from_millis(250);
@@ -358,7 +360,9 @@ impl Shared {
                 .collect();
             let room = self.max_inbound.saturating_sub(RELAY_SPARE).max(1);
             if ids.len() >= room || inbound.len() >= self.max_inbound {
-                let Some(out) = proto.silent(&ids, Instant::now()) else {
+                let now = Instant::now();
+                let out = proto.silent(&ids, now);
+                let Some(out) = out.or_else(|| proto.idle(&ids, now, RELAY_GRACE)) else {
                     return Err("trop de visiteurs du relais");
                 };
                 drop(conns);
@@ -1258,6 +1262,16 @@ mod tests {
         }
         assert!(h.shared.admit(&relayed(999, 1)).is_ok());
         assert_eq!(h.peer_count(), 1);
+        // De nouveau plein : celui qui occupe une place sans rien apporter la rend aussi.
+        let _more = raw_peer(relay, 502);
+        wait_until("visiteur", Duration::from_secs(5), || h.peer_count() == 2);
+        let ready = || h.shared.proto.lock().unwrap().ready_count() == 2;
+        wait_until("présentés", Duration::from_secs(5), ready);
+        assert!(h.shared.admit(&relayed(999, 1)).is_err());
+        let id = *h.shared.conns.lock().unwrap().keys().min().unwrap();
+        h.shared.proto.lock().unwrap().age(id, RELAY_GRACE);
+        assert!(h.shared.admit(&relayed(999, 1)).is_ok());
+        assert!(!h.shared.conns.lock().unwrap().contains_key(&id));
         h.stop();
     }
 
