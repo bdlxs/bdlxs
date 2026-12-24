@@ -1,7 +1,8 @@
 # Plan des réseaux de test
 
 But : essayer ASERT, le secours et la protection de 2 h avec de vraies machines et du vrai temps, avant
-de décider pour le réseau principal. **Proposition, à valider par le propriétaire.** Rien n'est lancé.
+de décider pour le réseau principal. **État au 24/12/2026 : `--testnet` est programmé et installé sur nos
+deux machines (étape 1).**
 
 ## Pourquoi pas le regtest
 
@@ -9,11 +10,11 @@ Le regtest sert aux essais automatiques : sa difficulté est presque nulle, chac
 demande, et la règle dépend d'une option au lancement. Un réseau de test doit avoir ses propres
 paramètres, fixes et identiques pour tous.
 
-## À programmer d'abord
+## Paramètres
 
-Un troisième réseau, `--testnet`, sans toucher aux deux autres :
+Un troisième réseau, `--testnet`, à part des deux autres :
 
-| Paramètre | Proposition |
+| Paramètre | Valeur |
 |---|---|
 | Ports | 59735 (nœuds), 59736 (commandes), 59737 (minage) |
 | Adresses | `tbxl1…` |
@@ -27,22 +28,27 @@ serait fait sur le réseau principal.
 
 ## Étape 1 : réseau privé (nos machines)
 
-Durée : 7 jours au moins. Matériel : le PC, le mini PC, un Bitaxe.
+Durée : 7 jours au moins. Deux nœuds par machine, car un nœud isolé ne rend aucun bloc définitif. Un
+petit mineur sur processeur par machine (`examples/cpuminer.rs`, 2 et 0,5 MH/s) : le Bitaxe reste sur le
+réseau principal. Les nœuds ne sont joignables que depuis la maison.
 
-| Essai | Réussi si |
-|---|---|
-| Passage au bloc 300 | aucun nœud ne se sépare |
-| Marche normale, 48 h | 55 à 65 s par bloc en moyenne |
-| Bitaxe débranché 3 h, puis rebranché | la chaîne repart seule |
-| Arrêt brutal de chaque nœud (prise débranchée) | il reprend sans aide |
-| Nœuds séparés 1 h, puis réunis | ils se rejoignent seuls |
-| Nœuds séparés 3 h, puis réunis | l'avertissement apparaît, le choix à la main marche |
-| Bloc caché 3 h, puis publié | refusé |
-| Horloge d'un nœud décalée de 5 min | l'avertissement apparaît |
-| Un nœud resté à l'ancienne version | son comportement est connu et noté |
+`tests/testnet/essais.py` relève l'état chaque minute et déroule les incidents :
 
-Pendant ce temps, le Bitaxe ne mine plus le réseau principal, **qui s'arrête**. Il faut donc un
-deuxième mineur, ou accepter cette pause.
+| Heure | Essai | Réussi si |
+|---|---|---|
+| vers 5 h | Passage au bloc 300 | aucun nœud ne se sépare |
+| 0 à 48 h | Marche normale | 55 à 65 s par bloc en moyenne |
+| 48 h | Mineurs arrêtés 3 h | la chaîne repart seule |
+| 72 h | Machines séparées 1 h | elles se rejoignent seules |
+| 96 h | Machines séparées 3 h | chacune garde sa chaîne ; le choix à la main les réunit |
+| 120 h | Nœuds tués sans prévenir | ils reprennent sans aide |
+| 132 h | Quatre fois plus de puissance pendant 1 h, puis départ | blocs réguliers en quelques heures |
+
+Résultat à tout moment : `python3 ~/Jeux/bdlxs-test/essais.py bilan`.
+
+**Pas couvert, à faire à la main** : prise de courant débranchée, horloge décalée de 5 min, bloc caché 3 h,
+nœud resté à une ancienne version. Et 2,5 MH/s de processeur ne remplacent pas un vrai mineur : un
+essai avec un Bitaxe reste à faire.
 
 ## Étape 2 : attaques volontaires
 

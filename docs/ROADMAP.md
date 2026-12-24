@@ -1,6 +1,6 @@
 # Feuille de route
 
-État au 23/12/2026.
+État au 24/12/2026.
 
 ## Fait
 
@@ -23,19 +23,18 @@ pour les essais.
 | Phase | Contenu | Bloqué par |
 |---|---|---|
 | F | Essais NerdQaxe, NerdMiner, BDLMiner | le matériel |
-| G | Réseau de test privé | l'accord sur [TESTNET_PLAN.md](TESTNET_PLAN.md) |
+| G | Réseau de test privé, 7 jours : installé, voir [TESTNET_PLAN.md](TESTNET_PLAN.md) | le temps |
 | H | Attaques volontaires sur ce réseau | G |
-| I | Relecture par une personne extérieure | H, et trouver cette personne |
+| I | Relecture par une personne extérieure : [dossier prêt](RELECTURE.md) | trouver cette personne |
 | J | Réseau de test public | I |
-| K | Activation sur le réseau principal | J, et l'accord sur la hauteur |
+| K | [Activation](ACTIVATION.md) sur le réseau principal | J, et l'accord sur la hauteur |
 
 ## Décisions qui reviennent au propriétaire
 
-1. Lancer le réseau de test privé, et avec quel mineur ?
-2. Vouloir la protection de 2 h sur le réseau principal ? Elle arrête les blocs cachés, mais deux groupes
+1. Vouloir la protection de 2 h sur le réseau principal ? Elle arrête les blocs cachés, mais deux groupes
    de nœuds séparés longtemps devront être réunis à la main.
-3. Qui d'autre peut tenir un nœud, ailleurs que dans la maison ?
-4. Construire un pool avec partage pour les ESP32 ? Il garderait l'argent des autres, avec les
+2. Qui d'autre peut tenir un nœud, ailleurs que dans la maison ?
+3. Construire un pool avec partage pour les ESP32 ? Il garderait l'argent des autres, avec les
    responsabilités que cela implique.
 
 ## Pas prévu

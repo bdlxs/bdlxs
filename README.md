@@ -13,7 +13,8 @@ de commande en Rust, dans un seul programme (`monnaie`).
 [Règles exactes](docs/CONSENSUS_SPEC.md) · [Difficulté à l'essai](docs/DIFFICULTY_ALGORITHM.md) ·
 [Résistance à la centralisation](docs/ASIC_RESISTANCE.md) · [Menaces](docs/THREAT_MODEL.md) ·
 [Sécurité](docs/SECURITY_ANALYSIS.md) · [Mesures](docs/BENCHMARKS.md) ·
-[Réseaux de test](docs/TESTNET_PLAN.md) · [Feuille de route](docs/ROADMAP.md)
+[Réseaux de test](docs/TESTNET_PLAN.md) · [Activation](docs/ACTIVATION.md) ·
+[Dossier de relecture](docs/RELECTURE.md) · [Feuille de route](docs/ROADMAP.md)
 
 ## Règles de la monnaie
 

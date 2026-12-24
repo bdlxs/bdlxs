@@ -3,18 +3,23 @@
 
     essais.py tick    une fois par minute : relève l'état des deux nœuds, déroule le programme
     essais.py bilan   résumé lisible
+    essais.py etat    état du nœud de cette machine (demandé par SSH au mini PC)
+    essais.py lien    relie le nœud de cette machine à celui du mini PC ; l'arrêter les sépare
 
 Ne touche qu'aux services dont le nom commence par `bdlxs-test-`.
 """
-import json, os, socket, statistics, struct, subprocess, sys, time
+import asyncio, json, os, socket, statistics, struct, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE, LOG = os.path.join(HERE, "etat.json"), os.path.join(HERE, "journal.jsonl")
 HEADERS = os.path.join(HERE, "data", "headers.dat")
-RPC = {"pc": 59736, "mini": 59746}  # `mini` passe par le service bdlxs-test-suivi
+HOSTS = ("pc", "mini")
+RPC = 59736
+# Deux nœuds par machine (service : dossier, port RPC) : un nœud isolé ne rend rien définitif.
+NODES = {"noeud": ("data", 59736), "temoin": ("data-temoin", 59756)}
+LINK, REMOTE = ("127.0.0.1", 59745), ("192.168.1.22", 59735)
 HOUR = 3600
 ACTIVATION = 300
-START_BITS = 0x1D1CA500
 
 # (nom, heures après le début, durée en heures, services arrêtés, services lancés en plus)
 MINERS = [("pc", "mineur"), ("mini", "mineur")]
@@ -41,9 +46,9 @@ def service(host, action, name):
         raise RuntimeError(f"{host} {action} {name} : {r.stderr.strip()}")
 
 
-def rpc(host, method, params=()):
+def rpc(method, params=()):
     body = json.dumps({"id": 1, "method": method, "params": list(params)}).encode()
-    with socket.create_connection(("127.0.0.1", RPC[host]), timeout=10) as s:
+    with socket.create_connection(("127.0.0.1", RPC), timeout=10) as s:
         s.sendall(b"POST / HTTP/1.1\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
         data = b""
         while chunk := s.recv(65536):
@@ -54,13 +59,21 @@ def rpc(host, method, params=()):
     return answer["result"]
 
 
+def state():
+    chains = rpc("getchains")
+    tip = next(c for c in chains["chains"] if c["active"])
+    last = {str(h): rpc("getblockhash", [h]) for h in range(max(0, tip["height"] - 2), tip["height"] + 1)}
+    return {"height": tip["height"], "hash": tip["hash"], "work": tip["work"], "last": last,
+            "final": chains["final_height"], "peers": rpc("getconnectioncount")}
+
+
 def look(host):
     try:
-        chains = rpc(host, "getchains")
-        tip = next(c for c in chains["chains"] if c["active"])
-        return {"height": tip["height"], "hash": tip["hash"], "work": tip["work"],
-                "final": chains["final_height"], "peers": rpc(host, "getconnectioncount")}
-    except (OSError, ValueError, RuntimeError, IndexError, StopIteration) as e:
+        if host == "pc":
+            return state()
+        r = run(host, ["python3", "bdlxs-test/essais.py", "etat"])
+        return json.loads(r.stdout) if r.returncode == 0 else {"error": r.stderr[-200:]}
+    except (OSError, ValueError, RuntimeError, StopIteration, subprocess.TimeoutExpired) as e:
         return {"error": str(e)}
 
 
@@ -70,36 +83,35 @@ def note(what, **more):
 
 
 def together(seen):
-    """Même chaîne, à un bloc près."""
+    """Même chaîne, à deux blocs près."""
     a, b = seen["pc"], seen["mini"]
     if "error" in a or "error" in b:
         return False
-    if a["hash"] == b["hash"]:
-        return True
     low, high = sorted((a, b), key=lambda x: x["height"])
-    if high["height"] - low["height"] > 2:
-        return False
-    host = "pc" if high is a else "mini"
-    return rpc(host, "getblockhash", [low["height"]]) == low["hash"]
+    return high["last"].get(str(low["height"])) == low["hash"]
 
 
 def choose(seen):
-    """Le nœud qui a le moins de travail prend la chaîne de l'autre, comme le ferait un humain."""
+    """La machine qui a le moins de travail prend la chaîne de l'autre, comme le ferait un humain."""
     light, heavy = sorted(seen, key=lambda h: int(seen[h]["work"], 16))
     folder = HERE if light == "pc" else "/home/bdlxs/bdlxs-test"
-    r = run(light, [f"{folder}/monnaie", "chain", "choose", seen[heavy]["hash"], "--testnet",
-                    "--datadir", f"{folder}/data"])
-    note("choix à la main", noeud=light, ok=r.returncode == 0, message=(r.stdout + r.stderr)[-300:])
+    for name, (data, port) in NODES.items():
+        r = run(light, [f"{folder}/monnaie", "chain", "choose", seen[heavy]["hash"], "--testnet",
+                        "--datadir", f"{folder}/{data}", "--rpc", f"127.0.0.1:{port}"])
+        note("choix à la main", machine=light, noeud=name, ok=r.returncode == 0,
+             message=(r.stdout + r.stderr)[-300:])
 
 
 def tick():
     now = time.time()
+    seen = {h: look(h) for h in HOSTS}
     if os.path.exists(STATE):
         st = json.load(open(STATE))
+    elif not together(seen) or not all(s["height"] and s["peers"] >= 2 for s in seen.values()):
+        return print("les deux nœuds ne se sont pas encore rejoints")
     else:
         st = {"debut": now, "etape": 0, "phase": "attente", "depuis": now}
         note("début")
-    seen = {h: look(h) for h in RPC}
     note("releve", **seen)
     if st["etape"] < len(PROGRAMME):
         name, at, hours, stopped, started = PROGRAMME[st["etape"]]
@@ -113,8 +125,9 @@ def tick():
             for s in started:
                 service(s[0], "start", s[1])
             if hours == 0:
-                for host in RPC:
-                    service(host, "kill -s KILL", "noeud")
+                for host in HOSTS:
+                    for name in NODES:
+                        service(host, "kill -s KILL", name)
         elif st["phase"] == "en cours" and now - st["depuis"] >= hours * HOUR:
             note("fin de la perturbation", essai=name, heures=round((now - st["depuis"]) / HOUR, 2),
                  etat=seen)
@@ -145,14 +158,38 @@ def save(st):
     os.replace(STATE + ".tmp", STATE)
 
 
+async def lien():
+    async def copy(r, w):
+        try:
+            while data := await r.read(65536):
+                w.write(data)
+                await w.drain()
+        except OSError:
+            pass
+        finally:
+            w.close()
+
+    async def serve(r, w):
+        try:
+            rr, ww = await asyncio.wait_for(asyncio.open_connection(*REMOTE), 10)
+        except (OSError, asyncio.TimeoutError):
+            return w.close()
+        await asyncio.gather(copy(r, ww), copy(rr, w))
+
+    async with await asyncio.start_server(serve, *LINK) as server:
+        await server.serve_forever()
+
+
 def bilan():
+    if not os.path.exists(LOG):
+        return print("Les essais n'ont pas commencé : les deux nœuds ne se sont pas encore rejoints.")
     lines = [json.loads(l) for l in open(LOG)]
     begun = lines[0]["t"]
     marks = [l for l in lines if l["quoi"] != "releve"]
     seen = [l for l in lines if l["quoi"] == "releve"]
     last = seen[-1]
     print(f"Essais commencés il y a {(time.time() - begun) / HOUR:.1f} h sur {END} h")
-    for h in RPC:
+    for h in HOSTS:
         s = last[h]
         print(f"  {h} : " + (s.get("error") or f"bloc {s['height']}, {s['peers']} voisin, "
                              f"définitif jusqu'au bloc {s['final']}"))
@@ -187,4 +224,5 @@ def bilan():
 
 
 if __name__ == "__main__":
-    {"tick": tick, "bilan": bilan}[sys.argv[1]]()
+    {"tick": tick, "bilan": bilan, "etat": lambda: print(json.dumps(state())),
+     "lien": lambda: asyncio.run(lien())}[sys.argv[1]]()
