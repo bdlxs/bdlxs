@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BDLXS (BXL) whitepaper</title>
+<meta name="description" content="BDLXS (BXL) whitepaper: SHA-256d proof of work, issuance, difficulty, chain selection and risks.">
+<link rel="icon" href="bdlxs.png">
+<link rel="preload" href="dm-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script src="ui.js"></script>
+</head>
+<body class="reading" data-fr="BDLXS (BXL), livre blanc" data-en="BDLXS (BXL) whitepaper">
+<header class="hero">
+<div class="top in">
+<a class="brand" href="/"><svg viewBox="0 0 220 220" aria-hidden="true"><circle cx="110" cy="110" r="106" fill="currentColor"/><path d="M65 45 H128 L153 70 V91 L137 107 L153 123 V142 L128 167 H65 V137 L88 114 V145 H117 L130 132 L117 119 H98 V96 H117 L130 83 L117 67 H88 V91 L65 114 Z" fill="var(--base)"/></svg>BDLXS</a>
+<nav>
+<a href="/#reseau"><span lang="fr">Réseau</span><span lang="en">Network</span></a>
+<a href="/#miner"><span lang="fr">Miner</span><span lang="en">Mining</span></a>
+<a href="/#monnaie"><span lang="fr">Monnaie</span><span lang="en">Coin</span></a>
+<a href="/#blocs"><span lang="fr">Blocs</span><span lang="en">Blocks</span></a>
+<a href="/whitepaper">Whitepaper</a>
+</nav>
+<button id="theme" type="button"></button>
+<button id="lang" type="button"></button>
+</div>
+</header>
+<main class="paper in">
+<h1><span lang="fr">Livre blanc de BDLXS</span><span lang="en">BDLXS whitepaper</span></h1>
+<p class="muted"><span lang="fr">Version 1.0, 24 décembre 2026. Logiciel 1.0.1.</span><span lang="en">Version 1.0, 24 December 2026. Software 1.0.1.</span></p>
+<nav class="toc"><ul><li><a href="#resume"><span lang="fr">Résumé</span><span lang="en">Summary</span></a></li><li><a href="#but"><span lang="fr">But</span><span lang="en">Purpose</span></a></li><li><a href="#fiche"><span lang="fr">Fiche technique</span><span lang="en">Specifications</span></a></li><li><a href="#emission"><span lang="fr">Création des pièces</span><span lang="en">Coin issuance</span></a></li><li><a href="#minage"><span lang="fr">Minage</span><span lang="en">Mining</span></a></li><li><a href="#difficulte"><span lang="fr">Difficulté</span><span lang="en">Difficulty</span></a></li><li><a href="#chaine"><span lang="fr">Choix de la chaîne</span><span lang="en">Chain selection</span></a></li><li><a href="#transactions"><span lang="fr">Transactions et portefeuille</span><span lang="en">Transactions and wallet</span></a></li><li><a href="#risques"><span lang="fr">Risques</span><span lang="en">Risks</span></a></li><li><a href="#suite"><span lang="fr">Évolution</span><span lang="en">Evolution</span></a></li><li><a href="#sources"><span lang="fr">Sources</span><span lang="en">References</span></a></li></ul></nav>
+
+<section id="resume">
+<h2><span lang="fr">Résumé</span><span lang="en">Summary</span></h2>
+<p lang="fr">BDLXS (BXL) est une monnaie à preuve de travail, minée en SHA-256d comme Bitcoin. Elle a sa propre chaîne et son propre logiciel. Elle vise un bloc par minute et une difficulté qui suit un très petit réseau, où un seul mineur qui arrive ou qui part change tout.</p>
+<p lang="en">BDLXS (BXL) is a proof-of-work coin mined with SHA-256d, like Bitcoin. It has its own chain and its own software. It aims for one block a minute, with a difficulty that can follow a very small network, where a single miner joining or leaving changes everything.</p>
+<p lang="fr">C'est une expérience. BXL n'a pas de prix, et ce document ne promet ni valeur ni rendement. Il décrit ce que le logiciel fait aujourd'hui, limites comprises.</p>
+<p lang="en">It is an experiment. BXL has no price, and this document promises neither value nor returns. It describes what the software does today, including its limits.</p>
+</section>
+
+<section id="but">
+<h2><span lang="fr">But</span><span lang="en">Purpose</span></h2>
+<p lang="fr">Une petite machine de minage à la maison, comme un Bitaxe, ne trouve presque jamais de bloc sur Bitcoin. BDLXS donne à ces machines une chaîne où elles peuvent trouver des blocs entiers, et à leurs propriétaires un réseau assez petit pour être compris en entier : nœud, minage, portefeuille.</p>
+<p lang="en">A small home miner such as a Bitaxe almost never finds a block on Bitcoin. BDLXS gives these machines a chain where they can find whole blocks, and gives their owners a network small enough to understand end to end: node, mining, wallet.</p>
+<p lang="fr">Le réseau est ouvert : tout le monde peut miner, tenir un nœud et lire le code. Aucune clé d'administrateur ne permet de créer des pièces ou de bloquer une adresse.</p>
+<p lang="en">The network is open: anyone can mine, run a node and read the code. No administrator key can create coins or block an address.</p>
+</section>
+
+<section id="fiche">
+<h2><span lang="fr">Fiche technique</span><span lang="en">Specifications</span></h2>
+<div class="wide"><table><tbody><tr><th scope="row"><span lang="fr">Nom, symbole</span><span lang="en">Name, ticker</span></th><td class="long">BDLXS, BXL</td></tr><tr><th scope="row"><span lang="fr">Algorithme</span><span lang="en">Algorithm</span></th><td class="long">SHA-256d</td></tr><tr><th scope="row"><span lang="fr">Temps de bloc visé</span><span lang="en">Target block time</span></th><td class="long"><span lang="fr">60 secondes</span><span lang="en">60 seconds</span></td></tr><tr><th scope="row"><span lang="fr">Récompense de départ</span><span lang="en">Initial reward</span></th><td class="long"><span lang="fr">50 BXL par bloc</span><span lang="en">50 BXL per block</span></td></tr><tr><th scope="row"><span lang="fr">Division par deux</span><span lang="en">Halving</span></th><td class="long"><span lang="fr">tous les 2 102 400 blocs, environ 4 ans</span><span lang="en">every 2,102,400 blocks, about 4 years</span></td></tr><tr><th scope="row"><span lang="fr">Maximum</span><span lang="en">Maximum supply</span></th><td class="long"><span lang="fr">un peu moins de 210 240 000 BXL</span><span lang="en">just under 210,240,000 BXL</span></td></tr><tr><th scope="row"><span lang="fr">Décimales</span><span lang="en">Decimals</span></th><td class="long">8</td></tr><tr><th scope="row"><span lang="fr">Récompense dépensable</span><span lang="en">Reward spendable</span></th><td class="long"><span lang="fr">après 100 blocs</span><span lang="en">after 100 blocks</span></td></tr><tr><th scope="row"><span lang="fr">Taille des blocs</span><span lang="en">Block size</span></th><td class="long"><span lang="fr">4 000 000 d'unités de poids au plus (BIP141)</span><span lang="en">at most 4,000,000 weight units (BIP141)</span></td></tr><tr><th scope="row"><span lang="fr">Adresses</span><span lang="en">Addresses</span></th><td class="long"><span lang="fr"><code>bxl1q…</code> (SegWit v0), <code>N…</code> et <code>W…</code> acceptées</span><span lang="en"><code>bxl1q…</code> (SegWit v0); <code>N…</code> and <code>W…</code> accepted</span></td></tr><tr><th scope="row"><span lang="fr">Premier bloc</span><span lang="en">Genesis block</span></th><td class="long"><span lang="fr">22 décembre 2026, 11:19:22 UTC</span><span lang="en">22 December 2026, 11:19:22 UTC</span></td></tr><tr><th scope="row"><span lang="fr">Empreinte du premier bloc</span><span lang="en">Genesis hash</span></th><td class="long"><code>00000000bc5af3eaeb3645bd8112dfcd58c3b6ef57817a5adf18a9829cdd267e</code></td></tr><tr><th scope="row"><span lang="fr">Port du réseau</span><span lang="en">Network port</span></th><td class="long">39735</td></tr></tbody></table></div>
+</section>
+
+<section id="emission">
+<h2><span lang="fr">Création des pièces</span><span lang="en">Coin issuance</span></h2>
+<p lang="fr">Les pièces ne naissent que dans les blocs. Un bloc paie au plus la récompense prévue plus les frais de ses transactions ; tout nœud refuse un bloc qui prend davantage. La sortie du premier bloc ne peut pas être dépensée.</p>
+<p lang="en">Coins are only created in blocks. A block pays at most the scheduled reward plus its transaction fees, and every node rejects a block that takes more. The output of the genesis block cannot be spent.</p>
+<div class="wide"><table><thead><tr><th scope="col"><span lang="fr">Blocs</span><span lang="en">Blocks</span></th><th scope="col"><span lang="fr">Récompense</span><span lang="en">Reward</span></th><th scope="col"><span lang="fr">Pièces créées, environ</span><span lang="en">Coins created, about</span></th></tr></thead><tbody><tr><td><span lang="fr">0 à 2 102 399</span><span lang="en">0 to 2,102,399</span></td><td class="long">50 BXL</td><td class="long"><span lang="fr">105 120 000</span><span lang="en">105,120,000</span></td></tr><tr><td><span lang="fr">2 102 400 à 4 204 799</span><span lang="en">2,102,400 to 4,204,799</span></td><td class="long">25 BXL</td><td class="long"><span lang="fr">52 560 000</span><span lang="en">52,560,000</span></td></tr><tr><td><span lang="fr">4 204 800 à 6 307 199</span><span lang="en">4,204,800 to 6,307,199</span></td><td class="long"><span lang="fr">12,5 BXL</span><span lang="en">12.5 BXL</span></td><td class="long"><span lang="fr">26 280 000</span><span lang="en">26,280,000</span></td></tr><tr><td><span lang="fr">ensuite</span><span lang="en">afterwards</span></td><td class="long"><span lang="fr">moitié moins à chaque période</span><span lang="en">halved each period</span></td><td class="long"><span lang="fr">26 280 000 en tout</span><span lang="en">26,280,000 in total</span></td></tr></tbody></table></div>
+<p lang="fr"><strong>Aucune pièce créée d'avance, aucune vente, aucune part réservée à une équipe.</strong> En revanche, le créateur a miné seul du premier bloc jusqu'à l'ouverture du réseau, le 24 décembre 2026. Il possède donc presque toutes les pièces créées avant cette date, soit plus de 2 300 blocs de 50 BXL. Chacun peut le vérifier dans l'explorateur.</p>
+<p lang="en"><strong>No coins created in advance, no sale, no share set aside for a team.</strong> However, the creator mined alone from the first block until the network opened on 24 December 2026. The creator therefore holds nearly all coins created before that date: more than 2,300 blocks of 50 BXL. Anyone can check this in the explorer.</p>
+</section>
+
+<section id="minage">
+<h2><span lang="fr">Minage</span><span lang="en">Mining</span></h2>
+<p lang="fr">L'en-tête d'un bloc fait 80 octets et se mine en SHA-256d, exactement comme celui de Bitcoin. Les machines existantes fonctionnent donc sans modification, avec le protocole Stratum V1. Les 3 premiers bits de la version valent <code>001</code> ; les bits 13 à 28 sont libres pour les puces récentes (version rolling).</p>
+<p lang="en">A block header is 80 bytes and is mined with SHA-256d, exactly like Bitcoin's. Existing machines work unmodified over the Stratum V1 protocol. The top 3 version bits must be <code>001</code>; bits 13 to 28 are free for version rolling on recent chips.</p>
+<p lang="fr">Le nœud contient un serveur de minage solo : celui qui trouve le bloc reçoit toute la récompense, payée directement par le bloc à son adresse. BDLXS n'est pas résistante aux ASIC : une ferme de minage peut prendre presque tous les blocs.</p>
+<p lang="en">The node includes a solo mining server: whoever finds the block gets the whole reward, paid by the block itself straight to their address. BDLXS is not ASIC-resistant: a mining farm can take almost every block.</p>
+</section>
+
+<section id="difficulte">
+<h2><span lang="fr">Difficulté</span><span lang="en">Difficulty</span></h2>
+<p lang="fr">Sur un petit réseau, une grosse machine de passage peut faire monter la difficulté, repartir, et laisser une chaîne presque arrêtée. Les règles suivantes répondent à ce problème.</p>
+<p lang="en">On a small network, a large machine passing through can push the difficulty up, leave, and strand an almost stopped chain. The following rules address that.</p>
+<h3><span lang="fr">Blocs 1 à 2099 : LWMA-1</span><span lang="en">Blocks 1 to 2099: LWMA-1</span></h3>
+<p lang="fr">La difficulté est recalculée à chaque bloc d'après les 60 blocs précédents ; les plus récents comptent davantage.</p>
+<p lang="en">Difficulty is recomputed at every block from the previous 60 blocks, with more weight on recent ones.</p>
+<h3><span lang="fr">Dès le bloc 2100 : ASERT avec secours</span><span lang="en">From block 2100: ASERT with a rescue rule</span></h3>
+<p lang="fr">ASERT, repris de Bitcoin Cash, compare la chaîne à son horaire idéal d'un bloc par minute, depuis un bloc de référence (le bloc 2099) :</p>
+<p lang="en">ASERT, taken from Bitcoin Cash, compares the chain with its ideal schedule of one block a minute, counted from an anchor block (block 2099):</p>
+<p class="formula"><code lang="fr">cible = cible de référence × 2^(retard / 3600 s)</code><code lang="en">target = anchor target × 2^(delay / 3600 s)</code></p>
+<ul lang="fr"><li>Une heure de retard rend donc les blocs deux fois plus faciles, une heure d'avance deux fois plus difficiles.</li><li>La difficulté monte d'au plus 20 % d'un bloc au suivant.</li><li>Secours : si aucun bloc ne vient pendant 20 minutes, la difficulté est divisée par deux, puis encore par deux toutes les 10 minutes.</li><li>Chaque bloc doit être daté après le précédent, et au plus 2 minutes dans le futur.</li></ul>
+<ul lang="en"><li>One hour behind schedule makes blocks twice as easy; one hour ahead makes them twice as hard.</li><li>Difficulty rises by at most 20% from one block to the next.</li><li>Rescue: if no block arrives for 20 minutes, difficulty is halved, then halved again every 10 minutes.</li><li>Each block must be dated after the previous one, and at most 2 minutes in the future.</li></ul>
+</section>
+
+<section id="chaine">
+<h2><span lang="fr">Choix de la chaîne</span><span lang="en">Chain selection</span></h2>
+<p lang="fr">Les nœuds suivent la chaîne valide qui contient le plus de travail. Il n'y a pas de point de contrôle imposé par le créateur.</p>
+<p lang="en">Nodes follow the valid chain with the most work. There are no checkpoints imposed by the creator.</p>
+<p lang="fr">Une protection locale s'ajoute : un bloc que le nœud possède depuis 2 heures, en étant relié à d'autres nœuds, devient définitif pour lui. Une chaîne cachée publiée plus tard ne peut plus l'effacer. En contrepartie, deux groupes de nœuds séparés pendant plus de 2 heures ne se rejoignent pas seuls : leurs propriétaires doivent choisir la chaîne à la main.</p>
+<p lang="en">One local protection is added: a block the node has held for 2 hours, while connected to other nodes, becomes final for that node. A hidden chain published later can no longer erase it. The trade-off is that two groups of nodes separated for more than 2 hours will not rejoin by themselves: their owners must choose the chain by hand.</p>
+</section>
+
+<section id="transactions">
+<h2><span lang="fr">Transactions et portefeuille</span><span lang="en">Transactions and wallet</span></h2>
+<p lang="fr">Les transactions, les scripts et les signatures suivent les règles de Bitcoin : P2PKH, P2SH, SegWit v0, verrous de temps (BIP65, 68, 112, 113). Taproot n'est pas pris en charge : il ne faut rien envoyer à une adresse SegWit v1.</p>
+<p lang="en">Transactions, scripts and signatures follow Bitcoin's rules: P2PKH, P2SH, SegWit v0 and time locks (BIP65, 68, 112, 113). Taproot is not supported: do not send anything to a SegWit v1 address.</p>
+<p lang="fr">Le portefeuille existe en fenêtre et en ligne de commande, sous Linux. Les clés viennent de 24 mots de secours (BIP39) et le fichier est chiffré par mot de passe (Argon2id, XChaCha20-Poly1305). Sans les mots ni une sauvegarde et son mot de passe, les pièces sont perdues.</p>
+<p lang="en">The wallet comes as a desktop window and a command line, on Linux. Keys derive from 24 recovery words (BIP39) and the file is encrypted with a password (Argon2id, XChaCha20-Poly1305). Without the words, or a backup and its password, the coins are lost.</p>
+</section>
+
+<section id="risques">
+<h2><span lang="fr">Risques</span><span lang="en">Risks</span></h2>
+<ul lang="fr"><li><strong>Attaque à 51 %.</strong> Le réseau est minuscule. Louer plus de puissance que lui coûte très peu et permet d'annuler des paiements récents. La règle des 2 heures limite les dégâts, elle ne supprime pas ce risque.</li><li><strong>Centralisation.</strong> Le 24 décembre 2026, une seule personne tient les premiers nœuds et mine presque tous les blocs. Une panne chez elle peut arrêter la chaîne.</li><li><strong>Code non audité.</strong> Il a été écrit avec l'aide d'une IA, et aucun spécialiste humain ne l'a encore relu. Une seule version du logiciel existe : une erreur toucherait tous les nœuds.</li><li><strong>Règles récentes.</strong> ASERT avec secours et la règle des 2 heures ont été essayés en simulation et sur un réseau de test, mais très peu en conditions réelles.</li><li><strong>Aucune valeur garantie.</strong> BXL ne s'échange nulle part à ce jour et peut ne jamais rien valoir.</li></ul>
+<ul lang="en"><li><strong>51% attack.</strong> The network is tiny. Renting more hashrate than it has costs very little and makes it possible to undo recent payments. The 2-hour rule limits the damage; it does not remove this risk.</li><li><strong>Centralisation.</strong> As of 24 December 2026, one person runs the first nodes and mines almost every block. An outage at their home can stop the chain.</li><li><strong>Unaudited code.</strong> It was written with the help of an AI, and no human specialist has reviewed it yet. Only one implementation exists: a bug would affect every node.</li><li><strong>Recent rules.</strong> ASERT with rescue and the 2-hour rule were tested in simulation and on a test network, but very little in real conditions.</li><li><strong>No guaranteed value.</strong> BXL is not traded anywhere to date and may never be worth anything.</li></ul>
+</section>
+
+<section id="suite">
+<h2><span lang="fr">Évolution</span><span lang="en">Evolution</span></h2>
+<p lang="fr">Les priorités sont une relecture du code par une personne extérieure, des nœuds tenus par d'autres, ailleurs, et des essais avec d'autres mineurs. Aucune date n'est promise. Un changement de règle serait publié à l'avance, avec le numéro du bloc où il commence, et chaque propriétaire de nœud resterait libre de l'installer.</p>
+<p lang="en">The priorities are a code review by an outside person, nodes run by other people in other places, and tests with other miners. No dates are promised. Any rule change would be published in advance with the block number where it starts, and each node owner would remain free to install it or not.</p>
+</section>
+
+<section id="sources">
+<h2><span lang="fr">Sources</span><span lang="en">References</span></h2>
+<ul><li><a href="https://github.com/bdlxs/bdlxs"><span lang="fr">Code source de BDLXS, licence MIT</span><span lang="en">BDLXS source code, MIT licence</span></a></li>
+<li><a href="https://github.com/bdlxs/bdlxs/blob/master/docs/CONSENSUS_SPEC.md"><span lang="fr">Règles exactes de BDLXS</span><span lang="en">Exact BDLXS consensus rules (in French)</span></a></li>
+<li><a href="https://github.com/bdlxs/bdlxs/blob/master/docs/THREAT_MODEL.md"><span lang="fr">Menaces et protections</span><span lang="en">Threat model (in French)</span></a></li>
+<li><a href="https://bitcoin.org/bitcoin.pdf">Satoshi Nakamoto, Bitcoin: A Peer-to-Peer Electronic Cash System, 2008</a></li>
+<li><a href="https://github.com/bitcoin/bips">Bitcoin Improvement Proposals</a></li>
+<li><a href="https://github.com/zawy12/difficulty-algorithms/issues/3">zawy12, LWMA difficulty algorithm</a></li>
+<li><a href="https://reference.cash/protocol/forks/2020-11-15-asert">Bitcoin Cash, ASERT (aserti3-2d)</a></li></ul>
+</section>
+
+</main>
+<footer class="in"><span><span lang="fr">Code libre, licence MIT</span><span lang="en">Free code, MIT licence</span></span><a href="https://github.com/bdlxs/bdlxs">GitHub</a></footer>
+</body>
+</html>

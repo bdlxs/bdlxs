@@ -26,6 +26,7 @@ const MAX_ASKED_EACH: u32 = 4;
 const PAGE: u32 = 20;
 
 const HTML: &str = include_str!("../site/pool.html");
+const PAPER: &str = include_str!("../site/whitepaper.html");
 const FONT: &[u8] = include_bytes!("../site/dm-sans.woff2");
 const NIGHT: &str = include_str!("../site/lac-nuit.svg");
 const DAY: &str = include_str!("../site/lac-jour.svg");
@@ -34,20 +35,23 @@ const UI: &str = include_str!("../site/ui.js");
 const SCRIPT: &str = include_str!("../site/pool.js");
 const LOGO: &[u8] = include_bytes!("../site/bdlxs.png");
 
-/// La page, où le style et les scripts portent l'empreinte de leur contenu : un navigateur (ou
+/// Une page, où le style et les scripts portent l'empreinte de leur contenu : un navigateur (ou
 /// Cloudflare) qui garde un ancien fichier ne le mélange pas avec une page neuve.
-static PAGE_HTML: LazyLock<String> = LazyLock::new(|| {
+static PAGE_HTML: LazyLock<String> = LazyLock::new(|| stamped(HTML));
+static PAPER_HTML: LazyLock<String> = LazyLock::new(|| stamped(PAPER));
+
+fn stamped(html: &str) -> String {
     let files = [("style.css", STYLE), ("ui.js", UI), ("pool.js", SCRIPT)];
     files
         .iter()
-        .fold(HTML.to_string(), |page, (name, content)| {
+        .fold(html.to_string(), |page, (name, content)| {
             let hash = crate::header::internal_to_hex(&crate::header::sha256d(content.as_bytes()));
             page.replace(
                 &format!("\"{name}\""),
                 &format!("\"{name}?v={}\"", &hash[..12]),
             )
         })
-});
+}
 
 #[derive(Clone)]
 struct Reply {
@@ -98,6 +102,9 @@ impl Site {
     fn get(&self, path: &str, visitor: IpAddr) -> Reply {
         match path {
             "/" => return reply("200 OK", "text/html; charset=utf-8", PAGE_HTML.as_str()),
+            "/whitepaper" => {
+                return reply("200 OK", "text/html; charset=utf-8", PAPER_HTML.as_str())
+            }
             "/dm-sans.woff2" => return reply("200 OK", "font/woff2", FONT),
             "/lac-nuit.svg" => return reply("200 OK", "image/svg+xml", NIGHT),
             "/lac-jour.svg" => return reply("200 OK", "image/svg+xml", DAY),
@@ -270,7 +277,7 @@ fn serve(site: &Site, s: &mut TcpStream) -> io::Result<()> {
     let api = path.starts_with("/api/");
     let keep = match (r.status, api) {
         ("200 OK", true) => "public, max-age=5",
-        ("200 OK", false) if path == "/" => "no-cache",
+        ("200 OK", false) if path == "/" || path == "/whitepaper" => "no-cache",
         ("200 OK", false) => "public, max-age=300",
         _ => "no-store",
     };
@@ -426,7 +433,8 @@ mod tests {
         assert!(get("/").contains("<!DOCTYPE html>"));
         // Tout ce que la page et son style demandent existe.
         assert!(get("/").contains("Cache-Control: no-cache\r\n"));
-        let asked = get("/") + &get("/style.css");
+        assert!(get("/whitepaper").contains("Cache-Control: no-cache\r\n"));
+        let asked = get("/") + &get("/whitepaper") + &get("/style.css");
         let ends = [".js", ".css", ".png", ".svg", ".woff2"];
         let parts = asked.split(['"', '(', ')']);
         let parts: Vec<_> = parts
