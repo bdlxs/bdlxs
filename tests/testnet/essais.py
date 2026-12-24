@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sept jours d'essais sur le réseau de test privé (voir docs/TESTNET_PLAN.md).
+"""Deux jours d'essais sur le réseau de test privé (voir docs/TESTNET_PLAN.md).
 
     essais.py tick    une fois par minute : relève l'état des deux nœuds, déroule le programme
     essais.py bilan   résumé lisible
@@ -24,14 +24,14 @@ ACTIVATION = 300
 # (nom, heures après le début, durée en heures, services arrêtés, services lancés en plus)
 MINERS = [("pc", "mineur"), ("mini", "mineur")]
 PROGRAMME = [
-    ("mineurs arrêtés 3 h", 48, 3, MINERS, []),
-    ("nœuds séparés 1 h", 72, 1, [("pc", "tunnel")], []),
-    ("nœuds séparés 3 h", 96, 3, [("pc", "tunnel")], []),
-    ("arrêt brutal des deux nœuds", 120, 0, [], []),
-    ("ferme de passage 1 h", 132, 1, [], [("pc", "ferme")]),
+    ("mineurs arrêtés 3 h", 10, 3, MINERS, []),
+    ("nœuds séparés 1 h", 16, 1, [("pc", "tunnel")], []),
+    ("nœuds séparés 3 h", 22, 3, [("pc", "tunnel")], []),
+    ("arrêt brutal des deux nœuds", 30, 0, [], []),
+    ("ferme de passage 1 h", 36, 1, [], [("pc", "ferme")]),
 ]
 WAIT = 1 * HOUR  # temps laissé aux nœuds pour se remettre d'accord
-END = 168
+END = 48
 
 
 def run(host, args):

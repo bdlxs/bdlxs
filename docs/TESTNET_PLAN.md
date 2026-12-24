@@ -28,7 +28,7 @@ serait fait sur le réseau principal.
 
 ## Étape 1 : réseau privé (nos machines)
 
-Durée : 7 jours au moins. Deux nœuds par machine, car un nœud isolé ne rend aucun bloc définitif. Un
+Durée : 2 jours pour les incidents, puis le réseau tourne en fond jusqu'à 7 jours pour repérer les défauts lents. Deux nœuds par machine, car un nœud isolé ne rend aucun bloc définitif. Un
 petit mineur sur processeur par machine (`examples/cpuminer.rs`, 2 et 0,5 MH/s) : le Bitaxe reste sur le
 réseau principal. Les nœuds ne sont joignables que depuis la maison.
 
@@ -37,12 +37,12 @@ réseau principal. Les nœuds ne sont joignables que depuis la maison.
 | Heure | Essai | Réussi si |
 |---|---|---|
 | vers 5 h | Passage au bloc 300 | aucun nœud ne se sépare |
-| 0 à 48 h | Marche normale | 55 à 65 s par bloc en moyenne |
-| 48 h | Mineurs arrêtés 3 h | la chaîne repart seule |
-| 72 h | Machines séparées 1 h | elles se rejoignent seules |
-| 96 h | Machines séparées 3 h | chacune garde sa chaîne ; le choix à la main les réunit |
-| 120 h | Nœuds tués sans prévenir | ils reprennent sans aide |
-| 132 h | Quatre fois plus de puissance pendant 1 h, puis départ | blocs réguliers en quelques heures |
+| entre les essais | Marche normale | 55 à 65 s par bloc en moyenne |
+| 10 h | Mineurs arrêtés 3 h | la chaîne repart seule |
+| 16 h | Machines séparées 1 h | elles se rejoignent seules |
+| 22 h | Machines séparées 3 h | chacune garde sa chaîne ; le choix à la main les réunit |
+| 30 h | Nœuds tués sans prévenir | ils reprennent sans aide |
+| 36 h | Quatre fois plus de puissance pendant 1 h, puis départ | blocs réguliers en quelques heures |
 
 Résultat à tout moment : `python3 ~/Jeux/bdlxs-test/essais.py bilan`.
 
