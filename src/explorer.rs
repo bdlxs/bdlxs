@@ -14,6 +14,8 @@ const MAX_TXS: usize = 100;
 const MAX_OUTPUTS: usize = 100;
 /// Blocs sur lesquels la puissance du réseau est estimée.
 const WINDOW: u32 = 60;
+/// Un grand retour en arrière de la chaîne est signalé pendant ce temps (secondes).
+const UNDONE_FOR: u32 = 86_400;
 
 fn block_at(n: &mut LocalNode, height: u32) -> Result<Block, String> {
     if height > n.utxo.height() {
@@ -84,7 +86,7 @@ pub fn block(n: &mut LocalNode, params: &Value) -> Result<Value, String> {
         "height": height, "hash": internal_to_hex(&b.header.hash()),
         "previous": (height > 0).then(|| internal_to_hex(&b.header.prev_block)),
         "confirmations": n.utxo.height() - height + 1,
-        "final": n.tree.final_block().is_some() && height <= n.tree.final_height(),
+        "final": n.tree.is_final(height) == Some(true),
         "time": b.header.time, "bits": format!("{:08x}", b.header.bits),
         "difficulty": network_difficulty(b.header.bits), "size": b.serialize(true).len(),
         "miner": miner(&b), "tx_count": b.txs.len(), "txs": txs,
@@ -115,6 +117,8 @@ pub fn network(n: &mut LocalNode) -> Result<Value, String> {
         "reward": crate::params::block_subsidy(tip + 1), "supply": supply(tip),
         "waiting_txs": n.mempool.len(),
         "final_height": n.tree.final_block().map(|_| n.tree.final_height()),
+        "undone": n.undone.filter(|(_, t)| crate::consensus::now().saturating_sub(*t) < UNDONE_FOR)
+            .map(|(blocks, time)| json!({ "blocks": blocks, "time": time })),
     }))
 }
 

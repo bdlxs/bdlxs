@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use eframe::egui::{self, Color32, RichText};
 use monnaie::wallet::{format_amount, parse_amount};
 
-use crate::engine::{now, Command, Config, Secret, SendState, View, WalletState};
+use crate::engine::{now, CoinRow, Command, Config, Secret, SendState, View, WalletState};
 use crate::look::{self, bad, good, gray, muted, warn};
 use crate::own_node;
 use crate::settings::Settings;
@@ -806,6 +806,16 @@ impl App {
                         });
                     };
                     line(ui, "Disponible :", view.available, "Ce que vous pouvez dépenser maintenant");
+                    let fresh = |c: &&CoinRow| c.spendable && c.is_final == Some(false);
+                    let fresh = view.coins.iter().filter(fresh).map(|c| c.value).sum::<i64>();
+                    if fresh > 0 {
+                        line(
+                            ui,
+                            "dont récent :",
+                            fresh.min(view.available),
+                            "Reçu il y a moins de 2 h environ : une attaque du réseau peut encore l'annuler. Attendez avant de donner quelque chose en échange.",
+                        );
+                    }
                     line(
                         ui,
                         "En attente :",
@@ -1568,6 +1578,7 @@ struct Move {
     vout: u32,
     confirmations: u32,
     spendable: bool,
+    is_final: Option<bool>,
     sent: Option<SendState>,
     /// Envoi vers une adresse de ce portefeuille.
     own: bool,
@@ -1615,6 +1626,10 @@ impl Move {
             format!("{n} confirmations")
         };
         match self.spendable {
+            true if self.is_final == Some(true) => format!("Définitif ({count})"),
+            true if self.is_final == Some(false) => {
+                format!("Récent ({count}) : peut encore être annulé")
+            }
             true => format!("Confirmé ({count})"),
             false => format!(
                 "Immature ({count} sur {})",
@@ -1633,7 +1648,7 @@ impl Move {
         }
         let n = self.confirmations as usize;
         match self.spendable {
-            true if n > 5 => "transaction2",
+            true if self.is_final.unwrap_or(n > 5) => "transaction2",
             true => CLOCKS[n.saturating_sub(1).min(4)],
             false => CLOCKS[(n * 5 / monnaie::params::COINBASE_MATURITY as usize).min(4)],
         }
@@ -1659,6 +1674,7 @@ fn moves(view: &View) -> Vec<Move> {
                 vout: 0,
                 confirmations: 0,
                 spendable: true,
+                is_final: None,
                 sent: Some(s.state),
                 own,
             }
@@ -1682,6 +1698,7 @@ fn moves(view: &View) -> Vec<Move> {
         vout: c.vout,
         confirmations: c.confirmations,
         spendable: c.spendable,
+        is_final: c.is_final,
         sent: None,
         own: false,
     }));

@@ -73,11 +73,20 @@ async function loadStatus() {
     [t("Difficulté", "Difficulty"), number(n.difficulty)],
     [t("Puissance du réseau, environ", "Network hashrate, roughly"), rate(n.hashrate)],
     [t("Temps moyen d'un bloc", "Average block time"), n.spacing === null ? "?" : `${number(n.spacing)} s`],
+    [t("Définitif jusqu'au bloc", "Final up to block"), n.final_height === null ? "?" : number(n.final_height)],
     [t("Pièces créées", "Coins so far"), coins(n.supply)],
     [t("Mineurs sur la pool", "Miners on the pool"), number(s.pool.miners)],
     [t("Puissance de la pool, environ", "Pool hashrate, roughly"), rate(s.pool.hashrate)],
   ];
   $("facts").replaceChildren(...facts.map(([k, v]) => el("div", [el("dt", k), el("dd", v)])));
+  $("undone").hidden = !n.undone;
+  if (n.undone) {
+    const at = when(n.undone.time);
+    $("undone").textContent = t(
+      `Attention : ${n.undone.blocks} blocs ont été remplacés d'un coup (${at}). C'est peut-être une attaque. Attendez qu'un paiement soit définitif avant de le croire.`,
+      `Warning: ${n.undone.blocks} blocks were replaced at once (${at}). This may be an attack. Do not trust a payment until it is final.`,
+    );
+  }
   $("stratum").textContent = s.stratum ? `stratum+tcp://${s.stratum}` : t("pas encore ouvert", "not open yet");
   $("state").textContent = `${t("Dernier bloc :", "Last block:")} ${when(n.time)}`;
 }

@@ -217,6 +217,12 @@ impl HeaderTree {
         self.last_final
     }
 
+    /// Ce bloc de la chaîne active ne peut plus être remplacé ; `None` si le réseau n'a pas cette règle.
+    pub fn is_final(&self, height: u32) -> Option<bool> {
+        crate::params::max_split()?;
+        Some(self.final_block().is_some() && height <= self.final_height())
+    }
+
     pub fn final_height(&self) -> u32 {
         self.final_height
     }

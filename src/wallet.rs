@@ -120,6 +120,8 @@ impl std::fmt::Debug for Wallet {
 pub struct Balance {
     pub available: i64,
     pub maturing: i64,
+    /// Part de `available` dont le bloc peut encore être remplacé (attaque à 51 %).
+    pub recent: i64,
 }
 
 /// Pièce non dépensée du portefeuille.
@@ -132,6 +134,8 @@ pub struct Coin {
     pub coinbase: bool,
     pub confirmations: u32,
     pub spendable: bool,
+    /// Son bloc ne peut plus être remplacé ; `None` si le nœud ne le dit pas.
+    pub is_final: Option<bool>,
     /// Indice de sa clé (voir `Wallet::address`).
     pub key: usize,
 }
@@ -831,6 +835,7 @@ impl Wallet {
                     coinbase: c["coinbase"] == true,
                     confirmations: c["confirmations"].as_u64().unwrap_or(0) as u32,
                     spendable: c["spendable"] == true,
+                    is_final: c["final"].as_bool(),
                     key: first + key,
                 });
             }
@@ -844,9 +849,13 @@ impl Wallet {
             let kept = coins.iter().filter(|c| c.spendable == spendable);
             kept.map(|c| c.value).sum()
         };
+        let recent = coins
+            .iter()
+            .filter(|c| c.spendable && c.is_final == Some(false));
         Ok(Balance {
             available: sum(true),
             maturing: sum(false),
+            recent: recent.map(|c| c.value).sum(),
         })
     }
 
@@ -1279,11 +1288,18 @@ fn run_command_asking(
         }
         ["balance"] => {
             let b = Wallet::load(path, network)?.balance(need_rpc()?)?;
-            Ok(format!(
+            let mut out = format!(
                 "disponible    : {}\nen maturation : {}\n",
                 format_amount(b.available),
                 format_amount(b.maturing)
-            ))
+            );
+            if b.recent > 0 {
+                out += &format!(
+                    "dont récent   : {} (pas encore définitif, peut encore être annulé)\n",
+                    format_amount(b.recent)
+                );
+            }
+            Ok(out)
         }
         ["password"] => {
             let mut w = Wallet::load(path, network)?;
@@ -1579,6 +1595,21 @@ mod tests {
         assert!(err.contains("fonds insuffisants"), "{err}");
         assert!(mock.sent.borrow().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn coins_that_can_still_be_undone_are_counted_apart() {
+        let w = Wallet::from_secrets("regtest", vec![[4u8; 32], [5u8; 32], [6u8; 32]]).unwrap();
+        let mut coins = [0, 1, 2].map(|k| coin(&w, k, (k as i64 + 1) * COIN, false, 5));
+        coins[0]["final"] = json!(true);
+        coins[1]["final"] = json!(false);
+        // Le troisième vient d'un nœud qui ne le dit pas.
+        let mock = MockNode {
+            unspent: json!(coins),
+            sent: Default::default(),
+        };
+        let b = w.balance(&mock).unwrap();
+        assert_eq!((b.available, b.recent), (6 * COIN, 2 * COIN));
     }
 
     #[test]

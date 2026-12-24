@@ -84,6 +84,7 @@ pub fn open_node(dir: &Path) -> Result<LocalNode, String> {
         mempool: Mempool::new(),
         tree,
         side_blocks: crate::chainstate::BlockCache::new(&dir.join("side")),
+        undone: None,
         pending_relay: Vec::new(),
         pending_tx_relay: Vec::new(),
         local_txs: std::collections::HashMap::new(),

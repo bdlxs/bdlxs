@@ -139,6 +139,8 @@ pub struct CoinRow {
     pub coinbase: bool,
     pub confirmations: u32,
     pub spendable: bool,
+    /// Voir `Coin::is_final`.
+    pub is_final: Option<bool>,
     pub height: u32,
     /// Heure du bloc, lue après les pièces.
     pub time: Option<u64>,
@@ -505,6 +507,7 @@ impl Engine {
                         coinbase: c.coinbase,
                         confirmations: c.confirmations,
                         spendable: c.spendable,
+                        is_final: c.is_final,
                         height: c.height,
                         time: self.times.get(&c.height).copied(),
                     })

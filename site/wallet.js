@@ -171,6 +171,8 @@ async function refresh() {
   $("available").textContent = `${v.available} ${COIN}`;
   $("maturing").textContent = `${v.maturing} ${COIN}`;
   $("growing").hidden = !v.growing;
+  $("recent").textContent = v.recent ? `${v.recent} ${COIN}` : "";
+  $("fresh").hidden = $("freshwhy").hidden = !v.recent;
   if ($("address").textContent !== v.address) {
     $("address").textContent = v.address;
     const { width, path } = await ask("qr", { text: v.address });

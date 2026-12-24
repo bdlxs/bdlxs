@@ -103,7 +103,8 @@ fn run(v: &Value, rpc: &dyn NodeRpc) -> Result<Value, String> {
             let b = w.balance(rpc)?;
             Ok(
                 json!({ "address": w.address(last), "available": format_amount(b.available),
-                "maturing": format_amount(b.maturing), "growing": b.maturing > 0 }),
+                "maturing": format_amount(b.maturing), "growing": b.maturing > 0,
+                "recent": (b.recent > 0).then(|| format_amount(b.recent)) }),
             )
         }
         "address" => {

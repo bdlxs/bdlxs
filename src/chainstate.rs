@@ -633,6 +633,7 @@ fn switch_to(
     }
     res?;
     if old.len() >= DEEP_REORG {
+        node.undone = Some((old.len(), crate::consensus::now()));
         eprintln!(
             "ATTENTION : {} blocs remplacés par ceux d'une autre chaîne. Voir `monnaie chain`",
             old.len()
@@ -1152,6 +1153,21 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_consistent(&mut n, &b[3], 5);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_deep_reorg_is_reported() {
+        let dir = temp_dir("undone");
+        let mut n = open_node(&dir).unwrap();
+        let base = *grow(&mut n, g(), 1, 1).last().unwrap();
+        grow(&mut n, base, DEEP_REORG, 1);
+        assert!(crate::explorer::network(&mut n).unwrap()["undone"].is_null());
+        for b in header_branch(&mut n, base, DEEP_REORG + 1, 2) {
+            let _ = add_block(&mut n, b);
+        }
+        let said = crate::explorer::network(&mut n).unwrap()["undone"].clone();
+        assert_eq!(said["blocks"], DEEP_REORG);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

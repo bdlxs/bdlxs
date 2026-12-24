@@ -74,6 +74,7 @@ textarea{background:none;color:inherit;font:inherit;border:1px solid var(--muted
 .rhythm+p{margin-top:.8rem;font-size:.95rem}
 .facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(12rem,1fr));gap:1.8rem 2rem;margin:2.6rem 0 0}
 .facts dd{font-size:1.5rem;letter-spacing:-.02em}
+.facts~.muted,#freshwhy{margin-top:1.4rem}
 
 form{display:flex;flex-wrap:wrap;gap:.7rem;margin:1.8rem 0 2.6rem}
 form label{flex-basis:100%;color:var(--muted)}

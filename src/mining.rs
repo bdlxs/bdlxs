@@ -67,6 +67,8 @@ pub struct LocalNode {
     pub finality: crate::finality::Finality,
     /// Blocs reçus hors de la chaîne active (en attente de parent, branches concurrentes).
     pub side_blocks: crate::chainstate::BlockCache,
+    /// Dernier grand retour en arrière de la chaîne : blocs remplacés, et heure.
+    pub undone: Option<(usize, u32)>,
     /// Blocs acceptés localement (minés ici) qu'il reste à diffuser aux pairs.
     pub pending_relay: Vec<Block>,
     /// Transactions entrées par le RPC (portefeuille local) qu'il reste à annoncer.
@@ -721,6 +723,7 @@ pub(crate) fn dispatch_rpc(
                         "confirmations": confirmations,
                         "spendable": !coin.coinbase || confirmations >= params::COINBASE_MATURITY,
                         "script": to_hex(&coin.script),
+                        "final": n.tree.is_final(coin.height),
                     }));
                 }
             }
