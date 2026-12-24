@@ -182,6 +182,14 @@ def main():
                    for k in coins), coins
         print(f"2. {txid} : relayée par B, minée par C, confirmée chez A")
 
+        # Le portefeuille reconnaît un refus à ce texte, quelle que soit la langue du nœud.
+        unknown = "0200000001" + "11" * 32 + "0000000000ffffffff01e803000000000000160014" + "22" * 20 + "00000000"
+        try:
+            a.rpc("sendrawtransaction", [unknown])
+            raise SystemExit("transaction sans pièce acceptée")
+        except RuntimeError as e:
+            assert "transaction refusée" in str(e), e
+
         # 3. Réorganisation : C isolé mine 3 blocs, A en mine 1 ; C revient → sa chaîne gagne.
         c.stop()
         c.start(listen=False)  # ni pair ni écoute : mode solo

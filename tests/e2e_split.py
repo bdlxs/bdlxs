@@ -69,7 +69,7 @@ def main():
             a.rpc("choosechain", [secret])
             raise SystemExit("choosechain accepté sans mot de passe")
         except RuntimeError as e:
-            assert "password" in str(e), e
+            assert "mot de passe" in str(e), e
         for n in (a, b):
             r = n.choose(secret)
             wait_for("chaîne choisie", lambda: n.rpc("getbestblockhash") == secret, 15, nodes)

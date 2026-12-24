@@ -18,7 +18,7 @@ pub fn english() -> bool {
 /// Le texte dans la langue choisie ; tel quel si la table ne le connaît pas.
 pub fn tr(text: impl AsRef<str>) -> String {
     match english() {
-        true => to_english(text.as_ref()),
+        true => to_english(text.as_ref(), 0),
         false => text.as_ref().to_string(),
     }
 }
@@ -37,17 +37,24 @@ static PATTERNS: LazyLock<Vec<(Vec<&str>, &str)>> = LazyLock::new(|| {
         .collect()
 });
 
-fn to_english(text: &str) -> String {
+/// Un pair ou un visiteur peut avoir écrit une partie du texte : longueur et profondeur bornées.
+const MAX_LINE: usize = 4096;
+const MAX_DEPTH: u32 = 8;
+
+fn to_english(text: &str, depth: u32) -> String {
     if text.contains('\n') {
-        let lines: Vec<_> = text.split('\n').map(to_english).collect();
+        let lines: Vec<_> = text.split('\n').map(|l| to_english(l, depth)).collect();
         return lines.join("\n");
+    }
+    if text.len() > MAX_LINE || depth > MAX_DEPTH {
+        return text.to_string();
     }
     if let Some(e) = EXACT.get(text) {
         return e.to_string();
     }
     for (parts, english) in PATTERNS.iter() {
         if let Some(holes) = holes(text, parts) {
-            let mut holes = holes.into_iter().map(to_english);
+            let mut holes = holes.into_iter().map(|h| to_english(h, depth + 1));
             let mut out = String::new();
             for (i, part) in english.split("{}").enumerate() {
                 if i > 0 {
@@ -618,7 +625,7 @@ pub fn untranslated(sources: &[&str], internal: &[&str]) -> Vec<String> {
             let french = text.chars().any(|c| "éèêàçœÉÀ«".contains(c)) || text.contains(' ');
             let french = french && !text.starts_with('%') && text != " ";
             let filled = fill(&text);
-            if french && !internal.contains(&text.as_str()) && to_english(&filled) == filled {
+            if french && !internal.contains(&text.as_str()) && to_english(&filled, 0) == filled {
                 missing.push(text);
             }
         }
@@ -678,21 +685,30 @@ mod tests {
     #[test]
     fn sentences_and_nested_messages() {
         assert_eq!(
-            to_english("Au moins 8 caractères."),
+            to_english("Au moins 8 caractères.", 0),
             "At least 8 characters."
         );
         let nested = "rien n'a été envoyé : /home/a/wallet.json illisible : disque plein";
         assert_eq!(
-            to_english(nested),
+            to_english(nested, 0),
             "nothing was sent: /home/a/wallet.json cannot be read: disque plein"
         );
         assert_eq!(
-            to_english("Immature (3 confirmations sur 100)"),
+            to_english("Immature (3 confirmations sur 100)", 0),
             "Immature (3 confirmations of 100)"
         );
         for (f, e) in TABLE {
             assert_eq!(f.matches("{}").count(), e.matches("{}").count(), "{f}");
         }
+    }
+
+    #[test]
+    fn hostile_text_is_bounded() {
+        let long = "pair x : ".repeat(200_000);
+        assert_eq!(to_english(&long, 0), long);
+        // Assez court pour être traduit, mais emboîté des centaines de fois.
+        let nested = "pair : ".repeat(500);
+        assert!(to_english(&nested, 0).matches("pair").count() > 400);
     }
 
     /// Ce que le programme affiche a sa traduction : tout texte français de ces fichiers.

@@ -37,7 +37,8 @@ const RESTORE_KEPT: usize = 1_000;
 /// La même recherche, demandée par l'utilisateur.
 const SEARCH_GAP: usize = if cfg!(test) { 8_000 } else { 50_000 };
 
-/// Refus net du nœud (`sendrawtransaction`), par opposition à une réponse perdue.
+/// Refus net du nœud (`sendrawtransaction`), par opposition à une réponse perdue. Ce texte passe
+/// d'une version à l'autre : ne pas le changer.
 pub const REFUSED: &str = "transaction refusée";
 const CHANGED: &str =
     "un autre programme a modifié le portefeuille entre-temps : rien n'a été enregistré, recommencez";

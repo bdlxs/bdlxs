@@ -450,8 +450,9 @@ pub(crate) fn handle_rpc_conn(
     };
     let resp = match res {
         Ok(res) => json!({ "result": res, "error": null, "id": id }),
+        // Jamais traduit : le portefeuille reconnaît un refus à ce texte (`wallet::REFUSED`).
         Err(msg) => {
-            json!({ "result": null, "error": { "code": -1, "message": crate::lang::tr(msg) }, "id": id })
+            json!({ "result": null, "error": { "code": -1, "message": msg }, "id": id })
         }
     };
     let payload = resp.to_string();

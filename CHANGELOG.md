@@ -5,7 +5,7 @@
 ## Next version
 
 - Wallet window: English by default, whatever the computer's language. French stays available in "Settings".
-- Command-line program (`monnaie`): messages, node log and answers in English. `BDLXS_LANG=fr` brings French back.
+- Command-line program (`monnaie`): messages and node log in English. `BDLXS_LANG=fr` brings French back.
 - README, changelog and website in English by default.
 
 ## 1.1.0
