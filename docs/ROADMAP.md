@@ -15,7 +15,10 @@
 
 1. Portefeuille : corrections de la relecture (branche `portefeuille-graphique`).
 
-Il ne change pas les règles.
+2. Nœud : blocs définitifs seulement s'il est bien relié, avertissement et bloc de confiance pour un nœud neuf
+   (branche `finalite`). **À installer avant d'inviter du monde.**
+
+Aucun des deux ne change la validité des blocs.
 
 ## Ensuite
 

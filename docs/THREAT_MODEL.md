@@ -36,7 +36,8 @@ seuls. Le détail est dans [DIFFICULTY_ALGORITHM.md](DIFFICULTY_ALGORITHM.md).
 | Blocs ou transactions invalides | Tout est vérifié ; pair coupé et banni 24 h quand la faute est certaine |
 | Remplir la mémoire | Limites sur les messages, les files, les transactions, les branches et les en-têtes |
 | Prendre toutes les places | 32 connexions entrantes, 4 par adresse IP |
-| Entourer un nœud de faux voisins | Carnet d'adresses limité par groupe de réseaux ; protection partielle, surtout avec si peu de vrais nœuds |
+| Tromper un nœud neuf avec une fausse chaîne | Prêt, pas installé : avertissement et `--trusted-block` |
+| Entourer un nœud de faux voisins | Prêt, pas installé : des inconnus seuls ne rendent aucun bloc définitif. Carnet d'adresses limité par groupe de réseaux ; protection partielle, surtout avec si peu de vrais nœuds |
 | Message mal formé qui arrête le nœud | Défaut trouvé et corrigé le 23/12/2026 |
 
 Une attaque qui sature la ligne Internet de la maison n'a pas de parade dans le logiciel.

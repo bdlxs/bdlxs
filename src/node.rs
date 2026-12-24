@@ -3,6 +3,7 @@
 //! Sans pair ni écoute : mode solo de l'étape 1, inchangé.
 
 use crate::block::Block;
+use crate::header::Hash256;
 use crate::mempool::Mempool;
 use crate::mining::{serve_rpc, LocalNode, LocalTemplateSource};
 use crate::pool::{serve_stratum, PoolConfig, PoolState};
@@ -19,6 +20,8 @@ pub struct NodeConfig {
     pub peers: Vec<SocketAddr>,
     /// Écoute P2P (`--listen`) ; aucune par défaut.
     pub listen: Option<SocketAddr>,
+    /// Bloc que la chaîne doit contenir (`--trusted-block HAUTEUR:HASH`).
+    pub trusted_block: Option<(u32, Hash256)>,
     /// Pairs entrants au plus (`--max-inbound`).
     pub max_inbound: usize,
     /// Adresse du serveur RPC (garder 127.0.0.1 : il n'y a pas d'authentification).
@@ -181,6 +184,10 @@ pub const DEFAULT_MAX_INBOUND: usize = 32;
 pub fn run(cfg: NodeConfig) -> Result<(), String> {
     let mut opened = open_node(&cfg.data_dir)?;
     opened.solo = cfg.peers.is_empty() && cfg.listen.is_none();
+    if let Some((height, hash)) = cfg.trusted_block {
+        let LocalNode { finality, tree, .. } = &mut opened;
+        finality.trust(tree, height, hash)?;
+    }
     if opened.solo {
         eprintln!("mode solo : ni pair ni écoute configurés, le nœud mine seul");
     }

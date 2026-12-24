@@ -121,6 +121,7 @@ pub fn start(cfg: NetConfig, node: Arc<Mutex<LocalNode>>) -> io::Result<NetHandl
     let book = AddrBook::load(&cfg.data_dir.join("peers.dat"));
     let mut proto = Protocol::new(book, local);
     proto.timeouts = cfg.timeouts;
+    proto.trusted = cfg.peers.iter().map(|a| a.ip().to_canonical()).collect();
     let conns: Conns = Arc::new(Mutex::new(HashMap::new()));
     {
         // Des pairs sont connus : l'un d'eux doit répondre avant que ce nœud mine, sinon il

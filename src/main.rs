@@ -15,6 +15,7 @@ struct NodeArgs {
     datadir: String,
     rpc_listen: Option<String>,
     peers: Vec<String>,
+    trusted_block: Option<(u32, monnaie::header::Hash256)>,
 }
 
 impl Default for NodeArgs {
@@ -30,6 +31,7 @@ impl Default for NodeArgs {
             datadir: "monnaie-data".into(),
             rpc_listen: None,
             peers: Vec::new(),
+            trusted_block: None,
         }
     }
 }
@@ -78,6 +80,7 @@ fn run_node(a: NodeArgs) {
         peers,
         listen: p2p_listen,
         max_inbound: a.max_inbound,
+        trusted_block: a.trusted_block,
         rpc_listen: a
             .rpc_listen
             .unwrap_or_else(|| format!("127.0.0.1:{}", params::chain().rpc_port)),
@@ -93,7 +96,7 @@ fn usage() -> ! {
     eprintln!(
         "usage : monnaie --node [--testnet | --regtest [--asert-height N] [--max-split SECONDES]] [--datadir DOSSIER] [--rpc-listen IP:PORT] \
          [--stratum IP:PORT --payout ADRESSE --diff N --min-diff N]\n\
-         \x20              [--listen IP:PORT] [--max-inbound N] [--peer IP:PORT]...\n\
+         \x20              [--listen IP:PORT] [--max-inbound N] [--peer IP:PORT]... [--trusted-block HAUTEUR:HASH]\n\
          \x20       monnaie --mine-genesis --main|--testnet|--regtest --time UNIX --message TEXTE\n\
          \x20       monnaie wallet new|address|balance|password|send ADRESSE MONTANT [--fee-rate N] [--testnet|--regtest] [--datadir D] [--rpc IP:PORT]\n\
          \x20       monnaie chain list | choose HASH [--testnet|--regtest] [--datadir D] [--rpc IP:PORT]"
@@ -254,6 +257,17 @@ fn main() {
             "--payout" => a.payout = Some(val("--payout")),
             "--peer" => a.peers.push(val("--peer")),
             "--listen" => a.p2p_listen = Some(val("--listen")),
+            "--trusted-block" => {
+                let v = val("--trusted-block");
+                let block = v.split_once(':').and_then(|(height, hash)| {
+                    let height = height.parse().ok().filter(|h| *h > 0)?;
+                    Some((height, monnaie::finality::parse_hash(hash)?))
+                });
+                a.trusted_block = Some(block.unwrap_or_else(|| {
+                    eprintln!("--trusted-block attend HAUTEUR:HASH");
+                    usage()
+                }))
+            }
             "--max-inbound" => {
                 a.max_inbound = val("--max-inbound").parse().unwrap_or_else(|_| {
                     eprintln!("--max-inbound attend un nombre");

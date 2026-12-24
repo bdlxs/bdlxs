@@ -81,8 +81,17 @@ lui-même, pas de la hausse limitée.
 `src/finality.rs`. Elle ne change pas la validité des blocs, seulement le choix entre deux chaînes :
 
 > Un bloc que le nœud a depuis plus de 2 h devient définitif. Le nœud refuse toute chaîne qui ne le
-> contient pas, quel que soit son travail. Seul compte le temps passé avec au moins un pair
-> connecté : un nœud isolé ne fige rien, et rejoint les autres à son retour.
+> contient pas, quel que soit son travail. Seul compte le temps passé bien relié : un nœud isolé ne fige
+> rien, et rejoint les autres à son retour.
+
+- **Bien relié** : un pair donné par `--peer` ou de la maison, sinon deux pairs que le nœud a lui-même
+  appelés, dans des réseaux différents. Les inconnus qui se connectent ne comptent pas, ni les pairs qui
+  suivent une autre chaîne. Une chaîne plus lourde annoncée sans ses blocs n'arrête pas le compteur : la
+  retenir suffirait sinon à suspendre la protection.
+- **Nœud neuf devant deux chaînes** d'au moins 10 blocs : il avertit, ne fige rien, et `monnaie chain list`
+  affiche `"conflict": true`. L'utilisateur compare avec un nœud de confiance, puis lance `chain choose`.
+- **Bloc de confiance** : `--trusted-block HAUTEUR:HASH` au premier démarrage. Le nœud n'accepte que la chaîne
+  qui le contient. Chacun choisit le sien ; aucun n'est écrit dans le programme.
 
 - Le fichier `final` du dossier de données garde le bloc définitif, le choix manuel en attente et
   l'heure d'arrivée des blocs récents. Après un redémarrage, l'attente reprend où elle en était, à
@@ -135,7 +144,10 @@ Prix à payer :
 - deux nœuds d'une même maison restent connectés entre eux pendant une panne d'Internet : ils ne se
   croient pas isolés, et figent leur chaîne après 2 h ;
 - un attaquant peut viser la limite des 2 h pour séparer les nœuds ;
-- un nœud neuf n'a rien vu en direct : il choisirait la chaîne au bloc secret pendant 6 jours environ ;
+- un nœud neuf n'a rien vu en direct : sans bloc de confiance, il suivrait la chaîne au bloc secret pendant
+  6 jours environ. Il avertit s'il connaît aussi l'autre chaîne, mais ne le peut pas si tous ses pairs la cachent ;
+- un nœud relié seulement à un inconnu ne fige rien : il n'est pas protégé contre un bloc caché ;
+- une box qui remplace l'adresse des visiteurs par la sienne les ferait passer pour des pairs de la maison ;
 - un nœud qui télécharge pendant plus de 2 h une meilleure chaîne fige la sienne : il faut alors
   choisir à la main (le journal le signale) ;
 - après un choix manuel, les blocs quittés restent sur le disque jusqu'au changement de chaîne ou au

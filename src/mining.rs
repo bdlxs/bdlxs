@@ -594,6 +594,8 @@ pub(crate) fn dispatch_rpc(
                 "final_height": last.map(|_| n.tree.final_height()),
                 // Vrai : pas de minage avant de l'avoir retrouvé.
                 "waiting_for_final": last.is_some_and(|h| !n.tree.is_active(&h)),
+                // Vrai : nœud neuf devant deux longues chaînes, à vérifier.
+                "conflict": n.finality.in_doubt(&n.tree),
                 "chosen": n.tree.chosen().map(|h| internal_to_hex(&h)),
                 "chains": n.tree.tips(max).into_iter().map(|t| json!({
                     "hash": internal_to_hex(&t.hash),

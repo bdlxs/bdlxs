@@ -152,6 +152,8 @@ pub struct Protocol {
     /// nombre est à jour (une de moins par minute). Survit à une reconnexion.
     odd_txs: HashMap<IpAddr, (u32, Instant)>,
     peers: HashMap<PeerId, PeerInfo>,
+    /// Pairs donnés par `--peer`.
+    pub trusted: Vec<IpAddr>,
     pub book: AddrBook,
     listen: Option<SocketAddr>,
     nonce: u64,
@@ -211,6 +213,7 @@ impl Protocol {
         Protocol {
             odd_txs: HashMap::new(),
             peers: HashMap::new(),
+            trusted: Vec::new(),
             book,
             listen,
             nonce: random_nonce(),
@@ -1044,6 +1047,27 @@ impl Protocol {
         *count
     }
 
+    /// Assez bien relié pour rendre des blocs définitifs : un pair donné par `--peer` ou de la
+    /// maison, sinon deux pairs que ce nœud a appelés, dans des réseaux différents. Un inconnu qui
+    /// se connecte ici ne prouve rien, ni un pair qui suit une autre chaîne.
+    ///
+    /// Une chaîne plus lourde annoncée sans ses blocs n'y change rien exprès : la retenir suffirait
+    /// à suspendre la protection aussi longtemps que voulu.
+    fn well_connected(&self, n: &LocalNode) -> bool {
+        let mut groups = HashSet::new();
+        self.peers
+            .values()
+            .filter(|p| p.handshake_done && !p.closing)
+            .filter(|p| p.last_known.is_none_or(|h| n.tree.is_active(&h)))
+            .any(|p| {
+                let ip = p.addr.ip().to_canonical();
+                if self.trusted.contains(&ip) || crate::addrbook::is_local(&ip) {
+                    return true;
+                }
+                !p.inbound && groups.insert(crate::addrbook::group(&ip)) && groups.len() >= 2
+            })
+    }
+
     /// Tenue périodique : délais de poignée de main, silence, ping, blocs en retard
     /// (redemandés à d'autres pairs).
     pub fn on_tick(&mut self, node: &Mutex<LocalNode>, now: Instant) -> Vec<Action> {
@@ -1076,7 +1100,7 @@ impl Protocol {
             }
         }
         let mut n = node.lock().unwrap();
-        let connected = self.peers.values().any(|p| p.handshake_done && !p.closing);
+        let connected = self.well_connected(&n);
         let LocalNode { finality, tree, .. } = &mut *n;
         finality.tick(tree, now, connected);
         for (id, p) in self.peers.iter_mut() {
@@ -2080,6 +2104,62 @@ mod tests {
             a.proto.on_message(&a.node, id, NetMsg::Verack, t);
             a.proto.on_message(&a.node, id, NetMsg::Headers(vec![]), t);
             assert_eq!(a.node.lock().unwrap().waiting_for_peers(), inbound);
+        }
+    }
+
+    #[test]
+    fn strangers_alone_do_not_make_blocks_final() {
+        // (adresse, entrant) des pairs présents, `--peer`, assez bien relié.
+        let cases: [(&[(&str, bool)], &str, bool); 9] = [
+            (&[], "", false),
+            (
+                &[("203.0.113.1:5000", true), ("8.8.8.8:5000", true)],
+                "",
+                false,
+            ),
+            (&[("203.0.113.1:5000", false)], "", false),
+            (
+                &[("203.0.113.1:5000", false), ("203.0.9.1:5000", false)],
+                "",
+                false,
+            ),
+            (
+                &[("203.0.113.1:5000", false), ("8.8.8.8:5000", true)],
+                "",
+                false,
+            ),
+            (
+                &[("203.0.113.1:5000", false), ("8.8.8.8:5000", false)],
+                "",
+                true,
+            ),
+            (&[("203.0.113.1:5000", false)], "203.0.113.1", true),
+            (&[("[::ffff:203.0.113.1]:5000", false)], "203.0.113.1", true),
+            (&[("192.168.1.9:5000", true)], "", true),
+        ];
+        for (i, (peers, trusted, want)) in cases.into_iter().enumerate() {
+            let mut a = side(&format!("linked{i}"), 3);
+            a.proto.trusted = trusted.parse().into_iter().collect();
+            let t = Instant::now();
+            for (id, (at, inbound)) in peers.iter().enumerate() {
+                let id = id as PeerId;
+                a.proto.on_connected(&a.node, id, addr(at), *inbound, t);
+                let early = a.proto.well_connected(&a.node.lock().unwrap());
+                assert!(!early || id > 0, "pas avant la présentation");
+                a.proto.on_message(&a.node, id, version(id + 1), t);
+                a.proto.on_message(&a.node, id, NetMsg::Verack, t);
+            }
+            let n = a.node.lock().unwrap();
+            assert_eq!(a.proto.well_connected(&n), want, "cas {i}");
+            // Tous sur une autre chaîne : ils ne confirment rien.
+            for p in a.proto.peers.values_mut() {
+                p.last_known = Some([7; 32]);
+            }
+            assert!(!a.proto.well_connected(&n), "cas {i}, autre chaîne");
+            for p in a.proto.peers.values_mut() {
+                p.last_known = Some(n.tree.active_tip());
+            }
+            assert_eq!(a.proto.well_connected(&n), want, "cas {i}, même chaîne");
         }
     }
 

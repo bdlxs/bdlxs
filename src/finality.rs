@@ -1,10 +1,11 @@
-//! Protection contre une chaîne publiée tard (à l'essai en regtest) : un bloc de la chaîne active
+//! Protection contre une chaîne publiée tard : un bloc de la chaîne active
 //! devient définitif quand ce nœud l'a depuis `params::max_split()` secondes. Une branche qui ne
 //! le contient pas est alors refusée, quel que soit son travail. Ce n'est pas une règle de
 //! validité : chaque nœud se fie à ce qu'il a vu, jamais aux dates des blocs.
 //!
-//! Seul compte le temps passé avec un pair connecté : un nœud isolé ne fige rien, et rejoint les
-//! autres à son retour. Ce temps et l'arrivée des blocs récents sont gardés au redémarrage.
+//! Seul compte le temps passé bien relié (`Protocol::well_connected`) : un nœud isolé ne fige
+//! rien, et rejoint les autres à son retour. Un nœud neuf qui connaît deux longues chaînes ne fige
+//! rien non plus : il n'a rien vu en direct, son utilisateur doit vérifier. Ce temps et l'arrivée des blocs récents sont gardés au redémarrage.
 //!
 //! `choosechain` passe outre, à la main : le nœud garde sa chaîne, et mine dessus, jusqu'à avoir
 //! tous les blocs de la chaîne choisie.
@@ -23,6 +24,10 @@ const MAX_STEP: Duration = Duration::from_secs(60);
 const SAVE_EVERY: Duration = Duration::from_secs(60);
 /// Rappel au plus à ce rythme tant que le bloc définitif manque.
 const REMIND_EVERY: Duration = Duration::from_secs(600);
+/// Une autre chaîne de cette longueur n'est pas un simple bloc orphelin.
+const RIVAL_BLOCKS: u32 = 10;
+/// La recherche parcourt tout l'arbre : au plus à ce rythme.
+const RIVAL_EVERY: Duration = Duration::from_secs(30);
 
 pub struct Finality {
     file: PathBuf,
@@ -36,6 +41,9 @@ pub struct Finality {
     last_save: Option<Instant>,
     write_failed: bool,
     last_reminder: Option<Instant>,
+    /// Nœud sans bloc définitif qui connaît une autre longue chaîne, et dernière recherche.
+    doubt: bool,
+    last_doubt: Option<Instant>,
     /// Appelé par `choosechain` entre l'écriture du choix et le changement de chaîne.
     #[cfg(test)]
     pub(crate) before_switch: Option<Box<dyn Fn() + Send>>,
@@ -53,6 +61,8 @@ impl Finality {
             last_save: None,
             write_failed: false,
             last_reminder: None,
+            doubt: false,
+            last_doubt: None,
             #[cfg(test)]
             before_switch: None,
         };
@@ -125,7 +135,8 @@ impl Finality {
             .last
             .map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
         self.last = Some(now);
-        if connected {
+        self.look_for_rival(tree, now);
+        if connected && !self.doubt {
             self.clock = self.clock.saturating_add(step.min(MAX_STEP));
         }
         while self.seen.back().is_some_and(|(h, _)| !tree.is_active(h)) {
@@ -167,11 +178,68 @@ impl Finality {
         }
     }
 
+    pub fn in_doubt(&self, tree: &HeaderTree) -> bool {
+        self.doubt && tree.final_block().is_none()
+    }
+
+    fn look_for_rival(&mut self, tree: &HeaderTree, now: Instant) {
+        if tree.final_block().is_some() {
+            self.doubt = false;
+            return;
+        }
+        let recent =
+            |t: Option<Instant>, d| t.is_some_and(|t| now.saturating_duration_since(t) < d);
+        if recent(self.last_doubt, RIVAL_EVERY) {
+            return;
+        }
+        self.last_doubt = Some(now);
+        let rival = tree.rival(RIVAL_BLOCKS);
+        self.doubt = rival.is_some();
+        if let Some(r) = rival.filter(|_| !recent(self.last_reminder, REMIND_EVERY)) {
+            self.last_reminder = Some(now);
+            eprintln!(
+                "ATTENTION : deux chaînes se contredisent depuis le bloc {}, et ce nœud est trop neuf \
+                 pour savoir laquelle est la bonne. Ne pas miner ni accepter de paiement avant \
+                 d'avoir comparé `monnaie chain list` avec un nœud de confiance, puis lancé \
+                 `monnaie chain choose` avec la bonne chaîne",
+                r.fork_height
+            );
+        }
+    }
+
+    /// Bloc donné par l'utilisateur (`--trusted-block`) : la chaîne devra le contenir, comme s'il
+    /// était déjà définitif. Tant qu'il manque, le nœud ne mine pas.
+    pub fn trust(
+        &mut self,
+        tree: &mut HeaderTree,
+        height: u32,
+        hash: Hash256,
+    ) -> Result<(), String> {
+        match tree.active_hash_at(height) {
+            Some(h) if h == hash => tree.raise_final(&hash),
+            Some(_) => {
+                return Err(format!(
+                    "ce nœud suit une chaîne qui ne contient pas le bloc de confiance {height} : \
+                     vérifier son empreinte, puis `monnaie chain choose`, ou repartir d'un dossier \
+                     neuf (garder wallet.json)"
+                ))
+            }
+            None => {
+                let chosen = tree.chosen();
+                tree.restore_final(Some((hash, height)), chosen);
+            }
+        }
+        self.save(tree)
+            .map_err(|e| format!("{} : {e}", self.file.display()))
+    }
+
     /// Signale que le bloc définitif manque (données plus anciennes que `final`, changement de
     /// chaîne interrompu), et comment en sortir s'il ne revient pas.
     fn remind(&mut self, tree: &HeaderTree, now: Instant) {
         let Some(last) = tree.final_block().filter(|h| !tree.is_active(h)) else {
-            self.last_reminder = None;
+            if !self.doubt {
+                self.last_reminder = None;
+            }
             return;
         };
         let recent = |t: Instant| now.saturating_duration_since(t) < REMIND_EVERY;
@@ -275,6 +343,59 @@ mod tests {
             assert_eq!(n.tree.best_tip(), want);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn new_node_facing_two_long_chains_waits_for_its_user() {
+        let dir = temp_dir("final-doubt");
+        let mut n = open_node(&dir).unwrap();
+        let mut t = Instant::now();
+        // Chaîne pas encore téléchargée, puis petit orphelin : rien d'anormal.
+        heads(&mut n, g(), 15, 4);
+        wait(&mut n, &mut t, 1, true);
+        assert!(!n.finality.in_doubt(&n.tree));
+        let heavy = rival(&mut n, g(), 20);
+        let short = heads(&mut n, g(), 9, 5);
+        n.tree.mark_invalid(&n.tree.rival(10).unwrap().hash.clone());
+        wait(&mut n, &mut t, 1, true);
+        assert!(!n.finality.in_doubt(&n.tree));
+        // Un bloc de plus : la contradiction est là, plus rien ne se fige.
+        heads(&mut n, short[8].header.hash(), 1, 5);
+        wait(&mut n, &mut t, 600, true);
+        assert!(n.finality.in_doubt(&n.tree));
+        assert_eq!(n.tree.final_block(), None);
+        // L'utilisateur tranche, ici pour la chaîne déjà suivie.
+        assert!(n.tree.choose(&heavy));
+        assert_eq!(n.tree.final_block(), Some(heavy));
+        wait(&mut n, &mut t, 1, true);
+        assert!(!n.finality.in_doubt(&n.tree));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trusted_block_decides_between_two_chains() {
+        let dir = temp_dir("final-trust");
+        let mut n = open_node(&dir).unwrap();
+        let good = heads(&mut n, g(), 5, 1);
+        let last = good[4].header.hash();
+        n.finality.trust(&mut n.tree, 5, last).unwrap();
+        // La chaîne plus lourde arrive entière la première : elle est refusée.
+        for b in heads(&mut n, g(), 8, 9) {
+            let _ = add_block(&mut n, b);
+        }
+        assert!(n.tree.height_of(&n.tree.active_tip()) < Some(5));
+        for b in good {
+            add_block(&mut n, b).unwrap();
+        }
+        assert_eq!(n.tree.active_tip(), last);
+        drop(n);
+        // Même commande au démarrage suivant ; un autre bloc est refusé sans rien changer.
+        let mut n = open_node(&dir).unwrap();
+        n.finality.trust(&mut n.tree, 5, last).unwrap();
+        let err = n.finality.trust(&mut n.tree, 5, [7; 32]).unwrap_err();
+        assert!(err.contains("bloc de confiance 5"), "{err}");
+        assert_eq!(n.tree.final_block(), Some(last));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -36,6 +36,18 @@ Remplacez `ADRESSE_DU_NOEUD` par l'adresse qu'on vous a donnée :
 ./target/release/monnaie --node --peer ADRESSE_DU_NOEUD:39735
 ```
 
+Mieux, au premier lancement : ajoutez un bloc récent, donné par quelqu'un de confiance (hauteur, deux
+points, empreinte). Votre nœud ne pourra pas être trompé par une fausse chaîne :
+
+```sh
+./target/release/monnaie --node --peer ADRESSE_DU_NOEUD:39735 --trusted-block HAUTEUR:EMPREINTE
+```
+
+Pour en donner un à votre tour : `./target/release/monnaie chain list`, lignes `final_height` et `final`.
+
+Si le nœud écrit « deux chaînes se contredisent », ne minez pas et n'acceptez aucun paiement avant d'avoir
+demandé laquelle est la bonne.
+
 Des lignes `nouvelle pointe : hauteur …` défilent : le nœud rattrape la chaîne. Laissez ce terminal
 ouvert. **Ctrl+C** arrête le nœud ; la même commande le relance là où il en était.
 

@@ -298,7 +298,7 @@ impl HeaderTree {
 
     /// Choix manuel : la chaîne devra contenir `hash`, même avec moins de travail, dès que ses
     /// blocs sont là (voir `chainstate`). Un bloc de la chaîne active annule un choix en attente,
-    /// et ne change rien d'autre. Faux : bloc inconnu ou invalide.
+    /// et devient définitif si aucun ne l'est encore. Faux : bloc inconnu ou invalide.
     pub fn choose(&mut self, hash: &Hash256) -> bool {
         if self.entries.get(hash).is_none_or(|e| e.invalid) {
             return false;
@@ -309,8 +309,8 @@ impl HeaderTree {
             return true;
         }
         self.chosen = None;
-        if self.last_final.is_some_and(|f| !self.is_active(&f)) {
-            self.set_final(*hash); // changement interrompu : on reste ici
+        if self.last_final.is_none_or(|f| !self.is_active(&f)) {
+            self.set_final(*hash); // nœud neuf, ou changement interrompu : on reste ici
             self.choose_best();
         }
         true
@@ -328,6 +328,14 @@ impl HeaderTree {
             self.set_final(c);
         }
         self.choose_best();
+    }
+
+    /// Autre chaîne connue qui a au moins `min` blocs depuis la séparation : la plus lourde. La
+    /// suite de la chaîne active, pas encore téléchargée, n'en est pas une.
+    pub fn rival(&self, min: u32) -> Option<ChainTip> {
+        let here = self.entries[&self.active_tip()].height;
+        let long = |t: &ChainTip| t.fork_height < here && t.height - t.fork_height >= min;
+        self.tips(usize::MAX).into_iter().skip(1).find(long)
     }
 
     /// Bouts des branches connues, la chaîne active puis les autres, par travail décroissant. Une
