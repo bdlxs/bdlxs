@@ -378,8 +378,7 @@ pub fn template_to_json(t: &BlockTemplate) -> Value {
     obj
 }
 
-pub fn serve_rpc(addr: &str, node: Arc<Mutex<LocalNode>>) -> std::io::Result<()> {
-    let listener = TcpListener::bind(addr)?;
+pub fn serve_rpc(listener: TcpListener, node: Arc<Mutex<LocalNode>>) {
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         let node = Arc::clone(&node);
@@ -387,7 +386,6 @@ pub fn serve_rpc(addr: &str, node: Arc<Mutex<LocalNode>>) -> std::io::Result<()>
             let _ = handle_rpc_conn(stream, node);
         });
     }
-    Ok(())
 }
 
 pub(crate) fn handle_rpc_conn(

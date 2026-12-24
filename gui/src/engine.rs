@@ -1009,8 +1009,8 @@ pub(crate) mod tests {
         let port = 21_000 + std::process::id() % 10_000 + PORT.fetch_add(1, Ordering::Relaxed);
         let addr = format!("127.0.0.1:{port}");
         let node = Arc::new(Mutex::new(monnaie::node::open_node(dir).unwrap()));
-        let listen = addr.clone();
-        std::thread::spawn(move || monnaie::mining::serve_rpc(&listen, node).unwrap());
+        let listener = std::net::TcpListener::bind(&addr).unwrap();
+        std::thread::spawn(move || monnaie::mining::serve_rpc(listener, node));
         for _ in 0..100 {
             if std::net::TcpStream::connect(&addr).is_ok() {
                 return addr;

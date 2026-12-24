@@ -80,14 +80,6 @@ fn run_node(a: NodeArgs) {
             std::process::exit(1);
         }
     }
-    if let Some(l) = &a.rpc_listen {
-        // Ces commandes n'ont pas de mot de passe : jamais ouvertes aux autres machines.
-        let here = l.to_socket_addrs();
-        if !here.is_ok_and(|mut all| all.all(|x| x.ip().is_loopback())) {
-            eprintln!("--rpc-listen : 127.0.0.1:PORT attendu, ces commandes ne s'ouvrent pas aux autres machines");
-            std::process::exit(1);
-        }
-    }
     let stratum = a.listen.clone().map(|listen| {
         let payout_script = a
             .payout

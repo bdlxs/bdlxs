@@ -10,7 +10,7 @@ use crate::pool::{start_stratum, PoolConfig, PoolState};
 use crate::store::{BlockStore, HeaderSink, HeaderStore, UndoStore};
 use crate::utxo_db::UtxoDb;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -204,8 +204,19 @@ pub fn run(cfg: NodeConfig) -> Result<(), String> {
     run_with(cfg, |_| {})
 }
 
+/// Porte des commandes du nœud. Elles n'ont pas de mot de passe : jamais ouvertes aux autres machines.
+fn rpc_listener(addr: &str) -> Result<TcpListener, String> {
+    let failed = |e: std::io::Error| format!("RPC {addr} : {e}");
+    let all: Vec<SocketAddr> = addr.to_socket_addrs().map_err(failed)?.collect();
+    if all.is_empty() || !all.iter().all(|a| a.ip().is_loopback()) {
+        return Err("--rpc-listen : 127.0.0.1:PORT attendu, ces commandes ne s'ouvrent pas aux autres machines".into());
+    }
+    TcpListener::bind(&all[..]).map_err(failed)
+}
+
 /// Comme `run` ; `ready` reçoit le nœud une fois ouvert, avant le réseau.
 pub fn run_with(cfg: NodeConfig, ready: impl FnOnce(&Arc<Mutex<LocalNode>>)) -> Result<(), String> {
+    let rpc = rpc_listener(&cfg.rpc_listen)?;
     let mut opened = open_node(&cfg.data_dir)?;
     opened.solo =
         cfg.peers.is_empty() && cfg.seeds.is_empty() && cfg.listen.is_none() && cfg.relay.is_none();
@@ -226,22 +237,14 @@ pub fn run_with(cfg: NodeConfig, ready: impl FnOnce(&Arc<Mutex<LocalNode>>)) -> 
     let solo = opened.solo;
     let node = Arc::new(Mutex::new(opened));
 
-    let rpc_addr = cfg.rpc_listen.clone();
     let rpc_node = Arc::clone(&node);
-    let rpc_listener_ok =
-        std::net::TcpListener::bind(&rpc_addr).map_err(|e| format!("RPC {rpc_addr} : {e}"))?;
-    drop(rpc_listener_ok);
     if crate::params::max_split().is_some() {
         match crate::rpcauth::create(&cfg.data_dir) {
             Ok(p) => node.lock().unwrap().rpc_password = Some(p),
             Err(e) => eprintln!("ATTENTION : choix manuel de chaîne impossible : {e}"),
         }
     }
-    std::thread::spawn(move || {
-        if let Err(e) = serve_rpc(&rpc_addr, rpc_node) {
-            eprintln!("serveur RPC : {e}");
-        }
-    });
+    std::thread::spawn(move || serve_rpc(rpc, rpc_node));
     eprintln!("RPC à l'écoute sur {}", cfg.rpc_listen);
 
     if let Some(pool_cfg) = cfg.stratum {
@@ -746,6 +749,14 @@ mod tests {
             "{err}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commands_are_never_opened_to_other_machines() {
+        for bad in ["0.0.0.0:0", "[::]:0", "192.0.2.1:0", ""] {
+            assert!(rpc_listener(bad).is_err(), "{bad}");
+        }
+        assert!(rpc_listener("127.0.0.1:0").is_ok());
     }
 
     #[test]
