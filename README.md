@@ -1,9 +1,15 @@
+<img src="gui/assets/bdlxs.png" alt="Logo BDLXS" width="96">
+
 # BDLXS (BXL)
 
-Une monnaie SHA-256d minée par un Bitaxe. Nœud, serveur Stratum solo et portefeuille en ligne
-de commande en Rust, dans un seul programme (`monnaie`).
+Une petite monnaie SHA-256d, que l'on peut miner chez soi avec un Bitaxe. Nœud, serveur Stratum solo et
+portefeuille en ligne de commande en Rust, dans un seul programme (`monnaie`).
 
-> **Mention honnête** : genesis miné le 22 décembre 2026 à 12 h 19 (heure de Paris). Le créateur a miné seul jusqu'à
+> **Expérimental.** BXL n'a aucune valeur et rien ne garantit qu'il en ait un jour. Le code a été écrit avec
+> l'aide d'une IA et aucun humain spécialiste ne l'a encore relu. Le réseau est minuscule : quelqu'un qui loue
+> assez de puissance peut annuler des paiements récents (attaque à 51 %). N'y mettez pas d'argent.
+
+> **Origine** : genesis miné le 22 décembre 2026 à 12 h 19 (heure de Paris). Le créateur a miné seul jusqu'à
 > l'ouverture du réseau. Aucune pièce n'a été créée avant le genesis : la coinbase de chaque
 > bloc ne peut pas dépasser la récompense plus les frais.
 
@@ -14,7 +20,8 @@ de commande en Rust, dans un seul programme (`monnaie`).
 [Résistance à la centralisation](docs/ASIC_RESISTANCE.md) · [Menaces](docs/THREAT_MODEL.md) ·
 [Sécurité](docs/SECURITY_ANALYSIS.md) · [Mesures](docs/BENCHMARKS.md) ·
 [Réseaux de test](docs/TESTNET_PLAN.md) · [Activation](docs/ACTIVATION.md) ·
-[Dossier de relecture](docs/RELECTURE.md) · [Feuille de route](docs/ROADMAP.md)
+[Dossier de relecture](docs/RELECTURE.md) · [Feuille de route](docs/ROADMAP.md) · [Versions](CHANGELOG.md) ·
+[Signaler un défaut](SECURITY.md)
 
 ## Règles de la monnaie
 
@@ -34,8 +41,8 @@ de commande en Rust, dans un seul programme (`monnaie`).
   est un `OP_RETURN`, impossible à dépenser.
 - **Maturité de la coinbase** : 100 blocs.
 - **Soft forks** : BIP34, BIP65, BIP66, BIP68/112/113 et segwit v0 actifs dès le genesis.
-- **Horodatage** : supérieur à la médiane des 11 derniers blocs, au plus 10 minutes dans le
-  futur.
+- **Horodatage dès le bloc 2100** : après le bloc précédent, au plus 2 minutes dans le futur. Avant : après
+  la médiane des 11 derniers blocs, au plus 10 minutes dans le futur.
 - **Adresses** : bech32 `bxl1q…` (P2WPKH, par défaut) ; base58 `N…` (P2PKH) et `W…` (P2SH)
   acceptées.
 
@@ -141,18 +148,21 @@ cd gui && cargo build --release
 
 Le nœud mine seul tant que ni pair (`--peer IP:PORT`) ni écoute (`--listen IP:PORT`) n'est
 donné. Le RPC n'écoute que sur 127.0.0.1. Options : `--datadir`, `--min-diff N` (256 par défaut, plancher du BM1370),
-`--regtest` pour un réseau de test local.
+`--testnet` pour le réseau de test, `--regtest` pour des essais sur une seule machine.
 
 **Ne redirigez jamais le port Stratum sur la box** : le serveur est fait pour le réseau local.
 
 ## Rejoindre le réseau
 
 ```sh
-./target/release/monnaie --node --peer IP_D_UN_NOEUD:39735
+./target/release/monnaie --node --peer IP_D_UN_NOEUD:39735 --trusted-block HAUTEUR:EMPREINTE
 ```
 
+`--trusted-block`, conseillé au premier démarrage, est un bloc récent donné par quelqu'un de confiance : un nœud
+neuf ne peut alors pas être trompé par une fausse chaîne.
+
 Le nœud télécharge et vérifie tous les en-têtes et tous les blocs, puis suit la chaîne de plus
-grand travail cumulé. `--peer` peut être répété ; les adresses apprises des autres nœuds sont
+grand travail cumulé qui contient ses blocs définitifs. `--peer` peut être répété ; les adresses apprises des autres nœuds sont
 gardées dans `<datadir>/peers.dat`, les adresses IP bannies (24 h) dans `banned.dat`. Ajoutez
 `--stratum IP_DU_PC:39737` pour miner : le travail n'est distribué que lorsque le nœud est sur
 la meilleure chaîne connue. Attendez la fin de la synchronisation avant de brancher un mineur.
@@ -162,7 +172,7 @@ limite s'il est neuf (il commencerait sinon une chaîne à part), 10 minutes au 
 des blocs. Sans `--peer`, l'attente est d'une minute au plus si `peers.dat` contient des adresses.
 Ensuite, perdre ses pairs n'arrête pas le minage.
 
-**Gardez l'horloge à l'heure (NTP)** : un bloc daté de plus de 10 minutes dans le futur est
+**Gardez l'horloge à l'heure (NTP)** : un bloc daté de plus de 2 minutes dans le futur est
 refusé, et le nœud n'ajuste jamais son heure d'après le réseau.
 
 ## Ouvrir son nœud
@@ -194,3 +204,7 @@ curl -s http://127.0.0.1:39736 -d '{"id":1,"method":"getpeerinfo","params":[]}'
   adresse
 - Mot de passe : `x` (ignoré)
 - Monnaie : « BDLXS (BXL) » ou « Auto »
+
+## Licence
+
+[MIT](LICENSE). Les exemples de `tests/data` viennent de Bitcoin Core et de Bitcoin Cash Node, aussi sous licence MIT.

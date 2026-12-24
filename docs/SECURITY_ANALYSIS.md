@@ -43,9 +43,10 @@ essais ont échoué à chaque fois, comme il se doit.
    programme jusqu'à sa fermeture. Il faut déjà contrôler la machine pour les lire.
 5. **Stratum V1** ni chiffré ni signé.
 6. **Mises à jour** : pas de version signée ; on fait confiance au dépôt et à la personne qui compile.
-7. **Failles connues des bibliothèques** : versions figées dans `Cargo.lock`, mais pas de contrôle
-   automatique (`cargo audit`).
+7. **Failles connues des bibliothèques** : aucune parmi les 341 versions utilisées, d'après la base OSV le
+   24/12/2026. Ce contrôle n'est pas encore automatique.
+8. **Nœud neuf** : sans bloc de confiance, des pairs qui cachent la bonne chaîne peuvent le tromper.
 
 ## Signaler un défaut
 
-Pas encore d'adresse prévue pour prévenir en privé. À créer avant d'inviter du monde.
+Voir [SECURITY.md](../SECURITY.md).
