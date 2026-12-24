@@ -466,7 +466,7 @@ pub const MAX_GENERATE: u64 = 1_000;
 pub(crate) fn generate_allowed(network: params::Network) -> Result<(), String> {
     match network {
         params::Network::Regtest => Ok(()),
-        params::Network::Main => Err("generate : réservé au regtest".into()),
+        _ => Err("generate : réservé au regtest".into()),
     }
 }
 
@@ -562,7 +562,7 @@ pub(crate) fn dispatch_rpc(
                 Ok(n) => n,
                 Err(_) => {
                     return Ok(json!({
-                        "chain": chain_name(),
+                        "chain": params::chain().network.name(),
                         "blocks": crate::node::utxo_height(),
                         "headers": crate::node::headers_height(),
                         "initialblockdownload": true,
@@ -570,7 +570,7 @@ pub(crate) fn dispatch_rpc(
                 }
             };
             Ok(json!({
-                "chain": chain_name(),
+                "chain": params::chain().network.name(),
                 "blocks": n.utxo.height(),
                 "headers": HeaderSink::height(&n.headers),
                 "bestblockhash": internal_to_hex(&n.utxo.tip()),
@@ -749,13 +749,6 @@ pub(crate) fn dispatch_rpc(
             Ok(Value::Null)
         }
         _ => Err(format!("méthode RPC inconnue : {method}")),
-    }
-}
-
-fn chain_name() -> &'static str {
-    match params::chain().network {
-        params::Network::Main => "main",
-        params::Network::Regtest => "regtest",
     }
 }
 

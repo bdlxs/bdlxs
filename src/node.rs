@@ -26,29 +26,25 @@ pub struct NodeConfig {
     pub stratum: Option<PoolConfig>,
 }
 
-fn network_name() -> &'static str {
-    match crate::params::chain().network {
-        crate::params::Network::Main => "main",
-        crate::params::Network::Regtest => "regtest",
-    }
-}
-
 pub fn open_node(dir: &Path) -> Result<LocalNode, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let net_file = dir.join("network");
     match std::fs::read_to_string(&net_file) {
-        Ok(found) if found.trim() == network_name() => {}
+        Ok(found) if found.trim() == crate::params::chain().network.name() => {}
         Ok(found) => {
             return Err(format!(
                 "{} : dossier de données d'un autre réseau ({}, attendu {})",
                 dir.display(),
                 found.trim(),
-                network_name()
+                crate::params::chain().network.name()
             ))
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            std::fs::write(&net_file, format!("{}\n", network_name()))
-                .map_err(|e| format!("{} : {e}", net_file.display()))?;
+            std::fs::write(
+                &net_file,
+                format!("{}\n", crate::params::chain().network.name()),
+            )
+            .map_err(|e| format!("{} : {e}", net_file.display()))?;
         }
         Err(e) => return Err(format!("{} : {e}", net_file.display())),
     }
@@ -98,7 +94,7 @@ fn check_asert_history(headers: &mut HeaderStore) -> Result<(), String> {
     use crate::pow::HeaderHistory;
     let first = match crate::params::chain().network {
         crate::params::Network::Regtest => 1,
-        crate::params::Network::Main => match crate::params::asert_height() {
+        _ => match crate::params::asert_height() {
             Some(activation) => activation,
             None => return Ok(()),
         },

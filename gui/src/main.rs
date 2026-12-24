@@ -10,31 +10,35 @@ use monnaie::rpc_client::{RpcClient, RpcConfig};
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 
-const USAGE: &str = "usage : bdlxs-wallet [--datadir DOSSIER] [--rpc IP:PORT] [--regtest]";
+const USAGE: &str = "usage : bdlxs-wallet [--datadir DOSSIER] [--rpc IP:PORT] [--testnet|--regtest]";
 
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Config, String> {
     let (mut datadir, mut rpc_addr) = (None, None);
     let mut network = Network::Main;
     let mut args = args;
     while let Some(a) = args.next() {
+        if let Some(n) = Network::from_flag(&a) {
+            network = n;
+            continue;
+        }
         let mut value = || args.next().ok_or(format!("{a} attend une valeur\n{USAGE}"));
         match a.as_str() {
             "--datadir" => datadir = Some(PathBuf::from(value()?)),
             "--rpc" => rpc_addr = Some(value()?),
-            "--regtest" => network = Network::Regtest,
             _ => return Err(USAGE.into()),
         }
     }
     params::select(network);
     let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME absent : donnez --datadir")?);
-    let (name, folder) = match network {
-        Network::Main => ("main", ".bdlxs"),
-        Network::Regtest => ("regtest", ".bdlxs-regtest"),
+    let folder = match network {
+        Network::Main => ".bdlxs",
+        Network::Testnet => ".bdlxs-testnet",
+        Network::Regtest => ".bdlxs-regtest",
     };
     Ok(Config {
         datadir: datadir.unwrap_or_else(|| home.join(folder)),
         rpc_addr: rpc_addr.unwrap_or_else(|| format!("127.0.0.1:{}", params::chain().rpc_port)),
-        network: name,
+        network: network.name(),
     })
 }
 

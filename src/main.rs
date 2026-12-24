@@ -91,17 +91,17 @@ fn run_node(a: NodeArgs) {
 
 fn usage() -> ! {
     eprintln!(
-        "usage : monnaie --node [--regtest [--asert-height N] [--max-split SECONDES]] [--datadir DOSSIER] [--rpc-listen IP:PORT] \
+        "usage : monnaie --node [--testnet | --regtest [--asert-height N] [--max-split SECONDES]] [--datadir DOSSIER] [--rpc-listen IP:PORT] \
          [--stratum IP:PORT --payout ADRESSE --diff N --min-diff N]\n\
          \x20              [--listen IP:PORT] [--max-inbound N] [--peer IP:PORT]...\n\
-         \x20       monnaie --mine-genesis --main|--regtest --time UNIX --message TEXTE\n\
-         \x20       monnaie wallet new|address|balance|password|send ADRESSE MONTANT [--fee-rate N] [--regtest] [--datadir D] [--rpc IP:PORT]\n\
-         \x20       monnaie chain list | choose HASH [--regtest] [--datadir D] [--rpc IP:PORT]"
+         \x20       monnaie --mine-genesis --main|--testnet|--regtest --time UNIX --message TEXTE\n\
+         \x20       monnaie wallet new|address|balance|password|send ADRESSE MONTANT [--fee-rate N] [--testnet|--regtest] [--datadir D] [--rpc IP:PORT]\n\
+         \x20       monnaie chain list | choose HASH [--testnet|--regtest] [--datadir D] [--rpc IP:PORT]"
     );
     std::process::exit(2)
 }
 
-/// `--mine-genesis --main|--regtest --time UNIX --message TEXTE` : affiche les valeurs du genesis.
+/// `--mine-genesis --main|--testnet|--regtest --time UNIX --message TEXTE` : affiche les valeurs du genesis.
 fn run_mine_genesis(network: params::Network, time: u32, message: &str) {
     let p = params::params_for(network);
     let (time, nonce, hash) = monnaie::genesis::mine_genesis(p, time, message);
@@ -128,9 +128,11 @@ fn client_args(args: Vec<String>) -> ClientArgs {
     let mut words: Vec<String> = Vec::new();
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
+        if let Some(n) = params::Network::from_flag(&a) {
+            network = n;
+            continue;
+        }
         match a.as_str() {
-            "--regtest" => network = params::Network::Regtest,
-            "--main" => network = params::Network::Main,
             "--datadir" => datadir = it.next(),
             "--rpc" => rpc_addr = it.next(),
             _ => words.push(a),
@@ -145,7 +147,7 @@ fn client_args(args: Vec<String>) -> ClientArgs {
     }
 }
 
-/// `monnaie chain list | choose HASH [--regtest] [--datadir DOSSIER] [--rpc IP:PORT]`
+/// `monnaie chain list | choose HASH [--testnet|--regtest] [--datadir DOSSIER] [--rpc IP:PORT]`
 fn run_chain(args: Vec<String>) -> ! {
     let a = client_args(args);
     let words: Vec<&str> = a.words.iter().map(String::as_str).collect();
@@ -175,13 +177,9 @@ fn run_chain(args: Vec<String>) -> ! {
     }
 }
 
-/// `monnaie wallet COMMANDE... [--regtest] [--datadir DOSSIER] [--rpc IP:PORT]`
+/// `monnaie wallet COMMANDE... [--testnet|--regtest] [--datadir DOSSIER] [--rpc IP:PORT]`
 fn run_wallet(args: Vec<String>) -> ! {
     let a = client_args(args);
-    let net_name = match a.network {
-        params::Network::Main => "main",
-        params::Network::Regtest => "regtest",
-    };
     let path = a.datadir.join("wallet.json");
     let rpc = monnaie::rpc_client::RpcClient::new(monnaie::rpc_client::RpcConfig {
         addr: a.rpc_addr,
@@ -189,7 +187,7 @@ fn run_wallet(args: Vec<String>) -> ! {
         pass: String::new(),
     });
     let words: Vec<&str> = a.words.iter().map(String::as_str).collect();
-    match monnaie::wallet::run_command(&words, &path, net_name, Some(&rpc)) {
+    match monnaie::wallet::run_command(&words, &path, a.network.name(), Some(&rpc)) {
         Ok(out) => {
             print!("{out}");
             std::process::exit(0)
@@ -218,6 +216,10 @@ fn main() {
     let mut message: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
+        if let Some(n) = params::Network::from_flag(&arg) {
+            network = n;
+            continue;
+        }
         let mut val = |name: &str| {
             args.next().unwrap_or_else(|| {
                 eprintln!("{name} attend une valeur");
@@ -226,8 +228,6 @@ fn main() {
         };
         match arg.as_str() {
             "--node" => a.node = true,
-            "--regtest" => network = params::Network::Regtest,
-            "--main" => network = params::Network::Main,
             "--asert-height" => {
                 asert_height = Some(val("--asert-height").parse().unwrap_or_else(|_| {
                     eprintln!("--asert-height attend une hauteur de bloc");

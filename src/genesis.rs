@@ -185,6 +185,11 @@ mod tests {
             );
             assert!(g.header.check_pow());
         }
-        assert!(check_genesis_published(params_for(Network::Regtest)).is_ok());
+        for n in [Network::Testnet, Network::Regtest] {
+            let p = params_for(n);
+            assert!(check_genesis_published(p).is_ok());
+            let root = genesis_block(p).header.merkle_root;
+            assert_eq!(internal_to_hex(&root), p.genesis_merkle_root);
+        }
     }
 }

@@ -1,4 +1,4 @@
-//! Paramètres de chaîne : réseau principal et regtest (tests locaux).
+//! Paramètres de chaîne : réseau principal, réseau de test (`--testnet`) et regtest (tests locaux).
 //! Les valeurs marquées « À CHOISIR » sont provisoires et seront figées avant le minage
 //! du genesis principal.
 
@@ -7,7 +7,25 @@ use std::sync::OnceLock;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Network {
     Main,
+    Testnet,
     Regtest,
+}
+
+impl Network {
+    pub fn name(self) -> &'static str {
+        match self {
+            Network::Main => "main",
+            Network::Testnet => "testnet",
+            Network::Regtest => "regtest",
+        }
+    }
+
+    /// Réseau demandé par l'option `--main`, `--testnet` ou `--regtest`.
+    pub fn from_flag(flag: &str) -> Option<Network> {
+        [Network::Main, Network::Testnet, Network::Regtest]
+            .into_iter()
+            .find(|n| flag.strip_prefix("--") == Some(n.name()))
+    }
 }
 
 #[derive(Debug)]
@@ -34,6 +52,10 @@ pub struct ChainParams {
     pub genesis_merkle_root: &'static str,
     /// Hash du genesis (big-endian, forme affichée) ; vide tant qu'il n'est pas miné.
     pub genesis_hash: &'static str,
+    /// Premier bloc soumis à ASERT + secours ; `None` : jamais.
+    pub asert_height: Option<u32>,
+    /// Délai (secondes) après lequel un bloc devient définitif ; `None` : jamais.
+    pub max_split: Option<u32>,
 }
 
 static MAIN: ChainParams = ChainParams {
@@ -55,6 +77,35 @@ static MAIN: ChainParams = ChainParams {
     genesis_message: "Euronews 22/12/2026 L'Europe durcit le ton face à la Chine, mais est-elle prête à en payer le prix ?",
     genesis_merkle_root: "0fd032f1886ecde96b8445b13c091f4dc1a1dab9a24440c285abd165aba6f858",
     genesis_hash: "00000000bc5af3eaeb3645bd8112dfcd58c3b6ef57817a5adf18a9829cdd267e",
+    // Règles à l'essai sur le réseau de test : ne rien mettre ici sans l'accord du propriétaire.
+    asert_height: None,
+    max_split: None,
+};
+
+/// Réseau de test : mêmes règles que le réseau principal, puis celles à l'essai. Il part en LWMA
+/// pour essayer aussi le passage de l'une à l'autre.
+static TESTNET: ChainParams = ChainParams {
+    network: Network::Testnet,
+    name: "BDLXS-testnet",
+    ticker: "tBXL",
+    magic: [0xe6, 0x4b, 0x92, 0xc8],
+    p2p_port: 59735,
+    rpc_port: 59736,
+    stratum_port: 59737,
+    pubkey_prefix: 111,
+    script_prefix: 196,
+    bech32_hrp: "tbxl",
+    // Minable avec un processeur : ~2,5 MH/s pour un bloc par minute au départ.
+    pow_limit_bits: 0x1f00ffff,
+    start_bits: 0x1d1ca500,
+    genesis_time: 1798080640,
+    genesis_bits: 0x1f00ffff,
+    genesis_nonce: 84053,
+    genesis_message: "BDLXS testnet 24/12/2026",
+    genesis_merkle_root: "943f1516e3ef39b95cffb6d6411e31063cf08429672a4202914ac46e201a0eb1",
+    genesis_hash: "0000e3187bbdd124de237ec6120fa7c10eaa595485662027180366b73083f2fa",
+    asert_height: Some(300),
+    max_split: Some(7_200),
 };
 
 static REGTEST: ChainParams = ChainParams {
@@ -76,6 +127,8 @@ static REGTEST: ChainParams = ChainParams {
     genesis_message: "regtest",
     genesis_merkle_root: "c2d12c0f3768d4a7c244d41d289ec6632eabee7490441a5fd03e78dc19d8cb4e",
     genesis_hash: "25e5a5f0eceb1de561f1423a51aec14807fbc54fb6d9521ac2ad6729c2290ce8",
+    asert_height: None,
+    max_split: Some(7_200),
 };
 
 static SELECTED: OnceLock<Network> = OnceLock::new();
@@ -89,6 +142,7 @@ pub fn select(network: Network) -> bool {
 pub fn params_for(network: Network) -> &'static ChainParams {
     match network {
         Network::Main => &MAIN,
+        Network::Testnet => &TESTNET,
         Network::Regtest => &REGTEST,
     }
 }
@@ -103,17 +157,13 @@ pub fn chain() -> &'static ChainParams {
     params_for(*SELECTED.get().unwrap_or(&default))
 }
 
-/// Hauteur du premier bloc soumis à ASERT + secours. Règle à l'essai : `None` sur le réseau
-/// principal, quoi qu'il arrive ; en regtest, choisie au démarrage (`--asert-height`).
+/// Hauteur du premier bloc soumis à ASERT + secours. En regtest, `--asert-height` la choisit.
 pub fn asert_height() -> Option<u32> {
     #[cfg(test)]
     if let Some(h) = TEST_ASERT_HEIGHT.with(|c| c.get()) {
         return Some(h);
     }
-    match chain().network {
-        Network::Main => None,
-        Network::Regtest => REGTEST_ASERT_HEIGHT.get().copied(),
-    }
+    REGTEST_ASERT_HEIGHT.get().copied().or(chain().asert_height)
 }
 
 static REGTEST_ASERT_HEIGHT: OnceLock<u32> = OnceLock::new();
@@ -131,12 +181,9 @@ pub fn set_asert_height(height: u32) -> Result<(), &'static str> {
 }
 
 /// Un bloc que ce nœud a depuis ce temps (secondes) devient définitif (voir `finality`). `None` :
-/// jamais. À l'essai : regtest seulement.
+/// jamais. En regtest, `--max-split` le change.
 pub fn max_split() -> Option<u32> {
-    match chain().network {
-        Network::Main => None,
-        Network::Regtest => Some(REGTEST_MAX_SPLIT.get().copied().unwrap_or(7_200)),
-    }
+    REGTEST_MAX_SPLIT.get().copied().or(chain().max_split)
 }
 
 static REGTEST_MAX_SPLIT: OnceLock<u32> = OnceLock::new();
@@ -231,9 +278,16 @@ mod tests {
     fn networks_do_not_collide() {
         let m = params_for(Network::Main);
         let r = params_for(Network::Regtest);
-        assert_ne!(m.magic, r.magic);
-        assert_ne!(m.bech32_hrp, r.bech32_hrp);
-        for p in [m, r] {
+        let t = params_for(Network::Testnet);
+        for (a, b) in [(m, r), (m, t), (r, t)] {
+            assert_ne!(a.magic, b.magic);
+            assert_ne!(a.bech32_hrp, b.bech32_hrp);
+            assert_ne!(a.genesis_hash, b.genesis_hash);
+            assert_ne!(a.p2p_port, b.p2p_port);
+            assert_ne!(a.rpc_port, b.rpc_port);
+            assert_ne!(a.stratum_port, b.stratum_port);
+        }
+        for p in [m, t, r] {
             for (magic, pk, sh, hrp) in [
                 ([0xc7, 0xe4, 0xba, 0xf8], 28u8, 5u8, "lcc"), // Litecoin Cash
                 ([0xf9, 0xbe, 0xb4, 0xd9], 0, 5, "bc"),       // Bitcoin
@@ -255,12 +309,23 @@ mod tests {
         for prefix in [m.pubkey_prefix, m.script_prefix] {
             assert!(!known.contains(&prefix), "préfixe {prefix} déjà utilisé");
         }
-        for (a, b) in [
-            (m.p2p_port, r.p2p_port),
-            (m.rpc_port, r.rpc_port),
-            (m.stratum_port, r.stratum_port),
-        ] {
-            assert_ne!(a, b);
+    }
+
+    #[test]
+    fn rules_on_trial_stay_off_the_main_network() {
+        let m = params_for(Network::Main);
+        assert_eq!((m.asert_height, m.max_split), (None, None));
+        let t = params_for(Network::Testnet);
+        assert_eq!((t.asert_height, t.max_split), (Some(300), Some(7_200)));
+    }
+
+    #[test]
+    fn network_flags() {
+        assert_eq!(Network::from_flag("--main"), Some(Network::Main));
+        assert_eq!(Network::from_flag("--testnet"), Some(Network::Testnet));
+        assert_eq!(Network::from_flag("--regtest"), Some(Network::Regtest));
+        for other in ["main", "--", "--node", "----main"] {
+            assert_eq!(Network::from_flag(other), None);
         }
     }
 
