@@ -1551,6 +1551,26 @@ mod tests {
     }
 
     #[test]
+    fn a_visitors_transaction_takes_no_local_place() {
+        let dir = temp_dir("visitor");
+        let mut n = open_node(&dir).unwrap();
+        n.solo = false;
+        grow(&mut n, g(), 101, 1);
+        let first = Block::parse(&n.blocks.get(1).unwrap().unwrap()).unwrap();
+        let to = crate::address::p2wpkh_script(&[5; 20]);
+        let pay = spend(first.txs[0].txid(), 49 * params::COIN, to);
+        let node = std::sync::Arc::new(std::sync::Mutex::new(n));
+        let sent = serde_json::json!([crate::mining::to_hex(&pay.serialize(true)), "visitor"]);
+        crate::mining::dispatch_rpc("sendrawtransaction", &sent, &node).unwrap();
+        let n = node.lock().unwrap();
+        assert!(n.mempool.contains(&pay.txid()));
+        assert_eq!(n.pending_tx_relay, vec![pay.txid()]);
+        assert!(n.local_txs.is_empty());
+        drop(n);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn local_tx_is_followed_after_its_block_is_removed() {
         let dir = temp_dir("localreorg");
         let mut n = open_node(&dir).unwrap();

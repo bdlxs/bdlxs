@@ -745,12 +745,14 @@ pub(crate) fn dispatch_rpc(
             let txid = mempool
                 .accept_tx(tx.clone(), &mut UtxoReadView(utxo), height, mtp)
                 .map_err(|e| format!("transaction refusée : {e}"))?;
+            // Envoi d'un visiteur du site : transmis, mais pas répété ensuite. Les places sont comptées.
+            let ours = params_val[1] != "visitor";
             if !n.solo {
                 n.pending_tx_relay.push(txid);
-                if n.local_txs.len() >= MAX_LOCAL_TXS {
+                if ours && n.local_txs.len() >= MAX_LOCAL_TXS {
                     n.local_txs.retain(|_, l| l.confirmed.is_none());
                 }
-                if n.local_txs.len() < MAX_LOCAL_TXS {
+                if ours && n.local_txs.len() < MAX_LOCAL_TXS {
                     let l = LocalTx {
                         tx,
                         sent: Instant::now(),

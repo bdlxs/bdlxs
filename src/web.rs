@@ -29,6 +29,8 @@ const MAX_BODY: usize = 512 * 1024;
 /// Ses questions, à part : chacune parcourt toutes les pièces.
 const MAX_WALLET_ASKED: u32 = 6;
 const MAX_WALLET_ASKED_EACH: u32 = 3;
+/// Demandes en cours à la fois : si le nœud est lent, le reste du site garde ses connexions.
+const MAX_WALLET_WAITING: usize = 8;
 /// Blocs par page.
 const PAGE: u32 = 20;
 
@@ -134,6 +136,25 @@ struct Site {
     asking: Mutex<(Instant, HashMap<IpAddr, u32>)>,
     /// La même chose pour le portefeuille en ligne.
     wallets: Mutex<(Instant, HashMap<IpAddr, u32>)>,
+    wallets_waiting: AtomicUsize,
+    wallet_turn: Mutex<()>,
+}
+
+/// Une demande du portefeuille en ligne en cours ; rend sa place en partant.
+struct Place<'a>(&'a AtomicUsize);
+
+impl Place<'_> {
+    fn take(count: &AtomicUsize) -> Option<Place<'_>> {
+        let place = Place(count);
+        // Rendue aussitôt (`Drop`) s'il y en avait déjà trop.
+        (count.fetch_add(1, Ordering::SeqCst) < MAX_WALLET_WAITING).then_some(place)
+    }
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// Compte une question de `visitor` ; faux s'il y en a trop dans la seconde.
@@ -180,7 +201,8 @@ fn wallet_question(body: &[u8]) -> Option<(&'static str, Value)> {
             (fits && scripts.iter().all(ok)).then(|| ("listunspent", json!([scripts])))
         }
         ("sendrawtransaction", [Value::String(tx)]) if hex(tx) => {
-            Some(("sendrawtransaction", json!([tx])))
+            // `visitor` : le nœud la transmet, sans prendre une place des envois de son propriétaire.
+            Some(("sendrawtransaction", json!([tx, "visitor"])))
         }
         _ => None,
     }
@@ -246,11 +268,24 @@ impl Site {
         let Some((method, params)) = wallet_question(body) else {
             return reply("400 Bad Request", "text/plain", "bad request");
         };
-        let mut asked = self.wallets.lock().unwrap();
-        if !allowed(&mut asked, visitor, MAX_WALLET_ASKED_EACH, MAX_WALLET_ASKED) {
+        // Compté avant d'attendre le nœud : s'il est lent, les demandes en trop partent aussitôt.
+        let each = MAX_WALLET_ASKED_EACH;
+        if !allowed(
+            &mut self.wallets.lock().unwrap(),
+            visitor,
+            each,
+            MAX_WALLET_ASKED,
+        ) {
             return busy();
         }
-        match self.rpc.call(method, params) {
+        let Some(_place) = Place::take(&self.wallets_waiting) else {
+            return busy();
+        };
+        // Une seule à la fois devant le nœud.
+        let turn = self.wallet_turn.lock().unwrap();
+        let answer = self.rpc.call(method, params);
+        drop(turn);
+        match answer {
             Ok(v) => reply(
                 "200 OK",
                 "application/json",
@@ -553,6 +588,8 @@ pub fn run(listener: TcpListener, rpc_addr: String, stratum: Option<String>) {
         cache: Mutex::new(HashMap::new()),
         asking: Mutex::new((Instant::now(), HashMap::new())),
         wallets: Mutex::new((Instant::now(), HashMap::new())),
+        wallets_waiting: AtomicUsize::new(0),
+        wallet_turn: Mutex::new(()),
     });
     let open = Arc::new(AtomicUsize::new(0));
     for s in listener.incoming() {
@@ -630,6 +667,18 @@ mod tests {
         ] {
             assert!(!ok(bad.clone()), "{bad}");
         }
+    }
+
+    #[test]
+    fn waiting_places_are_counted_and_given_back() {
+        let count = AtomicUsize::new(0);
+        let all: Vec<_> = (0..MAX_WALLET_WAITING)
+            .map(|_| Place::take(&count).unwrap())
+            .collect();
+        assert!(Place::take(&count).is_none());
+        drop(all);
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        assert!(Place::take(&count).is_some());
     }
 
     #[test]
