@@ -5,7 +5,7 @@ use crate::rpc_client::{RpcClient, RpcConfig};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv6Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -19,8 +19,9 @@ const DEADLINE: Duration = Duration::from_secs(5);
 /// Une réponse sert de nouveau pendant ce temps : le nœud n'est pas dérangé à chaque visite.
 const FRESH: Duration = Duration::from_secs(5);
 const MAX_CACHED: usize = 500;
-/// Questions posées au nœud par seconde au plus, hors page d'accueil.
-const MAX_ASKED: u32 = 10;
+/// Questions posées au nœud par seconde au plus, hors page d'accueil : en tout, et par visiteur.
+const MAX_ASKED: u32 = 20;
+const MAX_ASKED_EACH: u32 = 4;
 /// Blocs par page.
 const PAGE: u32 = 20;
 
@@ -59,12 +60,13 @@ struct Site {
     /// Adresse et port à donner aux mineurs.
     stratum: Option<String>,
     cache: Mutex<HashMap<Question, (Instant, Reply)>>,
-    /// Une seule question à la fois au nœud ; début de la seconde en cours, et questions posées.
-    asking: Mutex<(Instant, u32)>,
+    /// Une seule question à la fois au nœud ; début de la seconde en cours, et questions
+    /// posées depuis par chaque visiteur.
+    asking: Mutex<(Instant, HashMap<IpAddr, u32>)>,
 }
 
 impl Site {
-    fn get(&self, path: &str) -> Reply {
+    fn get(&self, path: &str, visitor: IpAddr) -> Reply {
         match path {
             "/" => return reply("200 OK", "text/html; charset=utf-8", HTML),
             "/pool.js" => return reply("200 OK", "text/javascript; charset=utf-8", SCRIPT),
@@ -85,13 +87,14 @@ impl Site {
         // L'accueil passe toujours : ses deux réponses servent à tous pendant `FRESH`.
         if !matches!(question, Question::Status | Question::Blocks(None)) {
             if asked.0.elapsed() >= Duration::from_secs(1) {
-                *asked = (Instant::now(), 0);
+                *asked = (Instant::now(), HashMap::new());
             }
-            if asked.1 >= MAX_ASKED {
+            let mine = asked.1.get(&visitor).copied().unwrap_or(0);
+            if mine >= MAX_ASKED_EACH || asked.1.values().sum::<u32>() >= MAX_ASKED {
                 let why = json!({ "error": "trop de demandes, réessayez" }).to_string();
                 return reply("503 Service Unavailable", "application/json", why);
             }
-            asked.1 += 1;
+            asked.1.insert(visitor, mine + 1);
         }
         let r = self.ask(&question);
         let mut cache = self.cache.lock().unwrap();
@@ -179,8 +182,23 @@ impl Question {
     }
 }
 
-/// Première ligne d'une demande : (méthode, chemin). Le reste est lu puis ignoré.
-fn read_request(s: &mut TcpStream) -> io::Result<(String, String)> {
+/// Le visiteur : l'adresse donnée par le tunnel Cloudflare s'il est sur cette machine, sinon celle
+/// de la connexion. Une box IPv6 a tout un /64 : elle compte pour une.
+fn visitor(peer: IpAddr, request: &str) -> IpAddr {
+    let named = request.lines().skip(1).find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        let ok = k.eq_ignore_ascii_case("cf-connecting-ip");
+        ok.then(|| v.trim().parse().ok()).flatten()
+    });
+    match named.filter(|_| peer.is_loopback()).unwrap_or(peer) {
+        IpAddr::V6(a) => Ipv6Addr::from_bits(a.to_bits() >> 64 << 64).into(),
+        v4 => v4,
+    }
+}
+
+/// Une demande : (méthode, chemin, visiteur).
+fn read_request(s: &mut TcpStream) -> io::Result<(String, String, IpAddr)> {
+    let peer = s.peer_addr()?.ip();
     let end = Instant::now() + DEADLINE;
     let mut data = Vec::new();
     let mut buf = [0u8; 1024];
@@ -199,16 +217,21 @@ fn read_request(s: &mut TcpStream) -> io::Result<(String, String)> {
     let mut words = text.lines().next().unwrap_or("").split(' ');
     let (method, target) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
     let path = target.split('?').next().unwrap_or("");
-    Ok((method.to_string(), path.to_string()))
+    Ok((method.to_string(), path.to_string(), visitor(peer, &text)))
 }
 
 fn serve(site: &Site, s: &mut TcpStream) -> io::Result<()> {
-    let (method, path) = read_request(s)?;
+    let (method, path, visitor) = read_request(s)?;
     let r = match method.as_str() {
-        "GET" | "HEAD" => site.get(&path),
+        "GET" | "HEAD" => site.get(&path, visitor),
         _ => reply("405 Method Not Allowed", "text/plain", "GET seulement"),
     };
     let api = path.starts_with("/api/");
+    let keep = match (r.status, api) {
+        ("200 OK", true) => "public, max-age=5",
+        ("200 OK", false) => "public, max-age=300",
+        _ => "no-store",
+    };
     let mut out = format!(
         "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\
          Cache-Control: {}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\
@@ -218,11 +241,7 @@ fn serve(site: &Site, s: &mut TcpStream) -> io::Result<()> {
         r.status,
         r.kind,
         r.body.len(),
-        if api {
-            "public, max-age=5"
-        } else {
-            "public, max-age=300"
-        },
+        keep,
         // Données publiques : un autre site peut les lire.
         if api {
             "Access-Control-Allow-Origin: *\r\n"
@@ -260,7 +279,7 @@ pub fn run(listener: TcpListener, rpc_addr: String, stratum: Option<String>) {
         }),
         stratum,
         cache: Mutex::new(HashMap::new()),
-        asking: Mutex::new((Instant::now(), 0)),
+        asking: Mutex::new((Instant::now(), HashMap::new())),
     });
     let open = Arc::new(AtomicUsize::new(0));
     for s in listener.incoming() {
@@ -319,6 +338,24 @@ mod tests {
     }
 
     #[test]
+    fn visitors_are_told_apart_only_by_the_local_tunnel() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let req = |a: &str| format!("GET / HTTP/1.1\r\nCF-Connecting-IP: {a}\r\n\r\n");
+        let home = ip("127.0.0.1");
+        assert_eq!(visitor(home, &req("203.0.113.9")), ip("203.0.113.9"));
+        assert_eq!(
+            visitor(home, &req("2001:db8::1")),
+            visitor(home, &req("2001:db8::2"))
+        );
+        assert_eq!(visitor(home, &req("n'importe")), home);
+        // Venu directement du réseau : il ne choisit pas son nom.
+        assert_eq!(
+            visitor(ip("192.168.1.9"), &req("203.0.113.9")),
+            ip("192.168.1.9")
+        );
+    }
+
+    #[test]
     fn pages_and_blocks_are_served() {
         let dir = temp_dir("web");
         let mut n = crate::node::open_node(&dir).unwrap();
@@ -358,6 +395,17 @@ mod tests {
             .filter(|h| get(&format!("/api/v1/block/{h}")).starts_with("HTTP/1.1 503"))
             .count();
         assert!(refused > 0);
+        // Un visiteur gourmand n'empêche pas les autres de regarder.
+        let ask = |who: &str, h: u32| {
+            let r = format!("GET /api/v1/block/{h} HTTP/1.1\r\nCF-Connecting-IP: {who}\r\n\r\n");
+            fetch(to, &r)
+        };
+        std::thread::sleep(Duration::from_millis(1_100));
+        let greedy: Vec<_> = (2_000..2_008).map(|h| ask("203.0.113.9", h)).collect();
+        assert!(greedy
+            .iter()
+            .any(|r| r.contains("no-store") && r.contains(" 503 ")));
+        assert!(ask("198.51.100.4", 5).starts_with("HTTP/1.1 200"));
         assert!(get("/api/v1/status").starts_with("HTTP/1.1 200"));
         assert!(fetch(to, "POST / HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 405"));
         let huge = format!("GET / HTTP/1.1\r\nX: {}", "a".repeat(2 * MAX_REQUEST));

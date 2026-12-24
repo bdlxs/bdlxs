@@ -1116,15 +1116,23 @@ fn handle_stratum_client(
                     Ok(script) => {
                         let sid = {
                             let mut st = state.lock().unwrap();
-                            // S'identifier de nouveau ne rajeunit pas un mineur sans part.
-                            let old = session_id.and_then(|old| st.sessions.get(&old));
-                            let active = old.map_or(connected, |s| s.active);
+                            // S'identifier de nouveau ne rajeunit pas un mineur sans part, et
+                            // ses parts déjà comptées le restent (même extranonce, même travail).
+                            let old = session_id.and_then(|old| st.sessions.remove(&old));
+                            let (active, shares) = match old {
+                                Some(s) => {
+                                    st.accounting.lock().unwrap().left(&s.worker_name);
+                                    (s.active, s.shares)
+                                }
+                                None => (connected, HashSet::new()),
+                            };
                             st.remove_sessions(&writer);
                             let (w, name) = (Arc::clone(&writer), username.to_string());
                             let sid = st.add_session(w, name, script, connection_extranonce1);
                             st.set_version_mask(sid, version_mask);
                             let session = st.sessions.get_mut(&sid).unwrap();
                             (session.relayed, session.active) = (relayed, active);
+                            session.shares = shares;
                             sid
                         };
                         session_id = Some(sid);
@@ -2112,6 +2120,36 @@ mod tests {
         assert!(read_until(&mut c, |v| v["id"] == 3).is_some());
         assert_eq!(state.lock().unwrap().sessions.len(), 1);
         assert_eq!(seen(), before);
+    }
+
+    #[test]
+    fn a_share_counts_once_even_after_logging_in_again() {
+        let (addr, state) = server_with(true);
+        // Une simple part, jamais un bloc : un bloc donnerait un autre travail.
+        let mut st = state.lock().unwrap();
+        Arc::make_mut(st.current_template.as_mut().unwrap()).target = [0; 32];
+        drop(st);
+        let mut c = login(addr);
+        let user = format!("{}.essai", crate::address::p2wpkh_address(&[7; 20]));
+        let mut results = Vec::new();
+        for id in [10, 20] {
+            let job =
+                read_until(&mut c, |v| v["method"] == "mining.notify").unwrap()["params"].clone();
+            let share = json!([user, job[0], "00000000", job[7], "00000001"]);
+            writeln!(
+                c.get_mut(),
+                "{}",
+                json!({"id": id, "method": "mining.submit", "params": share})
+            )
+            .unwrap();
+            results.push(read_until(&mut c, |v| v["id"] == id).unwrap());
+            let again = json!({"id": id + 1, "method": "mining.authorize", "params": [user, "x"]});
+            writeln!(c.get_mut(), "{again}").unwrap();
+        }
+        assert_eq!(results[0]["result"], true, "{results:?}");
+        assert_eq!(results[1]["error"][0], DUPLICATE_SHARE_CODE, "{results:?}");
+        let stats = state.lock().unwrap().accounting.clone();
+        assert_eq!(stats.lock().unwrap().miners[&user].accepted_shares, 1);
     }
 
     #[test]
