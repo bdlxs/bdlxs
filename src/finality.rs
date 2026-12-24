@@ -7,6 +7,9 @@
 //! rien, et rejoint les autres à son retour. Un nœud neuf qui connaît deux longues chaînes ne fige
 //! rien non plus : il n'a rien vu en direct, son utilisateur doit vérifier. Ce temps et l'arrivée des blocs récents sont gardés au redémarrage.
 //!
+//! Au rythme lent, il faut aussi `Pace::final_depth` blocs au-dessus : sans blocs pendant 2 h, deux
+//! nœuds qui ont un dernier bloc différent figeraient sinon chacun le leur.
+//!
 //! `choosechain` passe outre, à la main : le nœud garde sa chaîne, et mine dessus, jusqu'à avoir
 //! tous les blocs de la chaîne choisie.
 
@@ -150,18 +153,24 @@ impl Finality {
             }
             self.seen.push_back((tip, self.clock));
         }
-        let mut old = None;
-        while let Some((hash, at)) = self.seen.front().copied() {
-            if self.clock.saturating_sub(at) <= Duration::from_secs(max as u64) {
-                break;
-            }
-            old = Some(hash);
-            if self.seen.len() == 1 {
-                break; // la pointe reste connue
-            }
+        let clock = self.clock;
+        let old = |(_, at): &&(Hash256, Duration)| {
+            clock.saturating_sub(*at) > Duration::from_secs(max as u64)
+        };
+        let top = tree.height_of(&tip).unwrap_or(0);
+        let deep = top.saturating_sub(crate::params::pace(top).final_depth);
+        let height = |(hash, _): &(Hash256, Duration)| tree.height_of(hash).unwrap_or(0);
+        // Les blocs encore remplaçables restent connus, même anciens : la chaîne peut y revenir.
+        while self
+            .seen
+            .get(1)
+            .filter(old)
+            .is_some_and(|e| height(e) <= deep)
+        {
             self.seen.pop_front();
         }
-        if let Some(hash) = old {
+        let last = self.seen.iter().take_while(old).last().map(height);
+        if let Some(hash) = last.and_then(|h| tree.active_hash_at(h.min(deep))) {
             tree.raise_final(&hash);
         }
         self.remind(tree, now);
@@ -310,6 +319,7 @@ mod tests {
     use crate::chainstate::{add_block, retry, BlockOutcome, BlockReject};
     use crate::mining::{dispatch_rpc, LocalNode, LocalTemplateSource, TemplateSource};
     use crate::node::open_node;
+    use crate::params;
     use serde_json::json;
     use std::sync::{Arc, Mutex};
 
@@ -353,6 +363,42 @@ mod tests {
             assert_eq!(n.tree.best_tip(), want);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn slow_pace_never_freezes_the_last_blocks() {
+        use crate::chainstate::{add_block, testutil::block_after};
+        params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(3)));
+        params::TEST_SLOW_HEIGHT.with(|c| c.set(Some(5)));
+        let dir = temp_dir("slow-final");
+        let mut n = open_node(&dir).unwrap();
+        let mut t = Instant::now();
+        let mine = |n: &mut LocalNode, from: Hash256, count: usize, tag: u8| {
+            (0..count).fold(from, |tip, _| {
+                let b = block_after(n, &tip, vec![], tag, 600);
+                let hash = b.header.hash();
+                add_block(n, b).unwrap();
+                hash
+            })
+        };
+        let start = n.tree.active_tip();
+        let fork = mine(&mut n, start, 10, 1);
+        wait(&mut n, &mut t, 1, true);
+        // Des heures sans bloc : seul ce qui est 6 blocs plus bas est figé.
+        mine(&mut n, fork, 1, 1);
+        wait(&mut n, &mut t, 300, true);
+        assert_eq!(n.tree.active_final_height(), Some(5));
+        // L'autre dernier bloc, suivi d'un deuxième, passe donc encore.
+        let other = mine(&mut n, fork, 2, 2);
+        assert_eq!(n.tree.active_tip(), other);
+        // 6 blocs de plus d'un coup, pas encore 2 h : rien de neuf n'est figé au-dessus du 10.
+        mine(&mut n, other, 6, 2);
+        wait(&mut n, &mut t, 60, true);
+        assert_eq!(n.tree.active_final_height(), Some(10));
+        wait(&mut n, &mut t, 120, true);
+        assert_eq!(n.tree.active_final_height(), Some(12));
+        drop(n);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

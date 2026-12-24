@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Passage à un bloc toutes les 10 minutes, sur de vrais nœuds regtest."""
+"""Passage à un bloc toutes les 10 minutes, et protection des blocs définitifs, sur de vrais nœuds regtest."""
 
 import subprocess
 import sys
@@ -60,6 +60,19 @@ def main():
             a.start()
             assert height(a) == SLOW + 15
             print("OK  données relues après redémarrage")
+            # Un délai de 3 s au lieu de 2 h : seuls les blocs qui en ont 6 au-dessus sont figés.
+            for n in (a, b):
+                n.stop()
+            e2e_p2p.ASERT += ["--max-split", "3"]
+            a.start()
+            b.start([a])
+            final = rpc(a.rpc_port, "getblockhash", [SLOW + 9])
+            wait("bloc définitif", lambda: a.rpc("getchains")["final"] == final)
+            time.sleep(5)
+            assert a.rpc("getchains")["final"] == final
+            net = a.rpc("getnetworkstats")
+            assert net["final_height"] == SLOW + 9 and net["reward"] == 50 * 10**8, net
+            print("OK  les 6 derniers blocs ne sont jamais figés, 50 BXL par bloc")
             options(None)
             old = Node("ancien", tmp)
             nodes.append(old)

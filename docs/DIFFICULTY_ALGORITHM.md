@@ -39,15 +39,19 @@ réseau principal ni sur le réseau de test : `slow_height` y vaut `None`.
 À partir du bloc `S`, toutes les durées ci-dessus sont 10 fois plus longues : 600 s par bloc, demi-vie de 10 h,
 secours après 3 h 20 puis toutes les 1 h 40. L'horaire repart du bloc `S - 1`, avec la cible qu'ASERT donnait au
 bloc `S`, divisée par 10. Pour le bloc `S` seulement, la hausse limitée compare à la cible du parent divisée par
-10 : le changement se fait donc en un bloc. Les dates (point 6), la récompense, le nombre de blocs entre deux
-moitiés, les 100 blocs d'attente d'une récompense et la protection de 2 h ne changent pas.
+10 : le changement se fait donc en un bloc. Les dates (point 6) et les 100 blocs d'attente d'une récompense ne
+changent pas.
+
+**Monnaie** : 50 BXL par bloc, et le compte des moitiés repart du bloc `S`, tous les 210 240 blocs : toujours 4 ans.
+Le total baisse : environ 21 millions, plus ce qui est créé avant `S`, au lieu de 210 millions.
+
+**Blocs définitifs** : 2 h ne suffisent plus, il faut aussi 6 blocs au-dessus. Le secours commence après 3 h 20 :
+sans cette deuxième condition, deux nœuds avec un dernier bloc différent pendant 2 h sans bloc figeraient chacun le
+leur et resteraient séparés. Prix à payer : quand les blocs tardent, les 6 derniers peuvent encore être remplacés
+après 2 h.
 
 Conséquences :
 
-- la récompense est divisée par deux tous les 40 ans environ au lieu de 4, et le total final reste le même ;
-- la protection de 2 h couvre environ 12 blocs au lieu de 120, et le secours commence maintenant après elle : si
-  les blocs tardent plus de 2 h pendant que deux nœuds ont un dernier bloc différent, chacun fige le sien et il
-  faut choisir à la main. À régler avant toute activation ;
 - si presque toute la puissance part, la reprise est 10 fois plus lente (11 h sans bloc dans la simulation) ;
 - un nœud pas mis à jour bannit les nœuds à jour (`bad-diffbits`) et reste à part.
 

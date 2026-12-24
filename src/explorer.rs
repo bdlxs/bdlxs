@@ -114,34 +114,10 @@ pub fn network(n: &mut LocalNode) -> Result<Value, String> {
         "chain": crate::params::chain().network.name(),
         "height": tip, "hash": internal_to_hex(&last.hash()), "time": last.time,
         "difficulty": network_difficulty(last.bits), "hashrate": work, "spacing": spacing,
-        "reward": crate::params::block_subsidy(tip + 1), "supply": supply(tip),
+        "reward": crate::params::block_subsidy(tip + 1), "supply": crate::params::supply(tip),
         "waiting_txs": n.mempool.len(),
         "final_height": n.tree.active_final_height(),
         "undone": n.undone.filter(|(_, t)| crate::consensus::now().saturating_sub(*t) < UNDONE_FOR)
             .map(|(blocks, time)| json!({ "blocks": blocks, "time": time })),
     }))
-}
-
-/// Pièces créées au plus jusqu'à cette hauteur ; celles du genesis sont impossibles à dépenser.
-fn supply(tip: u32) -> i64 {
-    let era = crate::params::HALVING_INTERVAL;
-    let whole: i64 = (0..tip / era)
-        .map(|e| crate::params::block_subsidy(e * era) * era as i64)
-        .sum();
-    let rest = (tip % era + 1) as i64 * crate::params::block_subsidy(tip);
-    whole + rest - crate::params::block_subsidy(0)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn supply_follows_the_halvings() {
-        let coin = crate::params::COIN;
-        let era = crate::params::HALVING_INTERVAL;
-        assert_eq!(supply(0), 0);
-        assert_eq!(supply(3), 150 * coin);
-        assert_eq!(supply(era), (50 * (era as i64 - 1) + 25) * coin);
-    }
 }
