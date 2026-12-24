@@ -116,6 +116,8 @@ pub fn network(n: &mut LocalNode) -> Result<Value, String> {
         "height": tip, "hash": internal_to_hex(&last.hash()), "time": last.time,
         "difficulty": network_difficulty(last.bits), "hashrate": work, "spacing": spacing,
         "reward": crate::params::block_subsidy(tip + 1), "supply": crate::params::supply(tip),
+        "maturity": crate::params::coinbase_maturity(tip + 1),
+        "block_time": crate::params::pace(tip + 1).spacing,
         "waiting_txs": n.mempool.len(),
         "final_height": n.tree.active_final_height(),
         "undone": n.undone.filter(|(_, t)| crate::consensus::now().saturating_sub(*t) < UNDONE_FOR)

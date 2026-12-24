@@ -719,7 +719,7 @@ pub(crate) fn dispatch_rpc(
                         "height": coin.height,
                         "coinbase": coin.coinbase,
                         "confirmations": confirmations,
-                        "spendable": !coin.coinbase || confirmations >= params::COINBASE_MATURITY,
+                        "spendable": !coin.coinbase || confirmations >= params::coinbase_maturity(tip + 1),
                         "script": to_hex(&coin.script),
                         "final": n.tree.is_final(coin.height),
                     }));

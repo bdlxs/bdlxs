@@ -1016,9 +1016,8 @@ impl Wallet {
             );
             if maturing > 0 {
                 msg += &format!(
-                    " ; {} en maturation (récompenses de moins de {} confirmations)",
-                    format_amount(maturing),
-                    params::COINBASE_MATURITY
+                    " ; {} en maturation (récompenses de minage trop récentes)",
+                    format_amount(maturing)
                 );
             }
             return Err(msg);
@@ -1091,7 +1090,7 @@ impl Wallet {
         let fee = ((tx.weight().div_ceil(4) as i64) * rate + 999) / 1000;
         if total - fee < DUST {
             return Err(
-                "aucune pièce à déplacer pour l'instant (celles du minage attendent 100 blocs)"
+                "aucune pièce à déplacer pour l'instant (celles du minage sont trop récentes)"
                     .into(),
             );
         }

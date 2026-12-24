@@ -201,7 +201,8 @@ pub fn is_standard_tx(tx: &Transaction) -> Result<(), &'static str> {
 }
 
 fn check_maturity(coin: &Coin, chain_height: u32) -> Result<(), &'static str> {
-    if coin.coinbase && (chain_height + 1).saturating_sub(coin.height) < params::COINBASE_MATURITY {
+    let next = chain_height + 1;
+    if coin.coinbase && next.saturating_sub(coin.height) < params::coinbase_maturity(next) {
         return Err("bad-txns-premature-spend-of-coinbase");
     }
     Ok(())

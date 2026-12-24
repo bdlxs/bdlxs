@@ -56,9 +56,17 @@ def main():
             print(f"OK  bloc {SLOW} : {first / before:.1f} fois plus dur que le précédent, puis {after / first:.2f}")
             wait("b suit a", lambda: height(b) == SLOW + 15)
             print("OK  un deuxième nœud suit le passage")
+            tip, coins = SLOW + 15, a.wallet("balance")
+            # Récompenses vieilles d'au moins 10 blocs au prochain : jusqu'au bloc SLOW + 6.
+            assert f"{50 * (SLOW - 1) + 21_000 * 7}" in coins.splitlines()[0].replace(" ", ""), coins
+            a.wallet("send", a.wallet("address"), "100000")  # plus que tout ce qui date d'avant
+            rpc(a.rpc_port, "generate", [1, a.wallet("address")])
+            wait("b accepte la dépense", lambda: height(b) == tip + 1)
+            assert len(rpc(b.rpc_port, "getblock", [str(tip + 1)])["txs"]) == 2
+            print("OK  une récompense se dépense après 10 blocs")
             a.stop()
             a.start()
-            assert height(a) == SLOW + 15
+            assert height(a) == SLOW + 16
             print("OK  données relues après redémarrage")
             # Un délai de 3 s au lieu de 2 h : seuls les blocs qui en ont 6 au-dessus sont figés.
             for n in (a, b):
@@ -66,12 +74,12 @@ def main():
             e2e_p2p.ASERT += ["--max-split", "3"]
             a.start()
             b.start([a])
-            final = rpc(a.rpc_port, "getblockhash", [SLOW + 9])
+            final = rpc(a.rpc_port, "getblockhash", [SLOW + 10])
             wait("bloc définitif", lambda: a.rpc("getchains")["final"] == final)
             time.sleep(5)
             assert a.rpc("getchains")["final"] == final
             net = a.rpc("getnetworkstats")
-            assert net["final_height"] == SLOW + 9 and net["reward"] == 21_000 * 10**8, net
+            assert net["final_height"] == SLOW + 10 and net["reward"] == 21_000 * 10**8, net
             print("OK  les 6 derniers blocs ne sont jamais figés, 21 000 BXL par bloc")
             options(None)
             old = Node("ancien", tmp)

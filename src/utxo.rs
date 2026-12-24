@@ -525,7 +525,9 @@ fn apply_on<M: CoinMap>(
                 lock_meta.push((spent_coin.height, coin_prev_mtp));
                 prevs.push((coin.script.clone(), coin.value));
                 undo.spent.push((input.prevout.clone(), coin));
-                if spent_coin.coinbase && height - spent_coin.height < params::COINBASE_MATURITY {
+                if spent_coin.coinbase
+                    && height - spent_coin.height < params::coinbase_maturity(height)
+                {
                     return err("bad-txns-premature-spend-of-coinbase", i);
                 }
                 if !money_range(spent_coin.value) {
@@ -729,6 +731,26 @@ mod tests {
         assert_eq!(h - 2, 100);
         let b = block_on(&set, vec![coinbase(h, 0), sp]);
         assert!(set.connect_block(&b, h).is_ok());
+    }
+
+    #[test]
+    fn slow_pace_shortens_the_wait_from_its_first_block() {
+        params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(5)));
+        params::TEST_SLOW_HEIGHT.with(|c| c.set(Some(20)));
+        // Récompense du bloc `from` dépensée dans le bloc `at`.
+        let spent = |from: usize, at: u32| {
+            let mut set = UtxoSet::new();
+            let cbs = mine_empty(&mut set, at - 1);
+            let sp = spend(&cbs[from - 1], 0, vec![1_000]);
+            let b = block_on(&set, vec![coinbase(at, 0), sp]);
+            set.connect_block(&b, at).map(|_| ()).map_err(|e| e.reason)
+        };
+        let early = Err("bad-txns-premature-spend-of-coinbase");
+        assert_eq!(spent(1, 19), early); // encore 100 blocs
+        assert_eq!(spent(10, 20), Ok(()));
+        assert_eq!(spent(11, 20), early);
+        assert_eq!(spent(20, 30), Ok(()));
+        assert_eq!(spent(21, 30), early);
     }
 
     #[test]

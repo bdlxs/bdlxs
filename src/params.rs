@@ -263,6 +263,8 @@ pub struct Pace {
     pub rescue_step: u32,
     /// Un bloc ne devient définitif (voir `finality`) qu'avec autant de blocs au-dessus de lui.
     pub final_depth: u32,
+    /// Blocs d'attente avant de dépenser une récompense de minage ; plus que `final_depth`.
+    pub maturity: u32,
 }
 
 /// Un bloc par minute.
@@ -272,6 +274,7 @@ pub static FAST: Pace = Pace {
     rescue_start: 1_200,
     rescue_step: 600,
     final_depth: 0,
+    maturity: COINBASE_MATURITY,
 };
 
 /// Un bloc toutes les 7 heures. Demi-vie de 2 jours, comme Bitcoin Cash : avec des durées
@@ -283,10 +286,12 @@ pub static SLOW: Pace = Pace {
     rescue_start: 2 * 86_400,
     rescue_step: 86_400,
     final_depth: 6,
+    maturity: 10,
 };
 pub const SLOWDOWN: u32 = 420;
 
 pub const HALVING_INTERVAL: u32 = 2_102_400;
+/// Valeur de `FAST` ; `coinbase_maturity` donne celle qui vaut à une hauteur.
 pub const COINBASE_MATURITY: u32 = 100;
 pub const MAX_FUTURE_BLOCK_TIME: u32 = 600;
 /// Les 3 bits de tête de la version valent `001` (BIP9).
@@ -303,6 +308,11 @@ pub const SEQUENCE_LOCKTIME_DISABLE_FLAG: u32 = 1 << 31;
 pub const SEQUENCE_LOCKTIME_TYPE_FLAG: u32 = 1 << 22;
 pub const SEQUENCE_LOCKTIME_MASK: u32 = 0x0000_ffff;
 pub const SEQUENCE_LOCKTIME_GRANULARITY: u32 = 9;
+
+/// Âge (en blocs) qu'une récompense doit avoir pour être dépensée dans le bloc `height`.
+pub fn coinbase_maturity(height: u32) -> u32 {
+    pace(height).maturity
+}
 
 /// Récompense de base du bloc `height`, hors frais.
 pub fn block_subsidy(height: u32) -> i64 {

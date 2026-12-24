@@ -39,8 +39,10 @@ réseau principal ni sur le réseau de test : `slow_height` y vaut `None`.
 À partir du bloc `S` : 25 200 s par bloc, demi-vie de 2 jours (comme Bitcoin Cash), secours après 2 jours sans bloc
 puis chaque jour. L'horaire repart du bloc `S - 1`, avec la cible qu'ASERT donnait au bloc `S`, divisée par 420. Pour
 le bloc `S` seulement, la hausse limitée compare à la cible du parent divisée par 420 : le changement se fait donc en
-un bloc. Les dates (point 6) et les 100 blocs d'attente d'une récompense ne changent pas : cette attente passe donc à
-29 jours environ.
+un bloc. Les dates (point 6) ne changent pas.
+
+**Attente d'une récompense** : 10 blocs au lieu de 100, soit environ 3 jours (100 blocs en prendraient 29). C'est plus
+que les 6 blocs qui rendent un bloc définitif. La règle dépend du bloc où la récompense est dépensée.
 
 La difficulté passe d'environ 25 000 à 10 millions avec 1,8 TH/s, puis suit les mineurs : ce n'est pas un minimum. Dix
 fois plus de mineurs la portent à 100 millions, dix fois moins à 1 million. Des durées toutes multipliées par 420

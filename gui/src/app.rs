@@ -457,8 +457,8 @@ impl App {
                 true => (start, Some("Les déplacer")),
                 false => (
                     format!(
-                        "{start} Le reste pourra être déplacé plus tard : envoi en attente, ou minage de moins \
-                         de 100 blocs."
+                        "{start} Le reste pourra être déplacé plus tard : envoi en attente, ou minage trop \
+                         récent."
                     ),
                     None,
                 ),
@@ -828,7 +828,7 @@ impl App {
                         view.maturing,
                         &format!(
                             "Récompenses de minage : elles se dépensent après {} blocs",
-                            monnaie::params::COINBASE_MATURITY
+                            maturity(view)
                         ),
                     );
                     ui.separator();
@@ -1579,6 +1579,8 @@ struct Move {
     confirmations: u32,
     spendable: bool,
     is_final: Option<bool>,
+    /// Confirmations qu'une récompense de minage attend.
+    maturity: u32,
     sent: Option<SendState>,
     /// Envoi vers une adresse de ce portefeuille.
     own: bool,
@@ -1631,10 +1633,7 @@ impl Move {
                 format!("Récent ({count}) : peut encore être annulé")
             }
             true => format!("Confirmé ({count})"),
-            false => format!(
-                "Immature ({count} sur {})",
-                monnaie::params::COINBASE_MATURITY
-            ),
+            false => format!("Immature ({count} sur {})", self.maturity),
         }
     }
 
@@ -1650,9 +1649,15 @@ impl Move {
         match self.spendable {
             true if self.is_final.unwrap_or(n > 5) => "transaction2",
             true => CLOCKS[n.saturating_sub(1).min(4)],
-            false => CLOCKS[(n * 5 / monnaie::params::COINBASE_MATURITY as usize).min(4)],
+            false => CLOCKS[(n * 5 / self.maturity as usize).min(4)],
         }
     }
+}
+
+/// Blocs qu'une récompense de minage attend, au bloc où en est le nœud.
+fn maturity(view: &View) -> u32 {
+    let height = view.node.as_ref().map_or(0, |n| n.height as u32);
+    monnaie::params::coinbase_maturity(height + 1)
 }
 
 /// Envois et pièces, les plus récents d'abord. Ce qu'un envoi a rendu n'est pas un paiement reçu.
@@ -1675,6 +1680,7 @@ fn moves(view: &View) -> Vec<Move> {
                 confirmations: 0,
                 spendable: true,
                 is_final: None,
+                maturity: maturity(view),
                 sent: Some(s.state),
                 own,
             }
@@ -1699,6 +1705,7 @@ fn moves(view: &View) -> Vec<Move> {
         confirmations: c.confirmations,
         spendable: c.spendable,
         is_final: c.is_final,
+        maturity: maturity(view),
         sent: None,
         own: false,
     }));
