@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::addrbook::{host, same_network, shuffle, AddrBook};
+use crate::addrbook::{host, is_relayed, same_network, shuffle, AddrBook};
 use crate::block::Block;
 use crate::chainstate::{self, BlockOutcome, BlockReject, MAX_MISSING};
 use crate::header::Hash256;
@@ -283,12 +283,13 @@ impl Protocol {
         self.peers.len()
     }
 
-    fn our_version(&self, n: &LocalNode) -> NetMsg {
+    /// `hidden` : tait l'adresse d'écoute (visiteur venu par un relais).
+    fn our_version(&self, n: &LocalNode, hidden: bool) -> NetMsg {
         NetMsg::Version(VersionMsg {
             version: PROTOCOL_VERSION,
             services: SERVICES,
             timestamp: crate::consensus::now() as i64,
-            addr_from: self.listen,
+            addr_from: self.listen.filter(|_| !hidden),
             nonce: self.nonce,
             user_agent: USER_AGENT.to_string(),
             start_height: n.utxo.height() as i32,
@@ -335,7 +336,7 @@ impl Protocol {
         if inbound {
             return vec![];
         }
-        let v = self.our_version(&node.lock().unwrap());
+        let v = self.our_version(&node.lock().unwrap(), false);
         vec![Action::Send(id, v)]
     }
 
@@ -463,6 +464,7 @@ impl Protocol {
         }
         p.got_version = true;
         let inbound = p.inbound;
+        let hidden = is_relayed(&p.addr.ip());
         if inbound {
             // Un pair entrant qui écoute : son adresse vue d'ici, avec le port qu'il annonce.
             if let Some(listen) = v.addr_from {
@@ -472,7 +474,7 @@ impl Protocol {
         }
         let mut acts = Vec::new();
         if inbound {
-            let ours = self.our_version(&node.lock().unwrap());
+            let ours = self.our_version(&node.lock().unwrap(), hidden);
             acts.push(Action::Send(id, ours));
         }
         acts.push(Action::Send(id, NetMsg::Verack));

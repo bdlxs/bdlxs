@@ -11,7 +11,7 @@ use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::addrbook::{group, host, is_local, AddrBook, BanList};
+use crate::addrbook::{group, host, is_local, is_relayed, relayed, AddrBook, BanList};
 use crate::message::{read_message_max, MAX_PAYLOAD};
 use crate::mining::LocalNode;
 use crate::p2p::{write_net, NetMsg};
@@ -19,6 +19,14 @@ use crate::peerlogic::{Action, PeerId, Protocol, Timeouts};
 
 /// Connexions entrantes au plus depuis une même adresse IP.
 pub const MAX_PER_IP: usize = 4;
+/// Places entrantes que les visiteurs d'un relais ne peuvent pas prendre.
+pub const RELAY_SPARE: usize = 8;
+/// Attente entre deux visiteurs d'un relais : sans leur adresse, rien d'autre ne freine celui qui
+/// revient sans cesse. Les suivants patientent dans la file du système.
+const RELAY_PACE: Duration = Duration::from_millis(250);
+/// Attente de plus par visiteur d'un relais pris en faute, et au plus en tout.
+const RELAY_PENALTY: Duration = Duration::from_secs(1);
+const RELAY_PENALTY_MAX: Duration = Duration::from_secs(10);
 /// Messages en attente d'envoi au plus par pair ; au-delà, le pair est coupé.
 pub const MAX_QUEUE: usize = 256;
 const TICK: Duration = Duration::from_secs(1);
@@ -42,6 +50,10 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct NetConfig {
     pub listen: Option<SocketAddr>,
+    /// Écoute réservée au programme d'un relais, sur cette machine.
+    pub relay: Option<SocketAddr>,
+    /// N'appelle que `peers` : jamais une adresse apprise des autres.
+    pub only_peers: bool,
     pub peers: Vec<SocketAddr>,
     pub max_inbound: usize,
     pub max_outbound: usize,
@@ -93,7 +105,10 @@ struct Shared {
     next_id: AtomicU64,
     stop: AtomicBool,
     peers: Vec<SocketAddr>,
+    only_peers: bool,
     listen: Option<SocketAddr>,
+    /// Pas de nouveau visiteur du relais avant cet instant.
+    relay_after: Mutex<Instant>,
     max_inbound: usize,
     max_outbound: usize,
     /// Tenu pendant le décodage et le traitement d'un gros message (pris avant `proto`).
@@ -106,6 +121,7 @@ struct Shared {
 pub struct NetHandle {
     shared: Arc<Shared>,
     local: Option<SocketAddr>,
+    relay: Option<SocketAddr>,
 }
 
 /// Démarre l'écoute (si demandée), la tenue et les connexions sortantes.
@@ -118,6 +134,15 @@ pub fn start(cfg: NetConfig, node: Arc<Mutex<LocalNode>>) -> io::Result<NetHandl
         Some(l) => Some(l.local_addr()?),
         None => None,
     };
+    let relay = match cfg.relay {
+        Some(a) if !a.ip().is_loopback() => {
+            let why = "l'écoute du relais doit rester sur cette machine (127.0.0.1)";
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+        }
+        Some(a) => Some(TcpListener::bind(a)?),
+        None => None,
+    };
+    let relay_local = relay.as_ref().map(|l| l.local_addr()).transpose()?;
     let book = AddrBook::load(&cfg.data_dir.join("peers.dat"));
     let mut proto = Protocol::new(book, local);
     proto.timeouts = cfg.timeouts;
@@ -131,7 +156,7 @@ pub fn start(cfg: NetConfig, node: Arc<Mutex<LocalNode>>) -> io::Result<NetHandl
         n.peer_wait = if !cfg.peers.is_empty() {
             let fresh = n.utxo.height() == 0;
             Some((!fresh).then(|| Instant::now() + cfg.timeouts.peer_wait))
-        } else if !proto.book.is_empty() {
+        } else if !cfg.only_peers && !proto.book.is_empty() {
             Some(Some(Instant::now() + cfg.timeouts.book_wait))
         } else {
             None
@@ -146,6 +171,8 @@ pub fn start(cfg: NetConfig, node: Arc<Mutex<LocalNode>>) -> io::Result<NetHandl
         next_id: AtomicU64::new(1),
         stop: AtomicBool::new(false),
         peers: cfg.peers,
+        only_peers: cfg.only_peers,
+        relay_after: Mutex::new(Instant::now()),
         listen: local,
         max_inbound: cfg.max_inbound,
         max_outbound: cfg.max_outbound,
@@ -153,24 +180,34 @@ pub fn start(cfg: NetConfig, node: Arc<Mutex<LocalNode>>) -> io::Result<NetHandl
         #[cfg(test)]
         fail_spawn: AtomicBool::new(false),
     });
-    if let Some(l) = listener {
+    for (l, by_relay) in [(listener, false), (relay, true)] {
+        let Some(l) = l else { continue };
         l.set_nonblocking(true)?;
         let sh = Arc::clone(&shared);
         std::thread::Builder::new()
             .name("p2p-ecoute".into())
-            .spawn(move || sh.accept_loop(l))?;
+            .spawn(move || sh.accept_loop(l, by_relay))?;
     }
     let sh = Arc::clone(&shared);
     std::thread::Builder::new()
         .name("p2p-tenue".into())
         .spawn(move || sh.maintenance_loop())?;
-    Ok(NetHandle { shared, local })
+    Ok(NetHandle {
+        shared,
+        local,
+        relay: relay_local,
+    })
 }
 
 impl NetHandle {
     /// Adresse d'écoute effective (port choisi par le système si 0 a été demandé).
     pub fn local_addr(&self) -> Option<SocketAddr> {
         self.local
+    }
+
+    /// Adresse d'écoute effective du relais.
+    pub fn relay_addr(&self) -> Option<SocketAddr> {
+        self.relay
     }
 
     pub fn peer_count(&self) -> usize {
@@ -273,7 +310,13 @@ impl Shared {
 
     fn ban(&self, id: PeerId, reason: &str) {
         let addr = self.conns.lock().unwrap().get(&id).map(|c| c.addr);
-        if let Some(addr) = addr {
+        if let Some(addr) = addr.filter(|a| is_relayed(&a.ip())) {
+            // Son adresse est inventée : le relais entier ralentit un peu, personne n'est exclu.
+            let now = Instant::now();
+            let mut after = self.relay_after.lock().unwrap();
+            *after = ((*after).max(now) + RELAY_PENALTY).min(now + RELAY_PENALTY_MAX);
+            eprintln!("visiteur du relais {addr} coupé : {reason}");
+        } else if let Some(addr) = addr {
             let mut bans = self.bans.lock().unwrap();
             bans.ban(addr.ip(), SystemTime::now());
             if let Err(e) = bans.save() {
@@ -306,6 +349,24 @@ impl Shared {
         let proto = self.proto.lock().unwrap();
         let conns = self.conns.lock().unwrap();
         let inbound: Vec<&Conn> = conns.values().filter(|c| c.inbound).collect();
+        if is_relayed(&addr.ip()) {
+            let theirs = |c: &Conn| c.inbound && is_relayed(&c.addr.ip());
+            let ids: Vec<PeerId> = conns
+                .iter()
+                .filter(|(_, c)| theirs(c))
+                .map(|(id, _)| *id)
+                .collect();
+            let room = self.max_inbound.saturating_sub(RELAY_SPARE).max(1);
+            if ids.len() >= room || inbound.len() >= self.max_inbound {
+                let Some(out) = proto.silent(&ids, Instant::now()) else {
+                    return Err("trop de visiteurs du relais");
+                };
+                drop(conns);
+                drop(proto);
+                self.forget(out);
+            }
+            return Ok(());
+        }
         let ip = host(addr.ip());
         if inbound.iter().filter(|c| host(c.addr.ip()) == ip).count() >= MAX_PER_IP {
             return Err("trop de connexions depuis cette adresse");
@@ -341,10 +402,21 @@ impl Shared {
         Ok(())
     }
 
-    fn accept_loop(self: Arc<Self>, listener: TcpListener) {
+    /// `by_relay` : les visiteurs semblent tous venir de cette machine, chacun reçoit une adresse
+    /// inventée qui en fait un inconnu.
+    fn accept_loop(self: Arc<Self>, listener: TcpListener, by_relay: bool) {
         while !self.stopping() {
+            if by_relay && Instant::now() < *self.relay_after.lock().unwrap() {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
             match listener.accept() {
-                Ok((s, addr)) => {
+                Ok((s, mut addr)) => {
+                    if by_relay {
+                        addr = relayed(self.next_id.load(Ordering::SeqCst), addr.port());
+                        let mut after = self.relay_after.lock().unwrap();
+                        *after = (*after).max(Instant::now() + RELAY_PACE);
+                    }
                     if let Err(why) = self.admit(&addr) {
                         eprintln!("entrant {addr} refusé : {why}");
                         let _ = s.shutdown(Shutdown::Both);
@@ -544,7 +616,7 @@ impl Shared {
         }
         let now = SystemTime::now();
         let mut cands = self.peers.clone();
-        {
+        if !self.only_peers {
             let proto = self.proto.lock().unwrap();
             let bans = self.bans.lock().unwrap();
             cands.extend(proto.book.pick(4 * self.max_outbound + 16, |a| {
@@ -639,6 +711,8 @@ mod tests {
     fn cfg(t: &TestNode, listen: bool, peers: Vec<SocketAddr>) -> NetConfig {
         NetConfig {
             listen: listen.then(|| "127.0.0.1:0".parse().unwrap()),
+            relay: None,
+            only_peers: false,
             peers,
             max_inbound: 32,
             max_outbound: 8,
@@ -1125,6 +1199,94 @@ mod tests {
         assert!(hb.shared.admit(&other).is_ok());
         assert_eq!(hb.peer_count(), 3);
         assert!(!hb.shared.conns.lock().unwrap().contains_key(&mute));
+        hb.stop();
+    }
+
+    fn relay_node(name: &str) -> (TestNode, NetHandle) {
+        let t = test_node(name, 0);
+        let mut c = cfg(&t, true, vec![]);
+        c.relay = Some("127.0.0.1:0".parse().unwrap());
+        let h = start(c, Arc::clone(&t.node)).unwrap();
+        (t, h)
+    }
+
+    #[test]
+    fn relay_visitors_are_strangers_and_one_fault_spares_the_others() {
+        let (_t, h) = relay_node("relay");
+        let relay = h.relay_addr().unwrap();
+        // Plus de quatre visiteurs, tous vus depuis 127.0.0.1.
+        let mut s: Vec<TcpStream> = (0..6).map(|i| raw_peer(relay, 300 + i)).collect();
+        wait_until("visiteurs", Duration::from_secs(10), || h.peer_count() == 6);
+        let ips: HashSet<_> = h.peers().iter().map(|(a, _)| a.ip()).collect();
+        assert_eq!(ips.len(), 6);
+        assert!(ips.iter().all(|ip| is_relayed(ip) && !is_local(ip)));
+        // Un message invalide coupe son auteur seulement, et rien n'est retenu contre les autres.
+        std::io::Write::write_all(&mut s[0], &[7; 64]).unwrap();
+        assert!(closed_within(&mut s[0], Duration::from_secs(3)));
+        wait_until("un de moins", Duration::from_secs(3), || {
+            h.peer_count() == 5
+        });
+        assert!(*h.shared.relay_after.lock().unwrap() > Instant::now());
+        let _again = raw_peer(relay, 400);
+        wait_until("retour", Duration::from_secs(5), || h.peer_count() == 6);
+        let direct = raw_peer(h.local_addr().unwrap(), 401);
+        wait_until("direct", Duration::from_secs(5), || h.peer_count() == 7);
+        drop(direct);
+        // Rien d'eux n'entre dans le carnet.
+        assert!(h.shared.proto.lock().unwrap().book.is_empty());
+        h.stop();
+    }
+
+    #[test]
+    fn relay_visitors_leave_room_for_the_others() {
+        let t = test_node("relayroom", 0);
+        let mut c = cfg(&t, true, vec![]);
+        c.relay = Some("127.0.0.1:0".parse().unwrap());
+        c.max_inbound = RELAY_SPARE + 2;
+        let h = start(c, Arc::clone(&t.node)).unwrap();
+        let relay = h.relay_addr().unwrap();
+        let _s: Vec<TcpStream> = (0..2).map(|i| raw_peer(relay, 500 + i)).collect();
+        wait_until("visiteurs", Duration::from_secs(5), || h.peer_count() == 2);
+        assert!(h.shared.admit(&relayed(999, 1)).is_err());
+        assert!(h.shared.admit(&"198.51.100.1:9".parse().unwrap()).is_ok());
+        // Un visiteur muet cède sa place.
+        let id = *h.shared.conns.lock().unwrap().keys().min().unwrap();
+        {
+            let mut proto = h.shared.proto.lock().unwrap();
+            proto.set_greeted(id, false);
+            proto.age(id, Duration::from_secs(3));
+        }
+        assert!(h.shared.admit(&relayed(999, 1)).is_ok());
+        assert_eq!(h.peer_count(), 1);
+        h.stop();
+    }
+
+    #[test]
+    fn relay_listens_on_this_machine_only() {
+        let t = test_node("relaylan", 0);
+        let mut c = cfg(&t, false, vec![]);
+        c.relay = Some("0.0.0.0:0".parse().unwrap());
+        assert!(start(c, Arc::clone(&t.node)).is_err());
+    }
+
+    #[test]
+    fn only_peers_never_calls_a_learned_address() {
+        let b = test_node("only-b", 0);
+        let hb = start(cfg(&b, true, vec![]), Arc::clone(&b.node)).unwrap();
+        for only in [true, false] {
+            let a = test_node(&format!("only-a{only}"), 0);
+            let mut c = cfg(&a, false, vec![]);
+            c.only_peers = only;
+            let ha = start(c, Arc::clone(&a.node)).unwrap();
+            let learned = hb.local_addr().unwrap();
+            ha.shared.proto.lock().unwrap().book.add(learned);
+            let end = Instant::now() + Duration::from_secs(4);
+            while ha.peer_count() == 0 && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert_eq!(ha.peer_count(), usize::from(!only));
+            ha.stop();
+        }
         hb.stop();
     }
 }

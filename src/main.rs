@@ -7,6 +7,9 @@ struct NodeArgs {
     listen: Option<String>,
     /// Écoute P2P (`--listen`).
     p2p_listen: Option<String>,
+    /// Écoute pour un relais (`--relay-listen`).
+    relay_listen: Option<String>,
+    only_peers: bool,
     max_inbound: usize,
     payout: Option<String>,
     diff: f64,
@@ -23,6 +26,8 @@ impl Default for NodeArgs {
         NodeArgs {
             listen: None,
             p2p_listen: None,
+            relay_listen: None,
+            only_peers: false,
             max_inbound: node::DEFAULT_MAX_INBOUND,
             payout: None,
             diff: 1024.0,
@@ -47,15 +52,20 @@ fn run_node(a: NodeArgs) {
             })
         })
         .collect();
-    let p2p_listen: Option<SocketAddr> = a.p2p_listen.as_deref().map(|l| {
+    let address = |option: &str, l: &str| -> SocketAddr {
         l.parse().unwrap_or_else(|e| {
             eprintln!(
-                "--listen {l} : {e} (attendu IP:PORT, par exemple 0.0.0.0:{})",
+                "{option} {l} : {e} (attendu IP:PORT, par exemple 0.0.0.0:{})",
                 params::chain().p2p_port
             );
             std::process::exit(1)
         })
-    });
+    };
+    let p2p_listen = a.p2p_listen.as_deref().map(|l| address("--listen", l));
+    let relay = a
+        .relay_listen
+        .as_deref()
+        .map(|l| address("--relay-listen", l));
     let stratum = a.listen.clone().map(|listen| {
         let payout_script = a
             .payout
@@ -79,6 +89,8 @@ fn run_node(a: NodeArgs) {
         data_dir: a.datadir.into(),
         peers,
         listen: p2p_listen,
+        relay,
+        only_peers: a.only_peers,
         max_inbound: a.max_inbound,
         trusted_block: a.trusted_block,
         rpc_listen: a
@@ -96,7 +108,7 @@ fn usage() -> ! {
     eprintln!(
         "usage : monnaie --node [--testnet | --regtest [--asert-height N] [--max-split SECONDES]] [--datadir DOSSIER] [--rpc-listen IP:PORT] \
          [--stratum IP:PORT --payout ADRESSE --diff N --min-diff N]\n\
-         \x20              [--listen IP:PORT] [--max-inbound N] [--peer IP:PORT]... [--trusted-block HAUTEUR:HASH]\n\
+         \x20              [--listen IP:PORT] [--max-inbound N] [--peer IP:PORT]... [--only-peers] [--relay-listen 127.0.0.1:PORT] [--trusted-block HAUTEUR:HASH]\n\
          \x20       monnaie --mine-genesis --main|--testnet|--regtest --time UNIX --message TEXTE\n\
          \x20       monnaie wallet new|address|balance|password|send ADRESSE MONTANT [--fee-rate N] [--testnet|--regtest] [--datadir D] [--rpc IP:PORT]\n\
          \x20       monnaie chain list | choose HASH [--testnet|--regtest] [--datadir D] [--rpc IP:PORT]"
@@ -257,6 +269,8 @@ fn main() {
             "--payout" => a.payout = Some(val("--payout")),
             "--peer" => a.peers.push(val("--peer")),
             "--listen" => a.p2p_listen = Some(val("--listen")),
+            "--relay-listen" => a.relay_listen = Some(val("--relay-listen")),
+            "--only-peers" => a.only_peers = true,
             "--trusted-block" => {
                 let v = val("--trusted-block");
                 let block = v.split_once(':').and_then(|(height, hash)| {

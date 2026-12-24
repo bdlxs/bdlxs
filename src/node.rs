@@ -20,6 +20,10 @@ pub struct NodeConfig {
     pub peers: Vec<SocketAddr>,
     /// Écoute P2P (`--listen`) ; aucune par défaut.
     pub listen: Option<SocketAddr>,
+    /// Écoute pour le programme d'un relais, sur cette machine (`--relay-listen`).
+    pub relay: Option<SocketAddr>,
+    /// N'appelle que `peers` (`--only-peers`).
+    pub only_peers: bool,
     /// Bloc que la chaîne doit contenir (`--trusted-block HAUTEUR:HASH`).
     pub trusted_block: Option<(u32, Hash256)>,
     /// Pairs entrants au plus (`--max-inbound`).
@@ -183,7 +187,7 @@ pub const DEFAULT_MAX_INBOUND: usize = 32;
 
 pub fn run(cfg: NodeConfig) -> Result<(), String> {
     let mut opened = open_node(&cfg.data_dir)?;
-    opened.solo = cfg.peers.is_empty() && cfg.listen.is_none();
+    opened.solo = cfg.peers.is_empty() && cfg.listen.is_none() && cfg.relay.is_none();
     if let Some((height, hash)) = cfg.trusted_block {
         let LocalNode { finality, tree, .. } = &mut opened;
         finality.trust(tree, height, hash)?;
@@ -237,6 +241,8 @@ pub fn run(cfg: NodeConfig) -> Result<(), String> {
         let handle = crate::net::start(
             crate::net::NetConfig {
                 listen: cfg.listen,
+                relay: cfg.relay,
+                only_peers: cfg.only_peers,
                 peers: cfg.peers,
                 max_inbound: cfg.max_inbound,
                 max_outbound: MAX_OUTBOUND,
@@ -248,6 +254,9 @@ pub fn run(cfg: NodeConfig) -> Result<(), String> {
         .map_err(|e| format!("réseau : {e}"))?;
         if let Some(a) = handle.local_addr() {
             eprintln!("P2P à l'écoute sur {a}");
+        }
+        if let Some(a) = handle.relay_addr() {
+            eprintln!("relais attendu sur {a}");
         }
         Some(handle)
     };

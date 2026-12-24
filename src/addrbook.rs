@@ -77,6 +77,16 @@ pub fn group(ip: &IpAddr) -> (bool, u32) {
     }
 }
 
+/// Adresse donnée à un visiteur venu par un relais (`--relay-listen`), dont la vraie est inconnue :
+/// prise dans 240.0.0.0/16, qui n'existe pas sur Internet. Une par connexion, toutes du même groupe.
+pub fn relayed(id: u64, port: u16) -> SocketAddr {
+    SocketAddr::from(([240, 0, (id >> 8) as u8, id as u8], port))
+}
+
+pub fn is_relayed(ip: &IpAddr) -> bool {
+    matches!(ip.to_canonical(), IpAddr::V4(v4) if v4.octets()[..2] == [240, 0])
+}
+
 /// Adresse à laquelle un pair peut se connecter.
 fn usable(addr: &SocketAddr) -> bool {
     let ip = addr.ip().to_canonical();
@@ -84,10 +94,9 @@ fn usable(addr: &SocketAddr) -> bool {
         && !ip.is_unspecified()
         && !ip.is_multicast()
         && !match ip {
-            IpAddr::V4(v4) => v4.is_link_local(),
+            IpAddr::V4(v4) => v4.is_link_local() || v4.octets()[0] >= 240,
             IpAddr::V6(v6) => v6.segments()[0] & 0xffc0 == 0xfe80,
         }
-        && ip != IpAddr::from([255, 255, 255, 255])
 }
 
 /// Les deux adresses se joignent par le même réseau : boucle locale, même bloc privé ou
