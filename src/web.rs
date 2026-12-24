@@ -75,6 +75,15 @@ fn answer(result: Result<Value, String>, missing: &'static str) -> Reply {
     }
 }
 
+/// Blocs valables battus par un autre, tant que le nœud s'en souvient (jusqu'à son redémarrage).
+/// Une branche aussi haute que la chaîne peut encore gagner : elle n'y est pas.
+fn orphans(chains: &Value, height: &Value) -> Vec<Value> {
+    let tips = chains["chains"].as_array().into_iter().flatten();
+    tips.filter(|t| t["active"] == false && t["height"].as_u64() < height.as_u64())
+        .map(|t| json!({ "hash": t["hash"], "height": t["height"] }))
+        .collect()
+}
+
 struct Site {
     rpc: RpcClient,
     /// Adresse et port à donner aux mineurs.
@@ -148,13 +157,18 @@ impl Site {
                     .call("getnetworkstats", json!([]))
                     .and_then(|net| Ok((net, self.rpc.call("getpoolstats", json!([]))?)));
                 match all {
-                    Ok((network, pool)) => answer(
-                        Ok(
-                            json!({ "coin": "BXL", "algorithm": "SHA-256d", "network": network,
-                            "pool": pool, "stratum": self.stratum, "mode": "solo", "fee": 0 }),
-                        ),
-                        "",
-                    ),
+                    Ok((network, pool)) => {
+                        let chains = self.rpc.call("getchains", json!([20])).unwrap_or_default();
+                        let orphans = orphans(&chains, &network["height"]);
+                        answer(
+                            Ok(
+                                json!({ "coin": "BXL", "algorithm": "SHA-256d", "network": network,
+                                "pool": pool, "stratum": self.stratum, "mode": "solo", "fee": 0,
+                                "maturity": crate::params::COINBASE_MATURITY, "orphans": orphans }),
+                            ),
+                            "",
+                        )
+                    }
                     Err(_) => reply(
                         "503 Service Unavailable",
                         "application/json",
@@ -434,6 +448,14 @@ mod tests {
         let status = body(&get("/api/v1/status"));
         assert_eq!(status["network"]["height"], 30);
         assert_eq!(status["stratum"], "pool.example:1");
+        assert_eq!(status["orphans"], json!([]));
+        assert_eq!(status["maturity"], crate::params::COINBASE_MATURITY);
+        let tip = |active: bool, h: u32| json!({ "active": active, "height": h, "hash": "ab" });
+        let chains = json!({ "chains": [tip(true, 9), tip(false, 9), tip(false, 8)] });
+        assert_eq!(
+            orphans(&chains, &json!(9)),
+            [json!({ "hash": "ab", "height": 8 })]
+        );
         let list = body(&get("/api/v1/blocks"));
         assert_eq!(list.as_array().unwrap().len(), PAGE as usize);
         assert_eq!(list[0]["height"], 30);

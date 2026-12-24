@@ -1,7 +1,7 @@
 /* Même famille que poolos.fr : nuit bleue, DM Sans, grand titre sur un lac. */
 @font-face{font-family:"DM Sans";src:url(dm-sans.woff2) format("woff2");font-weight:100 1000;font-display:swap}
-:root{color-scheme:dark;--base:#07121e;--ink:#f6fbff;--muted:#a9bbcc;--line:#c5e1ff2b;--accent:#92deff;--sky:#040d1f;--scene:url(lac-nuit.svg);--veil:#040d1fcc}
-html[data-theme=light]{color-scheme:light;--base:#eef4f6;--ink:#0b2433;--muted:#46606e;--line:#0b243330;--accent:#005f86;--sky:#8fc6ea;--scene:url(lac-jour.svg);--veil:#eef4f6b8}
+:root{color-scheme:dark;--base:#07121e;--ink:#f6fbff;--muted:#a9bbcc;--line:#c5e1ff2b;--accent:#92deff;--good:#6fdc9c;--bad:#ff8f8f;--sky:#040d1f;--scene:url(lac-nuit.svg);--veil:#040d1fcc}
+html[data-theme=light]{color-scheme:light;--base:#eef4f6;--ink:#0b2433;--muted:#46606e;--line:#0b243330;--accent:#005f86;--good:#1a7f4b;--bad:#b3261e;--sky:#8fc6ea;--scene:url(lac-jour.svg);--veil:#eef4f6b8}
 html[lang=fr] [lang=en],html[lang=en] [lang=fr]{display:none}
 *{box-sizing:border-box}
 html{scroll-behavior:smooth}
@@ -63,6 +63,10 @@ form button:hover,.more:hover{border-color:var(--accent);color:var(--accent)}
 table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
 th,td{text-align:left;padding:.7rem 1.4rem .7rem 0;border-bottom:1px solid var(--line);vertical-align:top;white-space:nowrap}
 th{color:var(--muted);font-weight:400}
+.state{min-width:9.5rem;font-size:.92em;color:var(--fill)}
+.growing{--fill:var(--accent)}.ready{--fill:var(--good)}.orphan{--fill:var(--bad)}
+.bar{height:6px;margin:.2rem 0 .3rem;border-radius:3px;background:var(--line);overflow:hidden}
+.bar::before{content:"";display:block;width:var(--w);height:100%;background:var(--fill)}
 .long{white-space:normal;overflow-wrap:anywhere}
 #detail{padding-block:2.5rem 5rem;min-height:70svh}
 #detail h2{margin:1.6rem 0 1.4rem}

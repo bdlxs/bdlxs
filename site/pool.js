@@ -40,12 +40,34 @@ const row = (cells) => el("tr", cells.map((c) => el("td", [].concat(c))));
 const line = (name, value) => el("tr", [el("th", name, { scope: "row" }), el("td", [].concat(value), { class: "long" })]);
 const wide = (table) => el("div", table, { class: "wide" });
 
+// Où en est la récompense d'un bloc : elle se dépense après `maturity` blocs, ou jamais s'il est orphelin.
+function stateBar(height, orphan = false) {
+  const done = Math.max(0, Math.min(maturity, tip - height + 1));
+  const ready = done >= maturity;
+  const kind = orphan ? "orphan" : ready ? "ready" : "growing";
+  const text = orphan ? t("Orphelin", "Orphaned") : ready ? t("Mature", "Mature") : `Maturation ${done}/${maturity}`;
+  const help = {
+    orphan: t("Un autre bloc a gagné : pas de récompense", "Another block won: no reward"),
+    ready: t("La récompense peut être dépensée", "The reward can be spent"),
+    growing: t(`Récompense utilisable dans ${maturity - done} blocs`, `Reward can be spent in ${maturity - done} blocks`),
+  }[kind];
+  const bar = el("div", [], { class: "bar", "aria-hidden": "true" });
+  bar.style.setProperty("--w", `${orphan ? 100 : (done / maturity) * 100}%`);
+  return el("div", [bar, text], { class: `state ${kind}`, title: help });
+}
+
+let tip = 0;
+let maturity = 100;
+let orphans = [];
 let oldest = null;
 let paged = false;
 
 async function loadStatus() {
   const s = await api("status");
   const n = s.network;
+  tip = n.height;
+  maturity = s.maturity;
+  orphans = s.orphans;
   const facts = [
     [t("Bloc actuel", "Current block"), number(n.height)],
     [t("Difficulté", "Difficulty"), number(n.difficulty)],
@@ -75,7 +97,13 @@ function showRhythm(list) {
 }
 
 function showBlocks(list, append) {
-  const rows = list.map((b) => row([blockLink(b.height), when(b.time), coins(reward(b.height)), number(b.txs - 1), minerLink(b.miner)]));
+  if (list.length) tip = Math.max(tip, list[0].height);
+  const rows = list.flatMap((b) => {
+    const main = row([blockLink(b.height), when(b.time), coins(reward(b.height)), stateBar(b.height), minerLink(b.miner)]);
+    main.dataset.height = b.height;
+    const lost = orphans.filter((o) => o.height === b.height);
+    return [main, ...lost.map((o) => row([el("span", number(o.height), { title: o.hash }), "", coins(0), stateBar(o.height, true), ""]))];
+  });
   if (append) $("blocks").append(...rows);
   else $("blocks").replaceChildren(...rows);
   if (list.length) oldest = list[list.length - 1].height;
@@ -84,6 +112,7 @@ function showBlocks(list, append) {
 
 async function showBlock(id) {
   const b = await api(`block/${encodeURIComponent(id)}`);
+  tip = Math.max(tip, b.height + b.confirmations - 1);
   const nav = [el("a", t("Retour à l'accueil", "Back to home"), { href: "#" })];
   if (b.height > 0) nav.push(" ", el("a", t("Bloc précédent", "Previous block"), { href: `#bloc/${b.height - 1}` }));
   if (b.confirmations > 1) nav.push(" ", el("a", t("Bloc suivant", "Next block"), { href: `#bloc/${b.height + 1}` }));
@@ -102,6 +131,7 @@ async function showBlock(id) {
       line(t("Heure", "Time"), when(b.time)),
       line(t("Trouvé par", "Found by"), minerLink(b.miner)),
       line("Confirmations", number(b.confirmations) + (b.final ? t(" (définitif)", " (final)") : "")),
+      line(t("Récompense", "Reward"), [coins(reward(b.height)), stateBar(b.height)]),
       line(t("Difficulté", "Difficulty"), number(b.difficulty)),
       line(t("Taille", "Size"), `${number(b.size)} ${t("octets", "bytes")}`),
     ])),
@@ -179,6 +209,8 @@ async function refresh() {
     const latest = await api("blocks");
     showRhythm(latest);
     if (!paged) showBlocks(latest, false);
+    // Pages plus anciennes déjà ouvertes : seules leurs barres avancent.
+    else for (const r of $("blocks").querySelectorAll("tr[data-height]")) r.children[3].replaceChildren(stateBar(Number(r.dataset.height)));
   } catch {
     $("state").textContent = t("La pool ne répond pas. Nouvel essai dans 20 secondes.", "The pool is not responding. Trying again in 20 seconds.");
   }
