@@ -155,7 +155,7 @@ donné. Le RPC n'écoute que sur 127.0.0.1. Options : `--datadir`, `--min-diff N
 ## Rejoindre le réseau
 
 ```sh
-./target/release/monnaie --node --peer IP_D_UN_NOEUD:39735 --trusted-block HAUTEUR:EMPREINTE
+./target/release/monnaie --node --peer node.bdl-pool.com:29650 --trusted-block HAUTEUR:EMPREINTE
 ```
 
 `--trusted-block`, conseillé au premier démarrage, est un bloc récent donné par quelqu'un de confiance : un nœud
@@ -178,7 +178,7 @@ refusé, et le nœud n'ajuste jamais son heure d'après le réseau.
 ## Ouvrir son nœud
 
 ```sh
-./target/release/monnaie --node --listen 0.0.0.0:39735 --peer IP_D_UN_NOEUD:39735
+./target/release/monnaie --node --listen 0.0.0.0:39735 --peer node.bdl-pool.com:29650
 ```
 
 Pour être joignable depuis Internet, redirigez sur la box **le seul port TCP 39735** vers le PC
