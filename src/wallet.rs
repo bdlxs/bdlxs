@@ -469,6 +469,18 @@ impl Wallet {
         password: &str,
         rpc: &dyn NodeRpc,
     ) -> Result<Wallet, String> {
+        if path.exists() {
+            return Err(format!(
+                "{} existe déjà : portefeuille conservé",
+                path.display()
+            ));
+        }
+        // Un nœud en retard ne montre pas toutes les pièces.
+        if rpc.call("getblockchaininfo", json!([]))?["initialblockdownload"] == true {
+            return Err(
+                "le nœud n'a pas fini de rattraper la chaîne : attendez, puis recommencez".into(),
+            );
+        }
         let mut w = Wallet::from_secrets(network, vec![])?;
         w.lock = Some(Lock::new(password)?);
         w.words_from = Some(0);
@@ -1017,7 +1029,7 @@ fn ask_words(ask: &dyn Fn(&str) -> Result<Password, String>) -> Result<Entropy, 
 }
 
 /// Trois places différentes, au hasard, parmi les 24.
-fn quiz() -> Result<[usize; 3], String> {
+pub fn quiz() -> Result<[usize; 3], String> {
     loop {
         let r: [u8; 3] = random()?;
         let q = r.map(|b| b as usize % words::COUNT);
@@ -1147,13 +1159,6 @@ fn run_command_asking(
                     "{} existe déjà : portefeuille conservé",
                     path.display()
                 ));
-            }
-            let info = rpc.call("getblockchaininfo", json!([]))?;
-            if info["initialblockdownload"] == true {
-                return Err(
-                    "le nœud n'a pas fini de rattraper la chaîne : attendez, puis recommencez"
-                        .into(),
-                );
             }
             let entropy = ask_words(ask)?;
             let new = ask("Nouveau mot de passe")?;

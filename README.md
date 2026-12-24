@@ -117,6 +117,23 @@ même machine.
 - Effacer un ancien `wallet.json` ne garantit pas qu'il disparaisse du disque.
 - Une version du programme d'avant le mot de passe ne sait pas lire ce fichier, et n'y touche pas.
 
+### 24 mots
+
+```sh
+./target/release/monnaie wallet words      # crée les 24 mots, ou les remontre
+./target/release/monnaie wallet restore    # refait un portefeuille depuis 24 mots
+```
+
+- Il faut d'abord un mot de passe. Écrivez les mots sur papier, dans l'ordre : **qui les a peut prendre vos
+  pièces**, et ils suffisent à les retrouver sans aucun fichier, même si le mot de passe est oublié.
+- Dans un portefeuille déjà utilisé, ils ne couvrent que les adresses créées ensuite. Envoyez vos pièces à
+  une nouvelle adresse et donnez-la à vos mineurs. Gardez les sauvegardes du fichier jusque-là.
+- `restore` demande un nœud à jour et n'écrase jamais un portefeuille. Il cherche 1 000 adresses après la
+  dernière qui a encore des pièces. Il ne retrouve pas la liste des envois passés.
+- Normes de Bitcoin : BIP39 (liste anglaise, sans mot supplémentaire), BIP32 et BIP84, chemin
+  `m/84'/4347980'/0'/0/n`. Le numéro 4347980 (« BXL ») n'est pas inscrit à SLIP-0044.
+- Une version du programme d'avant les 24 mots ne sait pas lire ce fichier, et n'y touche pas.
+
 ### Portefeuille graphique
 
 Le dossier `gui/` contient une fenêtre pour voir le solde, recevoir (avec code QR), envoyer et

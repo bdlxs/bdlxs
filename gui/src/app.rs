@@ -42,6 +42,12 @@ pub struct App {
     old_password: Secret,
     new_password: [Secret; 2],
     understood: bool,
+    show_words: bool,
+    /// Mots écrits sur papier : place à la vérification.
+    written: bool,
+    answers: [Secret; 3],
+    show_restore: bool,
+    phrase: Secret,
     /// Envoi confirmé, réponse attendue.
     confirmed: bool,
     logo: Option<egui::TextureHandle>,
@@ -158,6 +164,11 @@ impl App {
             old_password: Secret::default(),
             new_password: Default::default(),
             understood: false,
+            show_words: false,
+            written: false,
+            answers: Default::default(),
+            show_restore: false,
+            phrase: Secret::default(),
             confirmed: false,
             logo: None,
             qr: None,
@@ -202,6 +213,10 @@ impl App {
                     if b.clicked() {
                         self.show_password = true;
                     }
+                    let b = ui.add_enabled(ready, egui::Button::new("24 mots"));
+                    if b.clicked() {
+                        self.show_words = true;
+                    }
                 });
             });
             ui.add_space(6.0);
@@ -236,6 +251,8 @@ impl App {
         self.confirm_window(ui, &view);
         self.backup_window(ui, &view);
         self.password_window(ui, &view);
+        self.words_window(ui, &view);
+        self.restore_window(ui, &view);
     }
 
     fn logo(&mut self, ctx: &egui::Context) -> egui::TextureId {
@@ -310,7 +327,31 @@ impl App {
                 }
             });
         }
-        if view.wallet == WalletState::Ready && view.backup_needed {
+        if view.wallet == WalletState::Ready && view.has_password && !view.has_words {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    WARN,
+                    "Pas encore de 24 mots : notés sur papier, ils suffisent à tout retrouver.",
+                );
+                if ui.small_button("Créer mes 24 mots").clicked() {
+                    self.show_words = true;
+                }
+            });
+        }
+        let uncovered = view.uncovered.unwrap_or(0);
+        if view.has_words && uncovered > 0 {
+            ui.colored_label(
+                WARN,
+                format!(
+                    "{} sont sur d'anciennes adresses, que vos 24 mots ne couvrent pas. Envoyez-les à \
+                     votre nouvelle adresse, et donnez-la à vos mineurs.",
+                    coins(uncovered)
+                ),
+            );
+        }
+        // Tout est couvert par les 24 mots : le fichier ne manquerait pas.
+        let covered = view.has_words && view.uncovered == Some(0);
+        if view.wallet == WalletState::Ready && view.backup_needed && !covered {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(
                     WARN,
@@ -389,6 +430,171 @@ impl App {
         if primary(ui, !view.busy, "Créer un portefeuille").clicked() {
             self.order(Command::CreateWallet);
         }
+        ui.add_space(4.0);
+        let b = egui::Button::new("Retrouver le mien avec 24 mots");
+        if ui.add_enabled(!view.busy, b).clicked() {
+            self.show_restore = true;
+        }
+    }
+
+    fn words_window(&mut self, ui: &mut egui::Ui, view: &View) {
+        if !self.show_words {
+            return;
+        }
+        egui::Modal::new(egui::Id::unique("24 mots")).show(ui.ctx(), |ui| {
+            ui.set_width(600.0);
+            ui.heading("Vos 24 mots");
+            let mut close = false;
+            match &view.words {
+                None if !view.has_password => {
+                    ui.label("Mettez d'abord un mot de passe : il protège aussi les 24 mots.");
+                    ui.horizontal(|ui| {
+                        if primary(ui, true, "Mettre un mot de passe").clicked() {
+                            self.show_password = true;
+                            close = true;
+                        }
+                        close |= ui.button("Annuler").clicked();
+                    });
+                }
+                None => {
+                    ui.label(
+                        "Écrits une seule fois sur papier, ils suffisent à retrouver vos pièces, même \
+                         sans cet ordinateur ni aucun fichier.",
+                    );
+                    ui.colored_label(WARN, "Personne ne doit les voir : ils donnent accès à tout.");
+                    password_field(ui, "Mot de passe", &mut self.password);
+                    if !view.words_error.is_empty() {
+                        ui.colored_label(BAD, &view.words_error);
+                    }
+                    ui.horizontal(|ui| {
+                        let text = match view.has_words {
+                            true => "Voir mes 24 mots",
+                            false => "Créer mes 24 mots",
+                        };
+                        let can = !view.busy && !self.password.0.is_empty();
+                        if primary(ui, can, text).clicked() {
+                            let password = std::mem::take(&mut self.password);
+                            self.order(Command::ShowWords(password));
+                        }
+                        close |= ui.button("Annuler").clicked();
+                    });
+                }
+                Some(w) if self.written && w.quiz.is_some() => {
+                    ui.label("Sur votre feuille, retrouvez ces trois mots.");
+                    for (n, a) in w.quiz.unwrap().iter().zip(&mut self.answers) {
+                        secret_field(ui, &format!("Mot n° {}", n + 1), a, false);
+                    }
+                    if !w.error.is_empty() {
+                        ui.colored_label(BAD, &w.error);
+                    }
+                    ui.horizontal(|ui| {
+                        let can = !view.busy && self.answers.iter().all(|a| !a.0.is_empty());
+                        if primary(ui, can, "Vérifier et enregistrer").clicked() {
+                            let answers = std::mem::take(&mut self.answers);
+                            self.order(Command::SaveWords(answers));
+                        }
+                        if ui.button("Revoir les mots").clicked() {
+                            self.written = false;
+                        }
+                        close |= ui.button("Annuler").clicked();
+                    });
+                }
+                Some(w) => {
+                    ui.label("Écrivez-les sur papier, dans l'ordre et avec leur numéro.");
+                    ui.colored_label(WARN, "Ni photo, ni fichier, ni message.");
+                    ui.add_space(6.0);
+                    egui::Grid::new("mots")
+                        .num_columns(4)
+                        .spacing([28.0, 8.0])
+                        .show(ui, |ui| {
+                            for (i, word) in w.text.split(' ').enumerate() {
+                                // Pas sélectionnables : rien à copier par mégarde.
+                                let text = RichText::new(format!("{:>2}. {word}", i + 1));
+                                let text = text.monospace().size(16.0);
+                                ui.add(egui::Label::new(text).selectable(false));
+                                if i % 4 == 3 {
+                                    ui.end_row();
+                                }
+                            }
+                        });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if w.quiz.is_none() {
+                            close |= primary(ui, true, "Fermer").clicked();
+                            return;
+                        }
+                        if primary(ui, true, "Je les ai écrits").clicked() {
+                            self.written = true;
+                        }
+                        close |= ui.button("Annuler").clicked();
+                    });
+                }
+            }
+            // Enregistrés : la réponse est dans le bandeau.
+            let saved = self.written && view.words.is_none() && !view.busy;
+            if close || saved {
+                self.show_words = false;
+                self.written = false;
+                self.answers = Default::default();
+                self.password = Secret::default();
+                if close {
+                    self.order(Command::HideWords);
+                }
+            }
+        });
+    }
+
+    fn restore_window(&mut self, ui: &mut egui::Ui, view: &View) {
+        if !self.show_restore {
+            return;
+        }
+        egui::Modal::new(egui::Id::unique("retrouver")).show(ui.ctx(), |ui| {
+            ui.set_width(600.0);
+            ui.heading("Retrouver un portefeuille");
+            ui.label("Tapez vos 24 mots dans l'ordre, séparés par des espaces.");
+            let label = ui.label("Vos 24 mots");
+            let edit = egui::TextEdit::multiline(&mut *self.phrase.0);
+            let field = ui.add(edit.desired_width(580.0).desired_rows(4));
+            forget_history(ui, field.labelled_by(label.id).id);
+            let words = monnaie::words::read(&self.phrase.0);
+            let count = self.phrase.0.split_whitespace().count();
+            match &words {
+                Ok(_) => ui.colored_label(GOOD, "Ces 24 mots sont valables."),
+                Err(e) if count >= monnaie::words::COUNT => ui.colored_label(BAD, e),
+                Err(_) => ui.label(format!("{count} sur {}", monnaie::words::COUNT)),
+            };
+            ui.label("Choisissez un mot de passe pour cet ordinateur.");
+            let [new, again] = &mut self.new_password;
+            password_field(ui, "Nouveau mot de passe", new);
+            password_field(ui, "Le même, encore une fois", again);
+            let min = monnaie::walletlock::MIN_PASSWORD;
+            let short = new.0.chars().count() < min;
+            let same = *new.0 == *again.0;
+            if !new.0.is_empty() && short {
+                ui.colored_label(BAD, format!("Au moins {min} caractères."));
+            } else if !again.0.is_empty() && !same {
+                ui.colored_label(BAD, "Les deux mots de passe sont différents.");
+            }
+            if let Some((false, e)) = &view.notice {
+                ui.colored_label(BAD, e);
+            }
+            ui.horizontal(|ui| {
+                let can = !view.busy && words.is_ok() && !short && same;
+                if primary(ui, can, "Retrouver mes pièces").clicked() {
+                    // Gardés ici jusqu'à la réussite : le nœud peut répondre « attendez ».
+                    let copy = |s: &Secret| Secret(s.0.clone());
+                    self.order(Command::Restore {
+                        words: copy(&self.phrase),
+                        password: copy(&self.new_password[0]),
+                    });
+                }
+                if ui.button("Annuler").clicked() || view.wallet == WalletState::Ready {
+                    self.show_restore = false;
+                    self.phrase = Secret::default();
+                    self.new_password = Default::default();
+                }
+            });
+        });
     }
 
     fn overview(&mut self, ui: &mut egui::Ui, view: &View) {
@@ -705,13 +911,21 @@ impl App {
 }
 
 fn password_field(ui: &mut egui::Ui, name: &str, text: &mut Secret) {
+    secret_field(ui, name, text, true);
+}
+
+fn secret_field(ui: &mut egui::Ui, name: &str, text: &mut Secret, hidden: bool) {
     let label = ui.label(name);
-    let edit = egui::TextEdit::singleline(&mut *text.0).password(true);
+    let edit = egui::TextEdit::singleline(&mut *text.0).password(hidden);
     let field = ui.add(edit.desired_width(360.0)).labelled_by(label.id);
-    // Sans historique : sinon Ctrl+Z ferait revenir un mot de passe déjà effacé.
-    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), field.id) {
+    forget_history(ui, field.id);
+}
+
+/// Sans historique : sinon Ctrl+Z ferait revenir un secret déjà effacé.
+fn forget_history(ui: &egui::Ui, field: egui::Id) {
+    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), field) {
         state.clear_undoer();
-        egui::TextEdit::store_state(ui.ctx(), field.id, state);
+        egui::TextEdit::store_state(ui.ctx(), field, state);
     }
 }
 
@@ -932,6 +1146,71 @@ mod tests {
         );
         assert!(h.state().dest.is_empty());
         h.get_by_label("En attente");
+
+        // 24 mots : créés, recopiés, avec une faute d'abord.
+        h.get_by_label("Créer mes 24 mots").click();
+        h.step();
+        h.step();
+        h.state_mut().password = secret("mot de passe 1");
+        h.step();
+        h.get_all_by_label("Créer mes 24 mots")
+            .last()
+            .unwrap()
+            .click();
+        wait(&mut h, "mots", &|v| v.words.is_some());
+        let shown = view.lock().unwrap().words.clone().unwrap();
+        let word = |n: usize| shown.text.split(' ').nth(n).unwrap();
+        h.get_by_label(&format!(" 1. {}", word(0)));
+        h.get_by_label("Je les ai écrits").click();
+        h.step();
+        h.step();
+        assert!(h.query_by_label(&format!(" 1. {}", word(0))).is_none());
+        h.state_mut().answers = [secret("faux"), secret("faux"), secret("faux")];
+        h.step();
+        h.get_by_label("Vérifier et enregistrer").click();
+        wait(&mut h, "mauvais mots", &|v| {
+            v.words.as_ref().is_some_and(|w| !w.error.is_empty())
+        });
+        assert!(!view.lock().unwrap().has_words);
+        h.state_mut().answers = shown.quiz.unwrap().map(|n| secret(word(n)));
+        h.step();
+        h.get_by_label("Vérifier et enregistrer").click();
+        wait(&mut h, "mots enregistrés", &|v| {
+            v.has_words && v.words.is_none() && v.uncovered.is_some_and(|u| u > 0)
+        });
+        h.step();
+        assert!(!h.state().show_words);
+        let covered = view.lock().unwrap().addresses[0].clone();
+        for (n, to) in [(1, &covered), (100, &elsewhere)] {
+            client(&addr).call("generate", json!([n, to])).unwrap();
+        }
+
+        // Autre ordinateur : un dossier vide, les mots, et les pièces reviennent.
+        let dir2 = temp_dir("clics-retrouver");
+        let view = Arc::new(Mutex::new(View::default()));
+        let (sender, commands) = std::sync::mpsc::channel();
+        let conf = config(&dir2, &addr);
+        let engine = Engine::new(conf.clone(), Box::new(client(&addr)), view.clone());
+        std::thread::spawn(move || engine.run(commands, || {}));
+        let app = App::new(conf, view.clone(), sender);
+        let mut h = Harness::builder()
+            .with_size([880.0, 600.0])
+            .build_ui_state(|ui, app: &mut App| app.draw(ui), app);
+        wait(&mut h, "nœud", &|v| v.wallet == WalletState::Missing);
+        h.get_by_label("Retrouver le mien avec 24 mots").click();
+        h.step();
+        h.step();
+        h.state_mut().phrase = secret(&shown.text);
+        h.state_mut().new_password = [secret("autre secret"), secret("autre secret")];
+        h.step();
+        h.get_by_label("Ces 24 mots sont valables.");
+        h.get_by_label("Retrouver mes pièces").click();
+        wait(&mut h, "retrouvé", &|v| v.available > 0);
+        h.step();
+        assert!(!h.state().show_restore && h.state().phrase.0.is_empty());
+        let v = view.lock().unwrap().clone();
+        assert_eq!((v.addresses[0].clone(), v.uncovered), (covered, Some(0)));
+        let _ = std::fs::remove_dir_all(&dir2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

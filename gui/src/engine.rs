@@ -13,6 +13,7 @@ use monnaie::mining::{from_hex, to_hex};
 use monnaie::tx::{OutPoint, Transaction};
 use monnaie::wallet::{broadcast, create_wallet, write_private, Draft, NodeRpc, Wallet, REFUSED};
 use monnaie::walletlock::{check_new_password, Password, WRONG_PASSWORD};
+use monnaie::words::Entropy;
 use serde_json::{json, Value};
 
 const POLL: Duration = Duration::from_secs(3);
@@ -41,9 +42,34 @@ impl std::fmt::Debug for Secret {
     }
 }
 
+/// Les 24 mots à l'écran : jamais dans un message d'erreur ni un journal.
+#[derive(Clone)]
+pub struct WordsShown {
+    pub text: Arc<Password>,
+    /// Pas encore enregistrés : places à redonner pour prouver qu'ils sont écrits.
+    pub quiz: Option<[usize; 3]>,
+    pub error: String,
+}
+
+impl std::fmt::Debug for WordsShown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("(24 mots)")
+    }
+}
+
 #[derive(Debug)]
 pub enum Command {
     CreateWallet,
+    /// Refait un portefeuille depuis ses 24 mots, avec un nouveau mot de passe.
+    Restore {
+        words: Secret,
+        password: Secret,
+    },
+    /// Montre les 24 mots, ou en propose s'il n'y en a pas encore.
+    ShowWords(Secret),
+    /// Les trois mots demandés : s'ils sont bons, les 24 mots sont enregistrés.
+    SaveWords([Secret; 3]),
+    HideWords,
     /// Le mot de passe ne sert que si la réserve d'adresses est vide.
     NewAddress(Secret),
     /// Met ou change le mot de passe ; `old` est ignoré s'il n'y en a pas.
@@ -138,6 +164,11 @@ pub struct View {
     /// Mot de passe refusé : la fenêtre de confirmation reste ouverte.
     pub draft_error: String,
     pub has_password: bool,
+    pub has_words: bool,
+    /// Valeur des pièces que les 24 mots ne couvrent pas ; absente tant qu'elles ne sont pas lues.
+    pub uncovered: Option<i64>,
+    pub words: Option<WordsShown>,
+    pub words_error: String,
     /// Plus d'adresse d'avance : la suivante demande le mot de passe.
     pub pool_empty: bool,
     /// Les prochaines clés ne sont dans aucune sauvegarde faite d'ici.
@@ -155,6 +186,8 @@ pub struct Engine {
     view: Arc<Mutex<View>>,
     wallet: Option<Wallet>,
     draft: Option<(Draft, String)>,
+    /// 24 mots neufs, pas encore enregistrés, et le mot de passe donné pour les voir.
+    new_words: Option<(Entropy, Secret)>,
     sent: Vec<Sent>,
     /// Clés couvertes par la dernière sauvegarde : combien, et leur empreinte
     /// (`Wallet::fingerprint`), qui change avec le portefeuille ou le mot de passe.
@@ -177,6 +210,7 @@ impl Engine {
             view,
             wallet: None,
             draft: None,
+            new_words: None,
             sent: Vec::new(),
             backed_up: (0, String::new()),
             coins_at: String::new(),
@@ -216,6 +250,19 @@ impl Engine {
         let done = match command {
             Command::CreateWallet => create_wallet(&self.config.wallet_path(), self.config.network)
                 .map(|()| "Portefeuille créé. Faites tout de suite une sauvegarde.".to_string()),
+            Command::Restore { words, password } => self.restore(&words, &password),
+            Command::ShowWords(password) => {
+                self.hide_words();
+                if let Err(e) = self.show_words(password) {
+                    self.set(|v| v.words_error = e);
+                }
+                Ok(String::new())
+            }
+            Command::SaveWords(answers) => self.save_words(&answers),
+            Command::HideWords => {
+                self.hide_words();
+                Ok(String::new())
+            }
             Command::NewAddress(password) => self.new_address(&password),
             Command::SetPassword { old, new } => self.set_password(&old, &new),
             Command::Prepare {
@@ -272,7 +319,9 @@ impl Engine {
                 let (count, keys) = &self.backed_up;
                 let backup_needed = used >= *count || w.fingerprint(*count) != *keys;
                 let (has_password, pool_empty) = (w.has_password(), w.keypool_empty());
+                let has_words = w.has_words();
                 self.set(|v| {
+                    v.has_words = has_words;
                     (v.has_password, v.pool_empty) = (has_password, pool_empty);
                     v.wallet = WalletState::Ready;
                     v.backup_needed = backup_needed;
@@ -314,6 +363,8 @@ impl Engine {
                 let reserved = self.reserved();
                 coins.sort_by_key(|c| std::cmp::Reverse(c.height));
                 let wallet = self.wallet.as_ref().unwrap();
+                let uncovered = coins.iter().filter(|c| !wallet.in_words(c.key));
+                let uncovered = uncovered.map(|c| c.value).sum();
                 let sum = |ok: bool| {
                     let kept = coins.iter().filter(|c| c.spendable == ok);
                     let free = kept.filter(|c| !reserved.contains(&c.outpoint));
@@ -337,6 +388,7 @@ impl Engine {
                 self.set(|v| {
                     (v.available, v.maturing, v.returning) = (available, maturing, returning);
                     v.coins = rows;
+                    v.uncovered = Some(uncovered);
                     v.sent = sent;
                 });
                 self.coins_at = tip;
@@ -414,6 +466,85 @@ impl Engine {
         }
         w.new_address(&self.config.wallet_path())?;
         Ok("Nouvelle adresse créée.".into())
+    }
+
+    fn restore(&mut self, words: &Secret, password: &Secret) -> Result<String, String> {
+        let entropy = monnaie::words::read(&words.0)?;
+        let path = self.config.wallet_path();
+        Wallet::restore(&path, self.config.network, entropy, &password.0, &*self.rpc)?;
+        self.coins_at.clear();
+        Ok("Portefeuille retrouvé. Vos pièces s'affichent dans un instant.".into())
+    }
+
+    fn hide_words(&mut self) {
+        self.new_words = None;
+        self.set(|v| {
+            v.words = None;
+            v.words_error.clear();
+        });
+    }
+
+    fn show_words(&mut self, password: Secret) -> Result<(), String> {
+        let mut w = self.fresh_wallet()?;
+        if !w.has_password() {
+            return Err("Mettez d'abord un mot de passe : il protège aussi les 24 mots.".into());
+        }
+        w.unlock(&password.0)?;
+        let (text, quiz) = match w.words() {
+            Some(text) => (text, None),
+            None => {
+                let entropy = Wallet::new_words()?;
+                let text = monnaie::words::phrase(&entropy);
+                self.new_words = Some((entropy, password));
+                (text, Some(monnaie::wallet::quiz()?))
+            }
+        };
+        let text = Arc::new(text);
+        self.set(|v| {
+            v.words = Some(WordsShown {
+                text,
+                quiz,
+                error: String::new(),
+            })
+        });
+        Ok(())
+    }
+
+    fn save_words(&mut self, answers: &[Secret; 3]) -> Result<String, String> {
+        let shown = self.view.lock().unwrap().words.clone();
+        let Some((shown, quiz)) = shown.and_then(|w| w.quiz.map(|q| (w, q))) else {
+            return Ok(String::new());
+        };
+        let right = quiz.iter().zip(answers).all(|(n, a)| {
+            let typed = Password::new(a.0.trim().to_lowercase());
+            shown.text.split(' ').nth(*n) == Some(typed.as_str())
+        });
+        if !right {
+            self.set(|v| {
+                if let Some(w) = &mut v.words {
+                    w.error = "Ce ne sont pas les bons mots. Relisez votre feuille.".into();
+                }
+            });
+            return Ok(String::new());
+        }
+        let Some((entropy, password)) = self.new_words.take() else {
+            return Ok(String::new());
+        };
+        self.drop_draft();
+        self.hide_words();
+        let path = self.config.wallet_path();
+        let mut w = self.fresh_wallet()?;
+        w.unlock(&password.0)?;
+        w.add_words(&path, entropy)?;
+        self.set(|v| v.uncovered = None);
+        self.coins_at.clear();
+        // Les mots sont enregistrés : une adresse manquée se redemande.
+        let _ = w.new_address(&path);
+        Ok(
+            "Vos 24 mots sont enregistrés. Ils couvrent les adresses créées à partir de maintenant : \
+             une nouvelle vous attend dans « Recevoir »."
+                .into(),
+        )
     }
 
     fn set_password(&mut self, old: &Secret, new: &Secret) -> Result<String, String> {

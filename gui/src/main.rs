@@ -10,7 +10,8 @@ use monnaie::rpc_client::{RpcClient, RpcConfig};
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 
-const USAGE: &str = "usage : bdlxs-wallet [--datadir DOSSIER] [--rpc IP:PORT] [--testnet|--regtest]";
+const USAGE: &str =
+    "usage : bdlxs-wallet [--datadir DOSSIER] [--rpc IP:PORT] [--testnet|--regtest]";
 
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Config, String> {
     let (mut datadir, mut rpc_addr) = (None, None);
