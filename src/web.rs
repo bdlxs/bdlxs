@@ -28,6 +28,7 @@ const PAGE: u32 = 20;
 const HTML: &str = include_str!("../site/pool.html");
 const PAPER: &str = include_str!("../site/whitepaper.html");
 const NEWS: &str = include_str!("../site/announcement.html");
+const LEGAL: &str = include_str!("../site/legal.html");
 /// Fabriqué depuis `whitepaper.html` par `site/outils/pdf.sh`.
 const PDF: &[u8] = include_bytes!("../site/whitepaper.pdf");
 const FONT: &[u8] = include_bytes!("../site/dm-sans.woff2");
@@ -42,6 +43,7 @@ const LOGO: &[u8] = include_bytes!("../site/bdlxs.png");
 /// Cloudflare) qui garde un ancien fichier ne le mélange pas avec une page neuve.
 static PAGE_HTML: LazyLock<String> = LazyLock::new(|| stamped(HTML));
 static PAPER_HTML: LazyLock<String> = LazyLock::new(|| stamped(PAPER));
+static LEGAL_HTML: LazyLock<String> = LazyLock::new(|| stamped(LEGAL));
 static NEWS_HTML: LazyLock<String> = LazyLock::new(|| stamped(NEWS));
 
 /// Chaque page a aussi son adresse sous `/bdlxs`.
@@ -49,6 +51,7 @@ fn page(path: &str) -> Option<&'static str> {
     match path.strip_prefix("/bdlxs").unwrap_or(path) {
         "" | "/" => Some(PAGE_HTML.as_str()),
         "/whitepaper" => Some(PAPER_HTML.as_str()),
+        "/legal" => Some(LEGAL_HTML.as_str()),
         "/announcement" => Some(NEWS_HTML.as_str()),
         _ => None,
     }
@@ -509,7 +512,11 @@ mod tests {
         // Tout ce que la page et son style demandent existe.
         assert!(get("/").contains("Cache-Control: no-cache\r\n"));
         assert!(get("/whitepaper").contains("Cache-Control: no-cache\r\n"));
-        let asked = get("/") + &get("/whitepaper") + &get("/announcement") + &get("/style.css");
+        let asked = get("/")
+            + &get("/whitepaper")
+            + &get("/announcement")
+            + &get("/legal")
+            + &get("/style.css");
         let ends = [".js", ".css", ".png", ".svg", ".woff2"];
         let parts = asked.split(['"', '(', ')']);
         let parts: Vec<_> = parts
@@ -531,7 +538,14 @@ mod tests {
                 "{p}"
             );
         }
-        for p in ["", "/", "/whitepaper", "/announcement", "/whitepaper.pdf"] {
+        for p in [
+            "",
+            "/",
+            "/whitepaper",
+            "/announcement",
+            "/legal",
+            "/whitepaper.pdf",
+        ] {
             let r = fetch(to, &format!("HEAD /bdlxs{p} HTTP/1.1\r\n\r\n"));
             assert!(r.starts_with("HTTP/1.1 200"), "/bdlxs{p}");
         }
