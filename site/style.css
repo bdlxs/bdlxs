@@ -20,6 +20,10 @@ button,input{font:inherit;color:inherit}
 .brand svg{width:36px;height:36px}
 .top nav{display:flex;flex-wrap:wrap;gap:.2rem 1.9rem;flex:1;justify-content:center;font-weight:500}
 .top nav a{text-decoration:none}
+.x{display:inline-flex;align-items:center;gap:.45em;text-decoration:none}
+.x:hover{color:var(--accent)}
+.x svg{width:1.1em;height:1.1em}
+.top .x{padding:.45rem}
 .top button{background:none;border:0;padding:.3rem 0;font-weight:600;cursor:pointer}
 .top button:hover{color:var(--accent)}
 .intro{margin-block:auto;padding-block:4rem 9rem}
@@ -96,6 +100,6 @@ footer{padding-block:2.5rem 3rem;color:var(--muted);display:flex;flex-wrap:wrap;
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 @media print{
 html,html[data-theme]{color-scheme:light;--base:#fff;--ink:#000;--muted:#444;--line:#0003;--accent:#005f86}
-.top nav,.top button,.toc,.noprint,footer{display:none}
+.top nav,.top button,.top .x,.toc,.noprint,footer{display:none}
 .paper{width:100%;max-width:none;padding:0}
 .paper h2,.paper h3{break-after:avoid}.paper tr,.paper li{break-inside:avoid}}

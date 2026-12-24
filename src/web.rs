@@ -131,7 +131,7 @@ impl Site {
             _ => {}
         }
         let Some(question) = Question::parse(path) else {
-            return reply("404 Not Found", "text/plain; charset=utf-8", "introuvable");
+            return reply("404 Not Found", "text/plain; charset=utf-8", "not found");
         };
         if let Some(r) = self.cached(&question) {
             return r;
