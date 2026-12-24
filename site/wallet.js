@@ -349,7 +349,7 @@ $("payform").onsubmit = (e) => {
       // La liste n'est qu'un aide-mémoire.
     }
     drawSent();
-    return t("Envoyé. Le solde change au prochain bloc, dans une minute environ.", "Sent. The balance changes with the next block, in about a minute.");
+    return t("Envoyé. Le solde change au prochain bloc.", "Sent. The balance changes with the next block.");
   });
 };
 

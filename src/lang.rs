@@ -438,7 +438,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Définitif ({})", "Final ({})"),
     ("Récent ({}) : peut encore être annulé", "Recent ({}): can still be undone"),
     ("dont récent :", "of which recent:"),
-    ("Reçu il y a moins de 2 h environ : une attaque du réseau peut encore l'annuler. Attendez avant de donner quelque chose en échange.", "Received less than about 2 h ago: an attack on the network can still undo it. Wait before giving anything in return."),
+    ("Reçu il y a peu, pas encore définitif : une attaque du réseau peut encore l'annuler. Attendez avant de donner quelque chose en échange.", "Received recently, not final yet: an attack on the network can still undo it. Wait before giving anything in return."),
     ("Le mot de passe sera demandé à chaque envoi. Oublié, personne ne peut le retrouver : les pièces seraient perdues.", "The password will be asked for every payment. If you forget it, nobody can recover it and the coins are lost."),
     ("les deux mots de passe sont différents : rien n'a changé", "the two passwords are different: nothing changed"),
     ("les deux mots de passe sont différents : rien n'a été créé", "the two passwords are different: nothing was created"),

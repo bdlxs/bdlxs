@@ -813,7 +813,7 @@ impl App {
                             ui,
                             "dont récent :",
                             fresh.min(view.available),
-                            "Reçu il y a moins de 2 h environ : une attaque du réseau peut encore l'annuler. Attendez avant de donner quelque chose en échange.",
+                            "Reçu il y a peu, pas encore définitif : une attaque du réseau peut encore l'annuler. Attendez avant de donner quelque chose en échange.",
                         );
                     }
                     line(

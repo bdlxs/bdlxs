@@ -12,8 +12,8 @@ function el(tag, content, attrs = {}) {
 const locale = () => t("fr-FR", "en-GB");
 const number = (n, digits = 0) => n.toLocaleString(locale(), { maximumFractionDigits: digits });
 const coins = (v) => `${number(v / 1e8, 8)} BXL`;
-// Récompense fixée par la règle de la monnaie, sans les frais éventuels : moitié moins tous les 2 102 400 blocs.
-const reward = (height) => Math.floor(50e8 / 2 ** Math.floor(height / 2102400));
+// Secondes, puis minutes et heures dès que le nombre devient long.
+const duration = (s) => (s < 180 ? `${number(s)} s` : s < 10800 ? `${number(s / 60)} min` : `${number(s / 3600, 1)} h`);
 const when = (t) => new Date(t * 1000).toLocaleString(locale());
 const short = (s) => (s.length > 24 ? `${s.slice(0, 12)}…${s.slice(-8)}` : s);
 
@@ -72,7 +72,7 @@ async function loadStatus() {
     [t("Bloc actuel", "Current block"), number(n.height)],
     [t("Difficulté", "Difficulty"), number(n.difficulty)],
     [t("Puissance du réseau, environ", "Network hashrate, roughly"), rate(n.hashrate)],
-    [t("Temps moyen d'un bloc", "Average block time"), n.spacing === null ? "?" : `${number(n.spacing)} s`],
+    [t("Temps moyen d'un bloc", "Average block time"), n.spacing === null ? "?" : duration(n.spacing)],
     [t("Définitif jusqu'au bloc", "Final up to block"), n.final_height === null ? "?" : number(n.final_height)],
     [t("Pièces créées", "Coins so far"), coins(n.supply)],
     [t("Mineurs sur la pool", "Miners on the pool"), number(s.pool.miners)],
@@ -97,7 +97,7 @@ function showRhythm(list) {
   const longest = Math.max(1, ...times);
   const bars = times.map((took, i) => {
     const b = list[i];
-    const text = t(`Bloc ${number(b.height)} : ${number(took)} s`, `Block ${number(b.height)}: ${number(took)} s`);
+    const text = t(`Bloc ${number(b.height)} : ${duration(took)}`, `Block ${number(b.height)}: ${duration(took)}`);
     const bar = el("a", [], { href: `#bloc/${b.height}`, title: text, "aria-label": text });
     bar.style.setProperty("--h", `${(took / longest) * 100}%`);
     return bar;
@@ -108,7 +108,7 @@ function showRhythm(list) {
 function showBlocks(list, append) {
   if (list.length) tip = Math.max(tip, list[0].height);
   const rows = list.flatMap((b) => {
-    const main = row([blockLink(b.height), when(b.time), coins(reward(b.height)), stateBar(b.height), minerLink(b.miner)]);
+    const main = row([blockLink(b.height), when(b.time), coins(b.reward), stateBar(b.height), minerLink(b.miner)]);
     main.dataset.height = b.height;
     const lost = orphans.filter((o) => o.height === b.height);
     return [main, ...lost.map((o) => row([el("span", number(o.height), { title: o.hash }), "", coins(0), stateBar(o.height, true), ""]))];
@@ -140,7 +140,7 @@ async function showBlock(id) {
       line(t("Heure", "Time"), when(b.time)),
       line(t("Trouvé par", "Found by"), minerLink(b.miner)),
       line("Confirmations", number(b.confirmations) + (b.final ? t(" (définitif)", " (final)") : "")),
-      line(t("Récompense", "Reward"), [coins(reward(b.height)), stateBar(b.height)]),
+      line(t("Récompense", "Reward"), [coins(b.reward), stateBar(b.height)]),
       line(t("Difficulté", "Difficulty"), number(b.difficulty)),
       line(t("Taille", "Size"), `${number(b.size)} ${t("octets", "bytes")}`),
     ])),

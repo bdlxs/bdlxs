@@ -51,6 +51,7 @@ pub fn blocks(node: &Mutex<LocalNode>, params: &Value) -> Result<Value, String> 
         list.push(json!({
             "height": h, "hash": internal_to_hex(&b.header.hash()), "time": b.header.time,
             "difficulty": network_difficulty(b.header.bits), "txs": b.txs.len(), "miner": miner(&b),
+            "reward": crate::params::block_subsidy(h),
         }));
     }
     Ok(Value::Array(list))
@@ -89,7 +90,7 @@ pub fn block(n: &mut LocalNode, params: &Value) -> Result<Value, String> {
         "final": n.tree.is_final(height) == Some(true),
         "time": b.header.time, "bits": format!("{:08x}", b.header.bits),
         "difficulty": network_difficulty(b.header.bits), "size": b.serialize(true).len(),
-        "miner": miner(&b), "tx_count": b.txs.len(), "txs": txs,
+        "reward": crate::params::block_subsidy(height), "miner": miner(&b), "tx_count": b.txs.len(), "txs": txs,
     }))
 }
 
