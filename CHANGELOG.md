@@ -1,5 +1,15 @@
 # Versions
 
+## 1.0.1
+
+- Portefeuille graphique : « Les déplacer » ne crée plus une adresse à chaque fois ; les adresses vides sont
+  cachées, et chaque adresse montre ce qu'elle contient.
+- Site : état de chaque bloc en barre de progression (maturation, mature, orphelin), à la place du nombre
+  d'envois.
+- Site : un ancien fichier gardé par le navigateur ne décale plus les colonnes après une mise à jour.
+
+Les règles de la monnaie n'ont pas changé : un nœud 1.0.0 continue de marcher.
+
 ## 1.0.0
 
 Première version publique. **Expérimentale : BXL n'a aucune valeur, et aucun humain spécialiste n'a encore

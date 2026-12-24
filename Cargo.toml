@@ -1,6 +1,6 @@
 [package]
 name = "monnaie"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "Nœud, Stratum solo et portefeuille d'une monnaie sha256d"
 license = "MIT"
