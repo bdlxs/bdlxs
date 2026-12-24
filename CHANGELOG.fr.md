@@ -2,13 +2,15 @@
 
 [English](CHANGELOG.md)
 
-## Prochaine version
+## 1.1.1
 
 - Fenêtre du portefeuille en anglais par défaut, quelle que soit la langue de l'ordinateur. Le français reste dans
   « Settings ».
 - Programme en ligne de commande (`monnaie`) : messages et journal du nœud en anglais. `BDLXS_LANG=fr`
   rend le français.
 - README, journal des versions et site en anglais par défaut.
+
+Les règles de la monnaie n'ont pas changé : un nœud 1.0.0 continue de marcher.
 
 ## 1.1.0
 

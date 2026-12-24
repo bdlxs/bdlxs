@@ -2,11 +2,13 @@
 
 [Français](CHANGELOG.fr.md)
 
-## Next version
+## 1.1.1
 
 - Wallet window: English by default, whatever the computer's language. French stays available in "Settings".
 - Command-line program (`monnaie`): messages and node log in English. `BDLXS_LANG=fr` brings French back.
 - README, changelog and website in English by default.
+
+Consensus rules are unchanged: a 1.0.0 node keeps working.
 
 ## 1.1.0
 
