@@ -6,10 +6,13 @@
 
 mod app;
 mod engine;
+mod lang;
 mod look;
 mod own_node;
+mod settings;
 
 use engine::{Config, Engine, OwnNode, View};
+use lang::tr;
 use monnaie::params::{self, Network};
 use monnaie::rpc_client::{RpcClient, RpcConfig};
 use std::path::PathBuf;
@@ -63,8 +66,10 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Config, String> {
 }
 
 fn main() {
+    lang::set_english(lang::system_is_english());
     let result = parse_args(std::env::args().skip(1)).and_then(start);
     if let Err(e) = result {
+        let e = tr(e);
         eprintln!("{e}");
         show_error(e);
         std::process::exit(1);
@@ -78,11 +83,11 @@ fn show_error(text: String) {
         viewport: size,
         ..Default::default()
     };
-    let _ = eframe::run_ui_native("Portefeuille BDLXS", options, move |ui, _| {
+    let _ = eframe::run_ui_native(&tr("Portefeuille BDLXS"), options, move |ui, _| {
         eframe::egui::CentralPanel::default().show(ui, |ui| {
             ui.label(&text);
             ui.add_space(12.0);
-            if ui.button("Fermer").clicked() {
+            if ui.button(tr("Fermer")).clicked() {
                 ui.ctx()
                     .send_viewport_cmd(eframe::egui::ViewportCommand::Close);
             }
@@ -98,6 +103,10 @@ fn start(config: Config) -> Result<(), String> {
         .map_err(|e| format!("{} : {e}", dir.display()))?;
     lock.try_lock()
         .map_err(|_| "ce portefeuille est déjà ouvert dans une autre fenêtre")?;
+
+    if let Some(english) = settings::Settings::load(dir).english {
+        lang::set_english(english);
+    }
 
     let view = Arc::new(Mutex::new(View::default()));
     let start_node = match config.own_node {
@@ -123,7 +132,7 @@ fn start(config: Config) -> Result<(), String> {
         ..Default::default()
     };
     eframe::run_native(
-        title,
+        &tr(title),
         options,
         Box::new(move |cc| {
             look::set_style(&cc.egui_ctx);

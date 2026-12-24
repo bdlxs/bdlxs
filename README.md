@@ -13,6 +13,13 @@ portefeuille en ligne de commande en Rust, dans un seul programme (`monnaie`).
 > l'ouverture du réseau. Aucune pièce n'a été créée avant le genesis : la coinbase de chaque
 > bloc ne peut pas dépasser la récompense plus les frais.
 
+## Commencer / Get started
+
+**[Télécharger le portefeuille](https://github.com/bdlxs/bdlxs/releases/latest)** pour Windows ou Linux : il contient
+déjà un nœud, et peut ouvrir votre propre pool.
+
+**English:** [Getting started](docs/GETTING-STARTED.md) (wallet, node, mining) and [Run a pool](docs/RUN-A-POOL.md).
+
 ## Documents
 
 [Installer un nœud](docs/INSTALLER-UN-NOEUD.md) · [Miner à la maison](docs/HOME_MINING.md) ·
@@ -150,7 +157,10 @@ cd gui && cargo build --release
 ./target/release/bdlxs-wallet --datadir DOSSIER    # dossier de wallet.json, ~/.bdlxs par défaut
 ```
 
-- Elle parle à un nœud lancé sur la même machine (`--rpc IP:PORT` pour un autre port).
+- Si aucun nœud ne tourne sur la machine, elle lance le sien, relié au réseau. `--node` l'y oblige ; `--rpc IP:PORT`
+  désigne un nœud précis, et n'en lance alors jamais.
+- L'onglet « Miner » ouvre une pool solo sur le port 39737, avec le nœud de la fenêtre seulement.
+- Français ou anglais, selon l'ordinateur ou au choix dans « Réglages ».
 - Elle utilise le même `wallet.json` que la ligne de commande. Son journal des envois est dans
   `wallet-gui.json`, à côté.
 - Les deux peuvent servir en même temps : si l'autre a modifié le portefeuille entre-temps, rien n'est
@@ -175,7 +185,8 @@ Le nœud mine seul tant que ni pair (`--peer IP:PORT`) ni écoute (`--listen IP:
 donné. Le RPC n'écoute que sur 127.0.0.1. Options : `--datadir`, `--min-diff N` (256 par défaut, plancher du BM1370),
 `--testnet` pour le réseau de test, `--regtest` pour des essais sur une seule machine.
 
-**Ne redirigez jamais le port Stratum sur la box** : cette porte est faite pour le réseau local.
+Le port Stratum peut être redirigé sur la box pour accueillir des mineurs d'Internet : ils se partagent 192 places et
+ont les mêmes limites que par un relais. Tout est expliqué dans [RUN-A-POOL.md](docs/RUN-A-POOL.md) (en anglais).
 
 ## Rejoindre le réseau
 
@@ -207,7 +218,7 @@ refusé, et le nœud n'ajuste jamais son heure d'après le réseau.
 ```
 
 Pour être joignable depuis Internet, redirigez sur la box **le seul port TCP 39735** vers le PC
-et autorisez-le dans le pare-feu. **Jamais 39736 (RPC) ni 39737 (Stratum).** Un nœud ouvert
+et autorisez-le dans le pare-feu. **Jamais 39736 (RPC).** Un nœud ouvert
 montre son adresse IP publique aux autres nœuds. Limites : 32 pairs entrants
 (`--max-inbound N`), 4 par adresse IP (par /64 en IPv6), 8 sortants.
 

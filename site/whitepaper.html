@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>BDLXS (BXL) whitepaper</title>
 <meta name="description" content="BDLXS (BXL) whitepaper: SHA-256d proof of work, issuance, difficulty, chain selection and risks.">
-<link rel="icon" href="bdlxs.png">
-<link rel="preload" href="dm-sans.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css">
-<script src="ui.js"></script>
+<link rel="icon" href="/bdlxs.png">
+<link rel="preload" href="/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+<script src="/ui.js"></script>
 </head>
 <body class="reading" data-fr="BDLXS (BXL), livre blanc" data-en="BDLXS (BXL) whitepaper">
 <header class="hero">
@@ -19,6 +19,7 @@
 <a href="/#miner"><span lang="fr">Miner</span><span lang="en">Mining</span></a>
 <a href="/#monnaie"><span lang="fr">Monnaie</span><span lang="en">Coin</span></a>
 <a href="/#blocs"><span lang="fr">Blocs</span><span lang="en">Blocks</span></a>
+<a href="/#telecharger"><span lang="fr">Portefeuille</span><span lang="en">Wallet</span></a>
 <a href="/whitepaper">Whitepaper</a>
 </nav>
 <button id="theme" type="button"></button>
@@ -27,7 +28,8 @@
 </header>
 <main class="paper in">
 <h1><span lang="fr">Livre blanc de BDLXS</span><span lang="en">BDLXS whitepaper</span></h1>
-<p class="muted"><span lang="fr">Version 1.0, 24 décembre 2026. Logiciel 1.0.1.</span><span lang="en">Version 1.0, 24 December 2026. Software 1.0.1.</span></p>
+<p class="muted"><span lang="fr">Version 1.0, 24 décembre 2026. Logiciel 1.1.0.</span><span lang="en">Version 1.0, 24 December 2026. Software 1.1.0.</span></p>
+<p class="muted noprint"><a href="/whitepaper.pdf"><span lang="fr">Version PDF (en anglais)</span><span lang="en">PDF version</span></a></p>
 <nav class="toc"><ul><li><a href="#resume"><span lang="fr">Résumé</span><span lang="en">Summary</span></a></li><li><a href="#but"><span lang="fr">But</span><span lang="en">Purpose</span></a></li><li><a href="#fiche"><span lang="fr">Fiche technique</span><span lang="en">Specifications</span></a></li><li><a href="#emission"><span lang="fr">Création des pièces</span><span lang="en">Coin issuance</span></a></li><li><a href="#minage"><span lang="fr">Minage</span><span lang="en">Mining</span></a></li><li><a href="#difficulte"><span lang="fr">Difficulté</span><span lang="en">Difficulty</span></a></li><li><a href="#chaine"><span lang="fr">Choix de la chaîne</span><span lang="en">Chain selection</span></a></li><li><a href="#transactions"><span lang="fr">Transactions et portefeuille</span><span lang="en">Transactions and wallet</span></a></li><li><a href="#risques"><span lang="fr">Risques</span><span lang="en">Risks</span></a></li><li><a href="#suite"><span lang="fr">Évolution</span><span lang="en">Evolution</span></a></li><li><a href="#sources"><span lang="fr">Sources</span><span lang="en">References</span></a></li></ul></nav>
 
 <section id="resume">
@@ -95,8 +97,8 @@
 <h2><span lang="fr">Transactions et portefeuille</span><span lang="en">Transactions and wallet</span></h2>
 <p lang="fr">Les transactions, les scripts et les signatures suivent les règles de Bitcoin : P2PKH, P2SH, SegWit v0, verrous de temps (BIP65, 68, 112, 113). Taproot n'est pas pris en charge : il ne faut rien envoyer à une adresse SegWit v1.</p>
 <p lang="en">Transactions, scripts and signatures follow Bitcoin's rules: P2PKH, P2SH, SegWit v0 and time locks (BIP65, 68, 112, 113). Taproot is not supported: do not send anything to a SegWit v1 address.</p>
-<p lang="fr">Le portefeuille existe en fenêtre et en ligne de commande, sous Linux. Les clés viennent de 24 mots de secours (BIP39) et le fichier est chiffré par mot de passe (Argon2id, XChaCha20-Poly1305). Sans les mots ni une sauvegarde et son mot de passe, les pièces sont perdues.</p>
-<p lang="en">The wallet comes as a desktop window and a command line, on Linux. Keys derive from 24 recovery words (BIP39) and the file is encrypted with a password (Argon2id, XChaCha20-Poly1305). Without the words, or a backup and its password, the coins are lost.</p>
+<p lang="fr">Le portefeuille existe en fenêtre et en ligne de commande, sous Windows et Linux. Les clés viennent de 24 mots de secours (BIP39) et le fichier est chiffré par mot de passe (Argon2id, XChaCha20-Poly1305). Sans les mots ni une sauvegarde et son mot de passe, les pièces sont perdues.</p>
+<p lang="en">The wallet comes as a desktop window and a command line, on Windows and Linux. Keys derive from 24 recovery words (BIP39) and the file is encrypted with a password (Argon2id, XChaCha20-Poly1305). Without the words, or a backup and its password, the coins are lost.</p>
 </section>
 
 <section id="risques">

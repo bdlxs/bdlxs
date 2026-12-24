@@ -8,7 +8,10 @@ use eframe::egui::{self, Color32, RichText};
 use monnaie::wallet::{format_amount, parse_amount};
 
 use crate::engine::{now, Command, Config, Secret, SendState, View, WalletState};
+use crate::lang::{self, tr};
 use crate::look::{self, bad, good, gray, muted, warn};
+use crate::own_node;
+use crate::settings::Settings;
 
 pub const LOGO: &[u8] = include_bytes!("../assets/bdlxs.png");
 
@@ -18,9 +21,11 @@ enum Tab {
     Send,
     Receive,
     History,
+    Mining,
 }
 
 pub struct App {
+    settings: Settings,
     config: Config,
     view: Arc<Mutex<View>>,
     commands: Sender<Command>,
@@ -68,7 +73,7 @@ pub struct App {
     qr: Option<(String, egui::TextureHandle)>,
 }
 
-/// Montant lisible : `61 600,00000000 BXL`.
+/// Montant lisible : `61 600,00000000 BXL`, ou `61,600.00000000 BXL` en anglais.
 fn coins(v: i64) -> String {
     let text = format_amount(v);
     let (int, frac) = text.split_once('.').unwrap_or((&text, ""));
@@ -79,13 +84,25 @@ fn coins(v: i64) -> String {
         }
         out.push(c);
     }
-    format!("{out},{frac} BXL")
+    match lang::english() {
+        true => format!("{}.{frac} BXL", out.replace('\u{a0}', ",")),
+        false => format!("{out},{frac} BXL"),
+    }
 }
 
 fn short(s: &str) -> String {
     match s.len() {
         0..=24 => s.to_string(),
         n => format!("{}…{}", &s[..12], &s[n - 8..]),
+    }
+}
+
+/// La virgule française devient un point. En anglais elle sépare les milliers : `1,500` y serait
+/// ambigu, donc refusé.
+fn decimal_point(amount: &str) -> String {
+    match lang::english() {
+        true => amount.into(),
+        false => amount.replace(',', "."),
     }
 }
 
@@ -98,7 +115,7 @@ fn read_form(dest: &str, amount: &str, fee: &str) -> Result<Command, String> {
     monnaie::address::script_from_address(dest)
         .map_err(|_| "Cette adresse n'est pas une adresse BDLXS valable.".to_string())?;
     let amount: String = amount.chars().filter(|c| !c.is_whitespace()).collect();
-    let amount = parse_amount(&amount.replace(',', "."))
+    let amount = parse_amount(&decimal_point(&amount))
         .map_err(|_| "Montant à corriger, par exemple 1,5 (au plus 8 décimales).".to_string())?;
     let fee_rate = match fee.trim() {
         "" => None,
@@ -125,6 +142,7 @@ fn default_backup_path() -> String {
 impl App {
     pub fn new(config: Config, view: Arc<Mutex<View>>, commands: Sender<Command>) -> App {
         App {
+            settings: Settings::load(&config.datadir),
             config,
             view,
             commands,
@@ -203,13 +221,19 @@ impl App {
                         "Transactions",
                         "La liste des transactions",
                     ),
+                    (
+                        Tab::Mining,
+                        "tx_mined",
+                        "Miner",
+                        "Votre pool : branchez vos mineurs sur cet ordinateur",
+                    ),
                 ] {
                     let image = look::icon(ui, image, 26.0);
-                    let b = egui::Button::image_and_text(image, name)
+                    let b = egui::Button::image_and_text(image, tr(name))
                         .selected(self.tab == tab)
                         .frame_when_inactive(self.tab == tab)
                         .min_size(egui::vec2(0.0, 38.0));
-                    if ui.add_enabled(ready, b).on_hover_text(help).clicked() {
+                    if ui.add_enabled(ready, b).on_hover_text(tr(help)).clicked() {
                         self.tab = tab;
                     }
                 }
@@ -226,15 +250,16 @@ impl App {
                 }
                 WalletState::Missing => self.welcome(ui, &view),
                 WalletState::Error(e) => {
-                    ui.heading("Portefeuille illisible");
-                    ui.colored_label(bad(ui), e);
-                    ui.label("Rien n'a été modifié.");
+                    ui.heading(tr("Portefeuille illisible"));
+                    ui.colored_label(bad(ui), tr(e));
+                    ui.label(tr("Rien n'a été modifié."));
                 }
                 WalletState::Ready => match self.tab {
                     Tab::Overview => self.overview(ui, &view),
                     Tab::Send => self.send(ui, &view),
                     Tab::Receive => self.receive(ui, &view),
                     Tab::History => self.history(ui, &view),
+                    Tab::Mining => self.mining(ui, &view),
                 },
             }
         });
@@ -252,10 +277,11 @@ impl App {
         let ready = view.wallet == WalletState::Ready;
         let missing = view.wallet == WalletState::Missing && !view.busy;
         let item = |ui: &mut egui::Ui, enabled: bool, text: &str| {
-            ui.add_enabled(enabled, egui::Button::new(text)).clicked()
+            ui.add_enabled(enabled, egui::Button::new(tr(text)))
+                .clicked()
         };
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("Fichier", |ui| {
+            ui.menu_button(tr("Fichier"), |ui| {
                 if item(ui, missing, "Nouveau portefeuille") {
                     self.order(Command::CreateWallet);
                 }
@@ -271,7 +297,7 @@ impl App {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
-            ui.menu_button("Réglages", |ui| {
+            ui.menu_button(tr("Réglages"), |ui| {
                 let password = match view.has_password {
                     true => "Changer le mot de passe…",
                     false => "Chiffrer le portefeuille…",
@@ -283,9 +309,17 @@ impl App {
                     self.show_words = true;
                 }
                 ui.separator();
-                ui.checkbox(&mut self.masked, "Masquer les montants");
+                ui.checkbox(&mut self.masked, tr("Masquer les montants"));
+                ui.separator();
+                for (name, english) in [("Français", false), ("English", true)] {
+                    if ui.radio(lang::english() == english, name).clicked() {
+                        lang::set_english(english);
+                        self.settings.english = Some(english);
+                        self.settings.save(&self.config.datadir);
+                    }
+                }
             });
-            ui.menu_button("Aide", |ui| {
+            ui.menu_button(tr("Aide"), |ui| {
                 if item(ui, true, "À propos du portefeuille BDLXS") {
                     self.show_about = true;
                 }
@@ -314,21 +348,21 @@ impl App {
                 Some(n) => (Ok("À jour"), n.height),
             };
             match state {
-                Ok(t) => ui.label(t),
+                Ok(t) => ui.label(tr(t)),
                 Err(t) => ui
                     .colored_label(bad(ui), t)
-                    .on_hover_text(match &view.node {
+                    .on_hover_text(tr(match &view.node {
                         None => match view.own_node.as_deref() {
                             None => format!("{} : {}", self.config.rpc_addr, view.node_error),
                             Some("") => "Encore quelques secondes.".into(),
                             Some(why) => why.into(),
                         },
                         Some(_) => "Le solde affiché peut être ancien.".into(),
-                    }),
+                    })),
             };
             if view.node.is_some() {
                 ui.separator();
-                ui.label(format!("Bloc {height}"));
+                ui.label(tr(format!("Bloc {height}")));
             }
             if view.busy {
                 ui.spinner();
@@ -339,7 +373,7 @@ impl App {
                     Err(t) => ("warning", bad(ui), t),
                 };
                 ui.add(look::icon(ui, image, 18.0).tint(color))
-                    .on_hover_text(text);
+                    .on_hover_text(tr(text));
                 let peers = view.node.as_ref().map_or(0, |n| n.peers);
                 let image = match peers {
                     0 => "connect0",
@@ -349,26 +383,26 @@ impl App {
                     _ => "connect4",
                 };
                 ui.add(look::icon(ui, image, 18.0))
-                    .on_hover_text(match peers {
+                    .on_hover_text(tr(match peers {
                         0 | 1 => format!("{peers} connexion au réseau BDLXS"),
                         p => format!("{p} connexions au réseau BDLXS"),
-                    });
+                    }));
                 if view.wallet == WalletState::Ready {
                     let (image, text) = match view.has_words {
                         true => ("hd_enabled", "Ce portefeuille a ses 24 mots"),
                         false => ("hd_disabled", "Ce portefeuille n'a pas encore de 24 mots"),
                     };
-                    ui.add(look::icon(ui, image, 18.0)).on_hover_text(text);
+                    ui.add(look::icon(ui, image, 18.0)).on_hover_text(tr(text));
                     let (image, text) = match view.has_password {
                         true => ("lock_closed", "Protégé par un mot de passe"),
                         false => ("lock_open", "Sans mot de passe"),
                     };
-                    ui.add(look::icon(ui, image, 18.0)).on_hover_text(text);
+                    ui.add(look::icon(ui, image, 18.0)).on_hover_text(tr(text));
                 }
                 ui.label("BXL");
                 if self.config.network != "main" {
                     ui.separator();
-                    ui.colored_label(warn(ui), "Réseau de test : pièces sans valeur");
+                    ui.colored_label(warn(ui), tr("Réseau de test : pièces sans valeur"));
                 }
             });
         });
@@ -389,7 +423,7 @@ impl App {
                                 false => ("warning", bad(ui)),
                             };
                             ui.add(look::icon(ui, image, 18.0).tint(color));
-                            ui.add(egui::Label::new(text).wrap());
+                            ui.add(egui::Label::new(tr(text)).wrap());
                         });
                     });
                 });
@@ -458,7 +492,7 @@ impl App {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if let Some(name) = button {
                                 if ui
-                                    .add_enabled(!view.busy, egui::Button::new(name))
+                                    .add_enabled(!view.busy, egui::Button::new(tr(name)))
                                     .clicked()
                                 {
                                     match name {
@@ -473,7 +507,7 @@ impl App {
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
                                     ui.add(look::icon(ui, "warning", 18.0));
-                                    ui.add(egui::Label::new(text).wrap());
+                                    ui.add(egui::Label::new(tr(text)).wrap());
                                 },
                             );
                         });
@@ -488,14 +522,13 @@ impl App {
         }
         look::modal(ui, egui::Id::unique("mot de passe")).show(ui.ctx(), |ui| {
             ui.set_width(560.0);
-            ui.heading(if view.has_password {
+            ui.heading(tr(if view.has_password {
                 "Changer le mot de passe"
             } else {
                 "Protéger le portefeuille"
-            });
+            }));
             ui.label(
-                "Il sera demandé à chaque envoi. Voir le solde, recevoir et miner restent libres.",
-            );
+                tr("Il sera demandé à chaque envoi. Voir le solde, recevoir et miner restent libres."));
             if view.has_password {
                 password_field(ui, "Mot de passe actuel", &mut self.old_password);
             }
@@ -508,17 +541,16 @@ impl App {
             );
             ui.colored_label(
                 warn(ui),
-                "Oublié, personne ne peut le retrouver : vos pièces seraient perdues. Notez-le sur \
-                 papier, à l'abri.",
-            );
-            ui.checkbox(&mut self.understood, "J'ai compris et je l'ai noté");
+                tr("Oublié, personne ne peut le retrouver : vos pièces seraient perdues. Notez-le sur \
+                 papier, à l'abri."));
+            ui.checkbox(&mut self.understood, tr("J'ai compris et je l'ai noté"));
             let min = monnaie::walletlock::MIN_PASSWORD;
             let short = new.0.chars().count() < min;
             let same = *new.0 == *again.0;
             if !new.0.is_empty() && short {
-                ui.colored_label(bad(ui), format!("Au moins {min} caractères."));
+                ui.colored_label(bad(ui), tr(format!("Au moins {min} caractères.")));
             } else if !again.0.is_empty() && !same {
-                ui.colored_label(bad(ui), "Les deux mots de passe sont différents.");
+                ui.colored_label(bad(ui), tr("Les deux mots de passe sont différents."));
             }
             ui.horizontal(|ui| {
                 let can = !view.busy && self.understood && !short && same;
@@ -528,7 +560,7 @@ impl App {
                     let new = std::mem::take(&mut self.new_password[0]);
                     self.order(Command::SetPassword { old, new });
                 }
-                if ui.button("Annuler").clicked() || save {
+                if ui.button(tr("Annuler")).clicked() || save {
                     self.show_password = false;
                     self.old_password = Secret::default();
                     self.new_password = Default::default();
@@ -539,16 +571,18 @@ impl App {
     }
 
     fn welcome(&mut self, ui: &mut egui::Ui, view: &View) {
-        ui.heading("Bienvenue");
-        ui.label("Il n'y a pas encore de portefeuille dans ce dossier :");
+        ui.heading(tr("Bienvenue"));
+        ui.label(tr("Il n'y a pas encore de portefeuille dans ce dossier :"));
         ui.monospace(self.config.datadir.display().to_string());
-        ui.label("Si vous en avez déjà un, fermez cette fenêtre et ouvrez-la sur son dossier.");
+        ui.label(tr(
+            "Si vous en avez déjà un, fermez cette fenêtre et ouvrez-la sur son dossier.",
+        ));
         ui.add_space(8.0);
         if primary(ui, !view.busy, "Créer un portefeuille").clicked() {
             self.order(Command::CreateWallet);
         }
         ui.add_space(4.0);
-        let b = egui::Button::new("Retrouver le mien avec 24 mots");
+        let b = egui::Button::new(tr("Retrouver le mien avec 24 mots"));
         if ui.add_enabled(!view.busy, b).clicked() {
             self.show_restore = true;
         }
@@ -560,11 +594,11 @@ impl App {
         }
         look::modal(ui, egui::Id::unique("24 mots")).show(ui.ctx(), |ui| {
             ui.set_width(600.0);
-            ui.heading("Vos 24 mots");
+            ui.heading(tr("Vos 24 mots"));
             let mut close = false;
             match &view.words {
                 None if !view.has_password => {
-                    ui.label("Mettez d'abord un mot de passe : il protège aussi les 24 mots.");
+                    ui.label(tr("Mettez d'abord un mot de passe : il protège aussi les 24 mots."));
                     ui.horizontal(|ui| {
                         if primary(ui, true, "Mettre un mot de passe").clicked() {
                             self.show_password = true;
@@ -575,20 +609,18 @@ impl App {
                 }
                 None => {
                     ui.label(
-                        "Écrits sur papier, ils permettent de retrouver vos pièces sans cet ordinateur ni \
-                         aucun fichier.",
-                    );
+                        tr("Écrits sur papier, ils permettent de retrouver vos pièces sans cet ordinateur ni \
+                         aucun fichier."));
                     if !view.addresses.is_empty() && !view.words_cover_all {
                         ui.colored_label(
                             warn(ui),
-                            "Ils ne couvrent que les nouvelles adresses. Pour les anciennes, gardez aussi \
-                             une sauvegarde du fichier.",
-                        );
+                            tr("Ils ne couvrent que les nouvelles adresses. Pour les anciennes, gardez aussi \
+                             une sauvegarde du fichier."));
                     }
-                    ui.colored_label(warn(ui), "Personne ne doit les voir : ils donnent accès à tout.");
+                    ui.colored_label(warn(ui), tr("Personne ne doit les voir : ils donnent accès à tout."));
                     password_field(ui, "Mot de passe", &mut self.password);
                     if !view.words_error.is_empty() {
-                        ui.colored_label(bad(ui), &view.words_error);
+                        ui.colored_label(bad(ui), tr(&view.words_error));
                     }
                     ui.horizontal(|ui| {
                         let text = match view.has_words {
@@ -600,11 +632,11 @@ impl App {
                             let password = std::mem::take(&mut self.password);
                             self.order(Command::ShowWords(password));
                         }
-                        let b = egui::Button::new("Chercher plus loin");
+                        let b = egui::Button::new(tr("Chercher plus loin"));
                         let b = |ui: &mut egui::Ui| ui.add_enabled(can, b);
                         if view.has_words
                             && b(ui)
-                                .on_hover_text("S'il manque des pièces après avoir tapé vos 24 mots")
+                                .on_hover_text(tr("S'il manque des pièces après avoir tapé vos 24 mots"))
                                 .clicked()
                         {
                             let password = std::mem::take(&mut self.password);
@@ -615,12 +647,12 @@ impl App {
                     });
                 }
                 Some(w) if self.written && w.quiz.is_some() => {
-                    ui.label("Sur votre feuille, retrouvez ces trois mots.");
+                    ui.label(tr("Sur votre feuille, retrouvez ces trois mots."));
                     for (n, a) in w.quiz.unwrap().iter().zip(&mut self.answers) {
                         secret_field(ui, &format!("Mot n° {}", n + 1), a, false);
                     }
                     if !w.error.is_empty() {
-                        ui.colored_label(bad(ui), &w.error);
+                        ui.colored_label(bad(ui), tr(&w.error));
                     }
                     ui.horizontal(|ui| {
                         let can = !view.busy && self.answers.iter().all(|a| !a.0.is_empty());
@@ -628,7 +660,7 @@ impl App {
                             let answers = std::mem::take(&mut self.answers);
                             self.order(Command::SaveWords(answers));
                         }
-                        if ui.button("Revoir les mots").clicked() {
+                        if ui.button(tr("Revoir les mots")).clicked() {
                             self.written = false;
                         }
                         close |= cancel(ui, view);
@@ -642,8 +674,8 @@ impl App {
                         close |= now - since > 180.0;
                         ui.ctx().request_repaint_after(std::time::Duration::from_secs(5));
                     }
-                    ui.label("Écrivez-les sur papier, dans l'ordre et avec leur numéro.");
-                    ui.colored_label(warn(ui), "Ni photo, ni fichier, ni message.");
+                    ui.label(tr("Écrivez-les sur papier, dans l'ordre et avec leur numéro."));
+                    ui.colored_label(warn(ui), tr("Ni photo, ni fichier, ni message."));
                     ui.add_space(6.0);
                     egui::Grid::new("mots")
                         .num_columns(4)
@@ -693,20 +725,22 @@ impl App {
         }
         look::modal(ui, egui::Id::unique("retrouver")).show(ui.ctx(), |ui| {
             ui.set_width(600.0);
-            ui.heading("Retrouver un portefeuille");
-            ui.label("Tapez vos 24 mots dans l'ordre, séparés par des espaces.");
-            let label = ui.label("Vos 24 mots");
+            ui.heading(tr("Retrouver un portefeuille"));
+            ui.label(tr(
+                "Tapez vos 24 mots dans l'ordre, séparés par des espaces.",
+            ));
+            let label = ui.label(tr("Vos 24 mots"));
             let edit = egui::TextEdit::multiline(&mut *self.phrase.0);
             let field = ui.add(edit.desired_width(580.0).desired_rows(4));
             forget_history(ui, field.labelled_by(label.id).id);
             let words = monnaie::words::read(&self.phrase.0);
             let count = self.phrase.0.split_whitespace().count();
             match &words {
-                Ok(_) => ui.colored_label(good(ui), "Ces 24 mots sont valables."),
-                Err(e) if count >= monnaie::words::COUNT => ui.colored_label(bad(ui), e),
-                Err(_) => ui.label(format!("{count} sur {}", monnaie::words::COUNT)),
+                Ok(_) => ui.colored_label(good(ui), tr("Ces 24 mots sont valables.")),
+                Err(e) if count >= monnaie::words::COUNT => ui.colored_label(bad(ui), tr(e)),
+                Err(_) => ui.label(tr(format!("{count} mots sur {}", monnaie::words::COUNT))),
             };
-            ui.label("Choisissez un mot de passe pour cet ordinateur.");
+            ui.label(tr("Choisissez un mot de passe pour cet ordinateur."));
             let [new, again] = &mut self.new_password;
             password_field(ui, "Nouveau mot de passe", new);
             password_field(ui, "Le même, encore une fois", again);
@@ -714,12 +748,12 @@ impl App {
             let short = new.0.chars().count() < min;
             let same = *new.0 == *again.0;
             if !new.0.is_empty() && short {
-                ui.colored_label(bad(ui), format!("Au moins {min} caractères."));
+                ui.colored_label(bad(ui), tr(format!("Au moins {min} caractères.")));
             } else if !again.0.is_empty() && !same {
-                ui.colored_label(bad(ui), "Les deux mots de passe sont différents.");
+                ui.colored_label(bad(ui), tr("Les deux mots de passe sont différents."));
             }
             if let Some((false, e)) = &view.notice {
-                ui.colored_label(bad(ui), e);
+                ui.colored_label(bad(ui), tr(e));
             }
             ui.horizontal(|ui| {
                 let can = !view.busy && words.is_ok() && !short && same;
@@ -731,7 +765,7 @@ impl App {
                         password: copy(&self.new_password[0]),
                     });
                 }
-                if ui.button("Annuler").clicked() || view.wallet == WalletState::Ready {
+                if ui.button(tr("Annuler")).clicked() || view.wallet == WalletState::Ready {
                     self.show_restore = false;
                     self.phrase = Secret::default();
                     self.new_password = Default::default();
@@ -751,11 +785,10 @@ impl App {
             let stale = view.node.as_ref().is_none_or(|n| n.syncing);
             let title = |ui: &mut egui::Ui, text: &str| {
                 ui.horizontal(|ui| {
-                    ui.heading(text);
+                    ui.heading(tr(text));
                     if stale {
                         ui.add(look::icon(ui, "warning", 18.0).tint(bad(ui))).on_hover_text(
-                            "Le nœud n'est pas à jour ou ne répond pas : ces montants peuvent être anciens.",
-                        );
+                            tr("Le nœud n'est pas à jour ou ne répond pas : ces montants peuvent être anciens."));
                     }
                 });
                 ui.add_space(4.0);
@@ -766,7 +799,7 @@ impl App {
                     title(ui, "Soldes");
                     let line = |ui: &mut egui::Ui, name: &str, v: i64, help: &str| {
                         ui.horizontal(|ui| {
-                            ui.label(name).on_hover_text(help);
+                            ui.label(tr(name)).on_hover_text(tr(help));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.label(look::bold(amount(v)));
                             });
@@ -821,10 +854,10 @@ impl App {
                 .num_columns(2)
                 .spacing([12.0, 10.0])
                 .show(ui, |ui| {
-                    let label = ui.label("Payer à :");
+                    let label = ui.label(tr("Payer à :"));
                     ui.horizontal(|ui| {
                         let width = ui.available_width() - 90.0;
-                        let edit = egui::TextEdit::singleline(&mut self.dest).hint_text(hint);
+                        let edit = egui::TextEdit::singleline(&mut self.dest).hint_text(tr(hint));
                         let field = ui.add(edit.desired_width(width)).labelled_by(label.id);
                         if look::icon_button(ui, "editpaste", "Coller l'adresse").clicked() {
                             self.dest.clear();
@@ -837,10 +870,10 @@ impl App {
                         }
                     });
                     ui.end_row();
-                    let label = ui.label("Montant :");
+                    let label = ui.label(tr("Montant :"));
                     ui.horizontal(|ui| {
-                        let edit =
-                            egui::TextEdit::singleline(&mut self.amount).hint_text("0,00000000");
+                        let edit = egui::TextEdit::singleline(&mut self.amount)
+                            .hint_text(tr("0,00000000"));
                         ui.add(edit.desired_width(200.0)).labelled_by(label.id);
                         ui.label("BXL");
                     });
@@ -851,12 +884,12 @@ impl App {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.set_min_height(30.0);
-                ui.label(look::bold("Frais de transaction :"));
-                ui.radio_value(&mut self.custom_fee, false, "Recommandés");
-                ui.radio_value(&mut self.custom_fee, true, "Personnalisés :");
+                ui.label(look::bold(tr("Frais de transaction :")));
+                ui.radio_value(&mut self.custom_fee, false, tr("Recommandés"));
+                ui.radio_value(&mut self.custom_fee, true, tr("Personnalisés :"));
                 let edit = egui::TextEdit::singleline(&mut self.fee_rate).hint_text("1");
                 ui.add_enabled(self.custom_fee, edit.desired_width(70.0));
-                ui.label("unités par vB");
+                ui.label(tr("unités par vB"));
             });
         });
         if !self.form_error.is_empty() {
@@ -878,18 +911,102 @@ impl App {
                     Err(e) => self.form_error = e,
                 }
             }
-            if ui.button("Tout effacer").clicked() {
+            if ui.button(tr("Tout effacer")).clicked() {
                 self.clear_form();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(look::bold(coins(view.available)));
-                ui.label("Solde :");
+                ui.label(tr("Solde :"));
             });
         });
         muted(
             ui,
             "Vous verrez les frais avant de confirmer. Rien ne part avant.",
         );
+    }
+
+    /// Pool solo sur le nœud de cette fenêtre.
+    fn mining(&mut self, ui: &mut egui::Ui, view: &View) {
+        look::panel(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.heading(tr("Votre pool solo"));
+            ui.label(tr("Branchez vos mineurs sur cet ordinateur au lieu d'une pool sur Internet. La récompense \
+                 entière va à l'adresse du mineur qui trouve le bloc."));
+            if view.own_node.is_none() {
+                ui.label(tr("Ce portefeuille utilise un nœud lancé à part : sa pool se règle avec ce nœud, pas ici."));
+                return;
+            }
+            ui.add_space(4.0);
+            if view.pool.is_some() {
+                let text = "Pool en marche. Elle s'arrête quand vous fermez cette fenêtre.";
+                ui.colored_label(good(ui), tr(text));
+            } else {
+                let can = view.node.as_ref().is_some_and(|n| !n.syncing);
+                if primary(ui, can, "Démarrer ma pool").clicked() {
+                    own_node::start_pool(&self.view);
+                }
+                if !can {
+                    muted(ui, "Attendez que le nœud soit à jour.");
+                }
+            }
+            if !view.pool_error.is_empty() {
+                ui.colored_label(bad(ui), tr(&view.pool_error));
+            }
+            let text = tr("La démarrer à chaque ouverture du portefeuille");
+            if ui.checkbox(&mut self.settings.pool, text).changed() {
+                self.settings.save(&self.config.datadir);
+            }
+        });
+        let Some(pool) = &view.pool else { return };
+        let port = own_node::pool_port().to_string();
+        look::panel(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.heading(tr("À régler dans le mineur"));
+            let missing = |t: &str| (tr(t), false);
+            let server = match &pool.lan {
+                Some(ip) => (ip.clone(), true),
+                None => missing("adresse de cet ordinateur introuvable"),
+            };
+            let user = match view.addresses.first() {
+                Some(a) => (format!("{a}.bitaxe"), true),
+                None => missing("créez d'abord une adresse dans « Recevoir »"),
+            };
+            egui::Grid::new("mineur")
+                .num_columns(3)
+                .spacing([16.0, 6.0])
+                .show(ui, |ui| {
+                    for (name, (value, real)) in [
+                        ("Serveur :", server),
+                        ("Port :", (port.clone(), true)),
+                        ("Utilisateur :", user),
+                        ("Mot de passe :", ("x".to_string(), true)),
+                    ] {
+                        ui.label(look::bold(tr(name)));
+                        ui.label(&value);
+                        if real && look::icon_button(ui, "editcopy", "Copier").clicked() {
+                            ui.ctx().copy_text(value);
+                        }
+                        ui.end_row();
+                    }
+                });
+            muted(
+                ui,
+                "« bitaxe » est un nom au choix, pour reconnaître la machine.",
+            );
+            ui.label(tr(format!("Mineurs connectés : {}", pool.workers)));
+            ui.label(tr(format!(
+                "Blocs trouvés depuis l'ouverture : {}",
+                pool.blocks
+            )));
+        });
+        egui::CollapsingHeader::new(tr("Ouvrir à d'autres sur Internet")).show(ui, |ui| {
+            ui.label(tr(format!(
+                "Dans votre box, redirigez le port TCP {port} vers cet ordinateur, puis donnez votre \
+                 adresse Internet. Votre adresse IP sera visible, et l'ordinateur doit rester allumé."
+            )));
+            ui.label(tr("Guide : pool avec un site, ou sans montrer son adresse"));
+            ui.monospace("https://github.com/bdlxs/bdlxs/blob/master/docs/RUN-A-POOL.md");
+        });
     }
 
     fn clear_form(&mut self) {
@@ -914,12 +1031,12 @@ impl App {
         }
         look::modal(ui, egui::Id::unique("confirmer")).show(ui.ctx(), |ui| {
             ui.set_width(520.0);
-            ui.heading("Confirmer l'envoi");
-            ui.label(if d.own {
+            ui.heading(tr("Confirmer l'envoi"));
+            ui.label(tr(if d.own {
                 "Destinataire : votre propre adresse, les pièces restent à vous"
             } else {
                 "Destinataire"
-            });
+            }));
             ui.monospace(&d.dest);
             egui::Grid::new("montants")
                 .num_columns(2)
@@ -930,20 +1047,20 @@ impl App {
                         ("Frais", d.fee),
                         ("Total", d.amount + d.fee),
                     ] {
-                        ui.label(name);
+                        ui.label(tr(name));
                         ui.label(look::bold(coins(v)));
                         ui.end_row();
                     }
                 });
             ui.colored_label(
                 warn(ui),
-                "Un envoi ne peut pas être annulé. Vérifiez bien l'adresse.",
+                tr("Un envoi ne peut pas être annulé. Vérifiez bien l'adresse."),
             );
             if view.has_password {
                 password_field(ui, "Mot de passe", &mut self.password);
             }
             if !view.draft_error.is_empty() {
-                ui.colored_label(bad(ui), &view.draft_error);
+                ui.colored_label(bad(ui), tr(&view.draft_error));
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -954,7 +1071,7 @@ impl App {
                     self.confirmed = true;
                 }
                 if ui
-                    .add_enabled(!view.busy, egui::Button::new("Annuler"))
+                    .add_enabled(!view.busy, egui::Button::new(tr("Annuler")))
                     .clicked()
                 {
                     self.password = Secret::default();
@@ -975,9 +1092,11 @@ impl App {
         }
         look::panel(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label("Donnez une adresse à la personne qui vous paie, ou à votre mineur. Une nouvelle par personne reste plus discret.");
+            ui.label(tr("Donnez une adresse à la personne qui vous paie, ou à votre mineur. Une nouvelle par personne reste plus discret."));
             if view.has_password && view.pool_empty {
-                ui.label("Plus d'adresse d'avance : la suivante demande le mot de passe.");
+                ui.label(tr(
+                    "Plus d'adresse d'avance : la suivante demande le mot de passe.",
+                ));
                 password_field(ui, "Mot de passe", &mut self.password);
             }
             if primary(ui, !view.busy, "Créer une nouvelle adresse de réception").clicked() {
@@ -997,7 +1116,7 @@ impl App {
             .filter(|(i, a)| self.all_addresses || *i == 0 || held.contains_key(a.as_str()))
             .collect();
         ui.horizontal(|ui| {
-            ui.heading("Vos adresses");
+            ui.heading(tr("Vos adresses"));
             let hidden = view.addresses.len() - list.len();
             if hidden > 0 || self.all_addresses {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1005,7 +1124,7 @@ impl App {
                         0 => "Montrer aussi les adresses vides".to_string(),
                         n => format!("Montrer aussi les adresses vides ({n})"),
                     };
-                    ui.checkbox(&mut self.all_addresses, text);
+                    ui.checkbox(&mut self.all_addresses, tr(text));
                 });
             }
         });
@@ -1020,11 +1139,14 @@ impl App {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let on = chosen.is_some();
-                    if ui.add_enabled(on, egui::Button::new("Montrer")).clicked() {
+                    if ui
+                        .add_enabled(on, egui::Button::new(tr("Montrer")))
+                        .clicked()
+                    {
                         self.shown_address = chosen.clone();
                     }
                     if ui
-                        .add_enabled(on, egui::Button::new("Copier l'adresse"))
+                        .add_enabled(on, egui::Button::new(tr("Copier l'adresse")))
                         .clicked()
                     {
                         ui.ctx().copy_text(chosen.clone().unwrap_or_default());
@@ -1059,7 +1181,7 @@ impl App {
                 let amount = held.get(a.as_str()).copied().unwrap_or(0);
                 let cells = [
                     look::Cell(a.clone(), ui.visuals().text_color(), false),
-                    look::Cell(text.into(), color, false),
+                    look::Cell(tr(text), color, false),
                     look::Cell(
                         coins(amount).replace(" BXL", ""),
                         ui.visuals().text_color(),
@@ -1074,7 +1196,7 @@ impl App {
                     self.shown_address = Some(a.clone());
                 }
                 r.context_menu(|ui| {
-                    if ui.button("Copier l'adresse").clicked() {
+                    if ui.button(tr("Copier l'adresse")).clicked() {
                         ui.ctx().copy_text(a.clone());
                     }
                 });
@@ -1090,12 +1212,12 @@ impl App {
         look::modal(ui, egui::Id::unique("adresse")).show(ui.ctx(), |ui| {
             ui.set_width(480.0);
             ui.vertical_centered(|ui| {
-                ui.heading("Votre adresse de réception");
+                ui.heading(tr("Votre adresse de réception"));
                 let qr = self.qr(ui.ctx(), &address);
                 ui.image((qr, egui::vec2(260.0, 260.0)));
                 ui.add(egui::Label::new(look::bold(&address)).wrap());
                 if view.has_words && place.is_some_and(|i| i >= view.covered_addresses) {
-                    ui.colored_label(warn(ui), "Vos 24 mots ne couvrent pas cette adresse : prenez-en plutôt une nouvelle.");
+                    ui.colored_label(warn(ui), tr("Vos 24 mots ne couvrent pas cette adresse : prenez-en plutôt une nouvelle."));
                 }
             });
             ui.add_space(6.0);
@@ -1103,7 +1225,7 @@ impl App {
                 if primary(ui, true, "Copier").clicked() {
                     ui.ctx().copy_text(address.clone());
                 }
-                if ui.button("Fermer").clicked() {
+                if ui.button(tr("Fermer")).clicked() {
                     self.shown_address = None;
                 }
             });
@@ -1130,11 +1252,11 @@ impl App {
         ui.horizontal(|ui| {
             let choose = |ui: &mut egui::Ui, id: &str, value: &mut usize, names: &[&str]| {
                 let combo = egui::ComboBox::from_id_salt(id)
-                    .selected_text(names[*value])
+                    .selected_text(tr(names[*value]))
                     .width(120.0);
                 combo.show_ui(ui, |ui| {
                     for (i, name) in names.iter().enumerate() {
-                        ui.selectable_value(value, i, *name);
+                        ui.selectable_value(value, i, tr(*name));
                     }
                 });
             };
@@ -1158,16 +1280,16 @@ impl App {
             let width = ui.available_width() - 158.0;
             let edit = egui::TextEdit::singleline(&mut self.search);
             ui.add(
-                edit.hint_text("Chercher une adresse ou un identifiant")
+                edit.hint_text(tr("Chercher une adresse ou un identifiant"))
                     .desired_width(width),
             );
             let edit = egui::TextEdit::singleline(&mut self.min_amount);
             ui.add(
-                edit.hint_text("Montant minimum")
+                edit.hint_text(tr("Montant minimum"))
                     .desired_width(f32::INFINITY),
             );
         });
-        let min = parse_amount(&self.min_amount.trim().replace(',', ".")).unwrap_or(0);
+        let min = parse_amount(&decimal_point(self.min_amount.trim())).unwrap_or(0);
         let search = self.search.trim();
         let mut rows = moves(view);
         rows.retain(|m| {
@@ -1184,11 +1306,14 @@ impl App {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let on = chosen.is_some();
-                    if ui.add_enabled(on, egui::Button::new("Détails…")).clicked() {
+                    if ui
+                        .add_enabled(on, egui::Button::new(tr("Détails…")))
+                        .clicked()
+                    {
                         self.details = chosen.clone();
                     }
                     if ui
-                        .add_enabled(on, egui::Button::new("Copier l'identifiant"))
+                        .add_enabled(on, egui::Button::new(tr("Copier l'identifiant")))
                         .clicked()
                     {
                         ui.ctx()
@@ -1238,7 +1363,7 @@ impl App {
                 let cells = [
                     look::Cell(String::new(), color, false),
                     look::Cell(m.time.map_or(String::new(), look::date), color, false),
-                    look::Cell(m.name().into(), color, false),
+                    look::Cell(tr(m.name()), color, false),
                     look::Cell(m.address.clone(), color, false),
                     look::Cell(
                         if m.settled() {
@@ -1252,7 +1377,8 @@ impl App {
                 ];
                 let selected = Some(m.id()) == self.selected;
                 let icon = Some((m.status_icon(), color));
-                let r = look::row(ui, i, selected, icon, &widths, &cells).on_hover_text(m.status());
+                let r =
+                    look::row(ui, i, selected, icon, &widths, &cells).on_hover_text(tr(m.status()));
                 if r.clicked() || r.secondary_clicked() {
                     self.selected = Some(m.id());
                 }
@@ -1265,11 +1391,11 @@ impl App {
                         ("Copier le montant", &format_amount(m.amount.abs())),
                         ("Copier l'identifiant de la transaction", &m.txid),
                     ] {
-                        if ui.button(name).clicked() {
+                        if ui.button(tr(name)).clicked() {
                             ui.ctx().copy_text(value.clone());
                         }
                     }
-                    if ui.button("Détails de la transaction").clicked() {
+                    if ui.button(tr("Détails de la transaction")).clicked() {
                         self.details = Some(m.clone());
                     }
                 });
@@ -1279,8 +1405,10 @@ impl App {
 
     fn resend(&self, ui: &mut egui::Ui, view: &View, m: &Move) {
         let b = ui
-            .add_enabled(!view.busy, egui::Button::new("Renvoyer"))
-            .on_hover_text("Le donner de nouveau au nœud, s'il tarde à être confirmé");
+            .add_enabled(!view.busy, egui::Button::new(tr("Renvoyer")))
+            .on_hover_text(tr(
+                "Le donner de nouveau au nœud, s'il tarde à être confirmé",
+            ));
         if b.clicked() {
             self.order(Command::Resend(m.txid.clone()));
         }
@@ -1297,7 +1425,7 @@ impl App {
             .unwrap_or(m);
         look::modal(ui, egui::Id::unique("details")).show(ui.ctx(), |ui| {
             ui.set_width(620.0);
-            ui.heading("Détails de la transaction");
+            ui.heading(tr("Détails de la transaction"));
             egui::Grid::new("details").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
                 let mut lines = vec![
                     ("État :", m.status()),
@@ -1313,17 +1441,16 @@ impl App {
                 }
                 lines.push(("Identifiant :", m.txid.clone()));
                 for (name, value) in lines {
-                    ui.label(look::bold(name));
-                    ui.add(egui::Label::new(value).wrap());
+                    ui.label(look::bold(tr(name)));
+                    ui.add(egui::Label::new(tr(value)).wrap());
                     ui.end_row();
                 }
             });
             if m.sent == Some(SendState::Likely) {
                 ui.colored_label(
                     warn(ui),
-                    "Ses pièces sont dépensées, sans doute par cet envoi, mais rien ne le prouve d'ici. \
-                     Demandez au destinataire avant de le refaire.",
-                );
+                    tr("Ses pièces sont dépensées, sans doute par cet envoi, mais rien ne le prouve d'ici. \
+                     Demandez au destinataire avant de le refaire."));
             }
             if primary(ui, true, "Fermer").clicked() {
                 self.details = None;
@@ -1340,12 +1467,11 @@ impl App {
             ui.horizontal(|ui| {
                 ui.add(look::icon(ui, "logo", 96.0));
                 ui.vertical(|ui| {
-                    ui.heading(concat!("Portefeuille BDLXS ", env!("CARGO_PKG_VERSION")));
-                    ui.label("Copyright © 2026 The BDLXS developers");
+                    ui.heading(tr(concat!("Portefeuille BDLXS ", env!("CARGO_PKG_VERSION"))));
+                    ui.label(tr("Copyright © 2026 The BDLXS developers"));
                     ui.label(
-                        "Logiciel libre, licence MIT, fourni sans garantie. Présentation et icônes reprises de \
-                         Bitcoin Core (The Bitcoin Core developers ; icônes Typicons de Stephen Hutchings).",
-                    );
+                        tr("Logiciel libre, licence MIT, fourni sans garantie. Présentation et icônes reprises de \
+                         Bitcoin Core (The Bitcoin Core developers ; icônes Typicons de Stephen Hutchings)."));
                 });
             });
             if primary(ui, true, "Fermer").clicked() {
@@ -1360,31 +1486,30 @@ impl App {
         }
         look::modal(ui, egui::Id::unique("sauvegarde")).show(ui.ctx(), |ui| {
             ui.set_width(560.0);
-            ui.heading("Sauvegarder le portefeuille");
-            ui.label("Copiez-le sur une clé USB, gardée ailleurs que près de l'ordinateur.");
+            ui.heading(tr("Sauvegarder le portefeuille"));
+            ui.label(tr("Copiez-le sur une clé USB, gardée ailleurs que près de l'ordinateur."));
             muted(ui, "Sur le même disque que le portefeuille, une panne détruirait les deux.");
             if view.has_password {
-                ui.label("Le même mot de passe la protège : sans lui, elle ne sert à rien.");
+                ui.label(tr("Le même mot de passe la protège : sans lui, elle ne sert à rien."));
             } else {
                 ui.colored_label(
                     warn(ui),
-                    "Ce fichier n'est pas protégé par un mot de passe : qui l'a peut prendre vos pièces.",
-                );
+                    tr("Ce fichier n'est pas protégé par un mot de passe : qui l'a peut prendre vos pièces."));
             }
             if let Some(t) = view.auto_copy {
                 let text = format!("Copie automatique sur un autre ordinateur : dernière le {}.", look::date(t));
-                ui.colored_label(good(ui), text);
+                ui.colored_label(good(ui), tr(text));
             }
-            let label = ui.label("Fichier à créer");
+            let label = ui.label(tr("Fichier à créer"));
             ui.add(egui::TextEdit::singleline(&mut self.backup_path).desired_width(540.0))
                 .labelled_by(label.id);
             ui.horizontal(|ui| {
-                let can = !view.busy && self.backup_path.trim().starts_with('/');
+                let can = !view.busy && std::path::Path::new(self.backup_path.trim()).is_absolute();
                 if primary(ui, can, "Enregistrer la copie").clicked() {
                     self.order(Command::Backup(self.backup_path.trim().into()));
                     self.show_backup = false;
                 }
-                if ui.button("Annuler").clicked() {
+                if ui.button(tr("Annuler")).clicked() {
                     self.show_backup = false;
                 }
             });
@@ -1397,7 +1522,7 @@ fn password_field(ui: &mut egui::Ui, name: &str, text: &mut Secret) {
 }
 
 fn secret_field(ui: &mut egui::Ui, name: &str, text: &mut Secret, hidden: bool) {
-    let label = ui.label(name);
+    let label = ui.label(tr(name));
     let edit = egui::TextEdit::singleline(&mut *text.0).password(hidden);
     let field = ui.add(edit.desired_width(360.0)).labelled_by(label.id);
     forget_history(ui, field.id);
@@ -1414,12 +1539,12 @@ fn forget_history(ui: &egui::Ui, field: egui::Id) {
 /// Bouton principal, au contour marqué.
 fn primary(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Response {
     let line = egui::Stroke::new(1.5, ui.visuals().hyperlink_color);
-    ui.add_enabled(enabled, egui::Button::new(text).stroke(line))
+    ui.add_enabled(enabled, egui::Button::new(tr(text)).stroke(line))
 }
 
 /// Éteint pendant un travail : on ne saurait pas s'il est fait ou annulé.
 fn cancel(ui: &mut egui::Ui, view: &View) -> bool {
-    ui.add_enabled(!view.busy, egui::Button::new("Annuler"))
+    ui.add_enabled(!view.busy, egui::Button::new(tr("Annuler")))
         .clicked()
 }
 
@@ -1619,9 +1744,9 @@ fn recent(ui: &mut egui::Ui, m: &Move, amount: &str) -> egui::Response {
         font,
         gray(ui),
     );
-    let text = format!("{} {amount} {}", m.name(), m.status());
+    let text = format!("{} {amount} {}", tr(m.name()), tr(m.status()));
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
-    r.on_hover_text(m.status())
+    r.on_hover_text(tr(m.status()))
 }
 
 impl eframe::App for App {

@@ -1,8 +1,14 @@
 # Installer un nœud BDLXS (BXL)
 
 Un nœud télécharge la chaîne BDLXS, vérifie chaque bloc et aide le réseau à tenir. Il en faut un
-pour avoir un portefeuille ou pour miner. Ce guide est prévu pour **Linux** (Debian ou Ubuntu) ;
-il faut un PC allumé, environ 2 Go d'espace libre et une vingtaine de minutes.
+pour avoir un portefeuille ou pour miner chez soi.
+
+**Le plus simple** : le portefeuille en fenêtre, pour Windows ou Linux, contient déjà un nœud. Prenez-le sur la
+[page de la dernière version](https://github.com/bdlxs/bdlxs/releases/latest) et ouvrez-le ; l'onglet « Miner » y
+ouvre aussi votre propre pool. Une pool pour tout le monde : [RUN-A-POOL.md](RUN-A-POOL.md) (en anglais).
+
+La suite est pour un nœud **sans fenêtre, sous Linux** (Debian ou Ubuntu), compilé soi-même : un PC allumé, environ
+2 Go d'espace libre et une vingtaine de minutes.
 
 BDLXS est une monnaie toute jeune et expérimentale : elle n'a pas de cours, et rien ne garantit
 qu'elle en ait un un jour. Le créateur a miné seul jusqu'à l'ouverture du réseau.
@@ -108,7 +114,8 @@ La récompense d'un bloc est utilisable 100 blocs plus tard, soit environ 1 h 40
 
 ## Sécurité
 
-- N'ouvrez **jamais** les ports 39736 et 39737 sur votre box.
+- N'ouvrez **jamais** le port 39736 sur votre box. Le 39737 est la pool : ouvrez-le seulement pour accueillir des
+  mineurs d'Internet.
 - Votre adresse IP est visible des nœuds auxquels vous vous connectez.
 - Gardez l'horloge du PC à l'heure automatique : un bloc trop en avance est refusé.
 - Pour rendre votre nœud joignable depuis Internet, lisez « Ouvrir son nœud » dans le

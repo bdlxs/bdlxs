@@ -27,6 +27,9 @@ const PAGE: u32 = 20;
 
 const HTML: &str = include_str!("../site/pool.html");
 const PAPER: &str = include_str!("../site/whitepaper.html");
+const NEWS: &str = include_str!("../site/announcement.html");
+/// Fabriqué depuis `whitepaper.html` par `site/outils/pdf.sh`.
+const PDF: &[u8] = include_bytes!("../site/whitepaper.pdf");
 const FONT: &[u8] = include_bytes!("../site/dm-sans.woff2");
 const NIGHT: &str = include_str!("../site/lac-nuit.svg");
 const DAY: &str = include_str!("../site/lac-jour.svg");
@@ -39,9 +42,20 @@ const LOGO: &[u8] = include_bytes!("../site/bdlxs.png");
 /// Cloudflare) qui garde un ancien fichier ne le mélange pas avec une page neuve.
 static PAGE_HTML: LazyLock<String> = LazyLock::new(|| stamped(HTML));
 static PAPER_HTML: LazyLock<String> = LazyLock::new(|| stamped(PAPER));
+static NEWS_HTML: LazyLock<String> = LazyLock::new(|| stamped(NEWS));
+
+/// Chaque page a aussi son adresse sous `/bdlxs`.
+fn page(path: &str) -> Option<&'static str> {
+    match path.strip_prefix("/bdlxs").unwrap_or(path) {
+        "" | "/" => Some(PAGE_HTML.as_str()),
+        "/whitepaper" => Some(PAPER_HTML.as_str()),
+        "/announcement" => Some(NEWS_HTML.as_str()),
+        _ => None,
+    }
+}
 
 fn stamped(html: &str) -> String {
-    let files = [("style.css", STYLE), ("ui.js", UI), ("pool.js", SCRIPT)];
+    let files = [("/style.css", STYLE), ("/ui.js", UI), ("/pool.js", SCRIPT)];
     files
         .iter()
         .fold(html.to_string(), |page, (name, content)| {
@@ -100,10 +114,12 @@ struct Site {
 
 impl Site {
     fn get(&self, path: &str, visitor: IpAddr) -> Reply {
+        if let Some(html) = page(path) {
+            return reply("200 OK", "text/html; charset=utf-8", html);
+        }
         match path {
-            "/" => return reply("200 OK", "text/html; charset=utf-8", PAGE_HTML.as_str()),
-            "/whitepaper" => {
-                return reply("200 OK", "text/html; charset=utf-8", PAPER_HTML.as_str())
+            "/whitepaper.pdf" | "/bdlxs/whitepaper.pdf" => {
+                return reply("200 OK", "application/pdf", PDF)
             }
             "/dm-sans.woff2" => return reply("200 OK", "font/woff2", FONT),
             "/lac-nuit.svg" => return reply("200 OK", "image/svg+xml", NIGHT),
@@ -327,7 +343,7 @@ fn serve(site: &Site, s: &mut TcpStream) -> io::Result<()> {
     let api = path.starts_with("/api/");
     let keep = match (r.status, api) {
         ("200 OK", true) => "public, max-age=5",
-        ("200 OK", false) if path == "/" || path == "/whitepaper" => "no-cache",
+        ("200 OK", false) if page(&path).is_some() => "no-cache",
         ("200 OK", false) => "public, max-age=300",
         _ => "no-store",
     };
@@ -492,7 +508,7 @@ mod tests {
         // Tout ce que la page et son style demandent existe.
         assert!(get("/").contains("Cache-Control: no-cache\r\n"));
         assert!(get("/whitepaper").contains("Cache-Control: no-cache\r\n"));
-        let asked = get("/") + &get("/whitepaper") + &get("/style.css");
+        let asked = get("/") + &get("/whitepaper") + &get("/announcement") + &get("/style.css");
         let ends = [".js", ".css", ".png", ".svg", ".woff2"];
         let parts = asked.split(['"', '(', ')']);
         let parts: Vec<_> = parts
@@ -509,8 +525,17 @@ mod tests {
             assert!(p.contains("?v="), "{p} pourrait rester ancien");
         }
         for p in parts {
-            assert!(get(&format!("/{p}")).starts_with("HTTP/1.1 200"), "{p}");
+            assert!(
+                get(&format!("/{}", p.trim_start_matches('/'))).starts_with("HTTP/1.1 200"),
+                "{p}"
+            );
         }
+        for p in ["", "/", "/whitepaper", "/announcement", "/whitepaper.pdf"] {
+            let r = fetch(to, &format!("HEAD /bdlxs{p} HTTP/1.1\r\n\r\n"));
+            assert!(r.starts_with("HTTP/1.1 200"), "/bdlxs{p}");
+        }
+        assert!(get("/bdlxs.png").contains("image/png"));
+        assert!(get("/bdlxs/rien").starts_with("HTTP/1.1 404"));
         let status = body(&get("/api/v1/status"));
         assert_eq!(status["network"]["height"], 30);
         assert_eq!(status["stratum"], "pool.example:1");

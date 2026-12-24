@@ -6,7 +6,7 @@ use crate::block::Block;
 use crate::header::Hash256;
 use crate::mempool::Mempool;
 use crate::mining::{serve_rpc, LocalNode, LocalTemplateSource};
-use crate::pool::{serve_stratum, PoolConfig, PoolState};
+use crate::pool::{start_stratum, PoolConfig, PoolState};
 use crate::store::{BlockStore, HeaderSink, HeaderStore, UndoStore};
 use crate::utxo_db::UtxoDb;
 use std::io;
@@ -188,7 +188,23 @@ pub const MAX_OUTBOUND: usize = 8;
 /// Pairs entrants au plus par défaut.
 pub const DEFAULT_MAX_INBOUND: usize = 32;
 
+/// Ouvre une pool solo sur ce nœud.
+pub fn start_pool(node: &Arc<Mutex<LocalNode>>, cfg: PoolConfig) -> Result<(), String> {
+    let addr = cfg.listen_addr.clone();
+    let source = Box::new(LocalTemplateSource::new(Arc::clone(node)));
+    let state = Arc::new(Mutex::new(PoolState::new(cfg, source)));
+    let stats = Arc::clone(&state.lock().unwrap().accounting);
+    start_stratum(state).map_err(|e| format!("serveur stratum {addr} : {e}"))?;
+    node.lock().unwrap().pool_stats = Some(stats);
+    Ok(())
+}
+
 pub fn run(cfg: NodeConfig) -> Result<(), String> {
+    run_with(cfg, |_| {})
+}
+
+/// Comme `run` ; `ready` reçoit le nœud une fois ouvert, avant le réseau.
+pub fn run_with(cfg: NodeConfig, ready: impl FnOnce(&Arc<Mutex<LocalNode>>)) -> Result<(), String> {
     let mut opened = open_node(&cfg.data_dir)?;
     opened.solo =
         cfg.peers.is_empty() && cfg.seeds.is_empty() && cfg.listen.is_none() && cfg.relay.is_none();
@@ -228,18 +244,11 @@ pub fn run(cfg: NodeConfig) -> Result<(), String> {
     eprintln!("RPC à l'écoute sur {}", cfg.rpc_listen);
 
     if let Some(pool_cfg) = cfg.stratum {
-        let state = Arc::new(Mutex::new(PoolState::new(
-            pool_cfg,
-            Box::new(LocalTemplateSource::new(Arc::clone(&node))),
-        )));
-        let stats = Arc::clone(&state.lock().unwrap().accounting);
-        node.lock().unwrap().pool_stats = Some(stats);
-        std::thread::spawn(move || {
-            if let Err(e) = serve_stratum(state) {
-                eprintln!("serveur stratum : {e}");
-            }
-        });
+        if let Err(e) = start_pool(&node, pool_cfg) {
+            eprintln!("{e}");
+        }
     }
+    ready(&node);
 
     let _net = if solo {
         None

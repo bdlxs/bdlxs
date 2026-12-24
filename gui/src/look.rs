@@ -1,5 +1,6 @@
 //! L'apparence : couleurs, police, icônes et tableaux, sur le modèle de Bitcoin Core.
 
+use crate::lang::{english, tr};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, RichText, Stroke, Vec2};
 
 macro_rules! icons {
@@ -171,6 +172,7 @@ pub fn bold(text: impl Into<String>) -> RichText {
 }
 
 pub fn muted(ui: &mut egui::Ui, text: &str) {
+    let text = tr(text);
     ui.label(RichText::new(text).small().color(gray(ui)));
 }
 
@@ -212,8 +214,9 @@ pub fn paint_icon(ui: &egui::Ui, name: &'static str, rect: egui::Rect, color: Co
 }
 
 pub fn icon_button(ui: &mut egui::Ui, name: &'static str, help: &str) -> egui::Response {
+    let help = tr(help);
     let b = ui.add(egui::Button::image(icon(ui, name, 16.0)));
-    b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, help));
+    b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &help));
     b.on_hover_text(help)
 }
 
@@ -248,7 +251,7 @@ pub fn header(ui: &mut egui::Ui, widths: &[f32], titles: &[(&str, bool)]) {
     let color = ui.visuals().text_color();
     let cells: Vec<_> = titles
         .iter()
-        .map(|(t, right)| Cell(t.to_string(), color, *right))
+        .map(|(t, right)| Cell(tr(t), color, *right))
         .collect();
     cells_in(ui, rect, widths, &cells);
 }
@@ -315,7 +318,13 @@ fn local(time: u64) -> Option<chrono::DateTime<chrono::Local>> {
 }
 
 pub fn date(time: u64) -> String {
-    local(time).map_or(String::new(), |t| t.format("%d/%m/%Y %H:%M").to_string())
+    local(time).map_or(String::new(), |t| {
+        let format = match english() {
+            true => "%Y-%m-%d %H:%M",
+            false => "%d/%m/%Y %H:%M",
+        };
+        t.format(format).to_string()
+    })
 }
 
 /// Les deux heures tombent-elles le même jour (`%F`), le même mois (`%Y-%m`)… de l'ordinateur ?

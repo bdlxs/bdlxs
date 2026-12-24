@@ -160,7 +160,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "bdlxs-wallet"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "chrono",
  "eframe",
@@ -168,6 +168,7 @@ dependencies = [
  "monnaie",
  "qrcode",
  "serde_json",
+ "sys-locale",
  "zeroize",
 ]
 
@@ -1537,7 +1538,7 @@ dependencies = [
 
 [[package]]
 name = "monnaie"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "argon2",
  "bip39",
@@ -2753,6 +2754,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sys-locale"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8eab9a99a024a169fe8a903cf9d4a3b3601109bcc13bd9e3c6fff259138626c4"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "termcolor"
 version = "1.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3412,7 +3422,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -122,6 +122,14 @@ pub struct NodeInfo {
     tip: String,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct PoolInfo {
+    /// Adresse de cet ordinateur sur le réseau de la maison.
+    pub lan: Option<String>,
+    pub workers: u64,
+    pub blocks: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct CoinRow {
     pub txid: String,
@@ -174,6 +182,9 @@ pub struct View {
     pub node_error: String,
     /// Nœud lancé par cette fenêtre : pourquoi il s'est arrêté, ou vide. `None` : un autre nœud.
     pub own_node: Option<String>,
+    /// Pool ouverte sur ce nœud.
+    pub pool: Option<PoolInfo>,
+    pub pool_error: String,
     pub available: i64,
     pub maturing: i64,
     /// Monnaie rendue par des envois pas encore confirmés.
@@ -442,6 +453,17 @@ impl Engine {
                 return;
             }
         };
+        if self.view.lock().unwrap().pool.is_some() {
+            if let Ok(stats) = self.rpc.call("getpoolstats", json!([])) {
+                let workers = stats["workers"].as_u64().unwrap_or(0);
+                let blocks = stats["found"].as_u64().unwrap_or(0);
+                self.set(|v| {
+                    if let Some(p) = &mut v.pool {
+                        (p.workers, p.blocks) = (workers, blocks);
+                    }
+                });
+            }
+        }
         let (tip, height) = (node.tip.clone(), node.height);
         self.set(|v| {
             v.node = Some(node);

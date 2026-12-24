@@ -10,7 +10,7 @@ use crate::tx::{Transaction, TxOut};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
-use std::net::{IpAddr, Shutdown, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -305,6 +305,7 @@ impl PoolAccounting {
                 "miners": addresses.len(),
                 "workers": self.miners.values().map(|s| s.online).sum::<usize>(),
                 "hashrate": self.miners.values().map(|s| s.hashrate(now)).fold(0.0, |a, b| a + b),
+                "found": self.blocks_found.len(),
                 "blocks": self.blocks_found.iter().rev().take(20)
                     .map(|(h, hash, _)| json!({ "height": h,
                         "hash": crate::header::internal_to_hex(hash) }))
@@ -969,13 +970,15 @@ impl Drop for Slot {
     }
 }
 
-/// Démarre le serveur TCP Stratum v1 et le fil qui surveille la source de templates.
-pub fn serve_stratum(state: Arc<Mutex<PoolState>>) -> std::io::Result<()> {
+/// Ouvre les portes de minage et lance leurs fils, dont celui qui surveille la source de templates.
+/// Erreur si un port est déjà pris.
+pub fn start_stratum(state: Arc<Mutex<PoolState>>) -> std::io::Result<()> {
     let (addr, relay) = {
         let st = state.lock().unwrap();
         (st.cfg.listen_addr.clone(), st.cfg.relay_addr.clone())
     };
     let listener = TcpListener::bind(&addr)?;
+    let relay = relay.map(TcpListener::bind).transpose()?;
     eprintln!("stratum SOLO à l'écoute sur {addr}");
     let st = Arc::clone(&state);
     std::thread::spawn(move || {
@@ -1001,18 +1004,24 @@ pub fn serve_stratum(state: Arc<Mutex<PoolState>>) -> std::io::Result<()> {
             }
         }
     });
-    if let Some(addr) = relay {
-        let public = TcpListener::bind(&addr)?;
-        eprintln!("mineurs du relais attendus sur {addr}");
+    if let Some(public) = relay {
+        eprintln!("mineurs du relais attendus sur {}", public.local_addr()?);
         let state = Arc::clone(&state);
         std::thread::spawn(move || accept_clients(public, state, true));
     }
-    accept_clients(listener, state, false);
+    std::thread::spawn(move || accept_clients(listener, state, false));
     Ok(())
+}
+
+/// Venu d'Internet, sans relais.
+fn is_stranger(ip: &IpAddr) -> bool {
+    !crate::addrbook::is_home(ip)
 }
 
 fn accept_clients(listener: TcpListener, state: Arc<Mutex<PoolState>>, relayed: bool) {
     let slots = Slots::default();
+    // Visiteurs venus directement d'Internet : comptés ensemble, pour laisser des places à la maison.
+    let strangers = Slots::default();
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         let Ok(peer) = stream.peer_addr() else {
@@ -1024,9 +1033,18 @@ fn accept_clients(listener: TcpListener, state: Arc<Mutex<PoolState>>, relayed: 
         } else {
             MAX_CLIENTS_PER_IP
         };
-        let Some(slot) = slots.take(peer.ip(), max_here) else {
+        let ip = peer.ip().to_canonical();
+        let stranger = is_stranger(&ip);
+        // Hors de la maison, mêmes limites que par un relais.
+        let strict = relayed || stranger;
+        let all = stranger.then(|| strangers.take(Ipv4Addr::UNSPECIFIED.into(), MAX_RELAYED));
+        let slot = match &all {
+            Some(None) => None,
+            _ => slots.take(ip, max_here),
+        };
+        let Some(slot) = slot else {
             // La place rendue servira au suivant : un mineur réessaie de lui-même.
-            if relayed {
+            if strict {
                 state.lock().unwrap().cut_idle_relayed();
             }
             continue;
@@ -1034,11 +1052,11 @@ fn accept_clients(listener: TcpListener, state: Arc<Mutex<PoolState>>, relayed: 
         let state = Arc::clone(&state);
         // Plus de fil disponible : cette connexion est fermée, les autres continuent.
         let _ = std::thread::Builder::new().spawn(move || {
-            let _slot = slot;
+            let _slots = (slot, all);
             let Ok(writer) = stream.try_clone().and_then(Outbox::start) else {
                 return;
             };
-            let _ = handle_stratum_client(stream, Arc::clone(&writer), &state, relayed);
+            let _ = handle_stratum_client(stream, Arc::clone(&writer), &state, strict);
             // Le fil d'envoi s'arrête aussitôt, sans finir sa file.
             let _ = writer.stream.shutdown(Shutdown::Both);
             // Quelle que soit la raison de l'arrêt, plus aucun travail pour ce mineur.
@@ -2050,6 +2068,22 @@ mod tests {
         // Sous la limite, tout va bien ; le travail périmé seul ne coupe personne.
         assert!(!is_cut(&mut login(addr), (10..150).map(bad_share)));
         assert!(is_cut(&mut login(addr), (10..MAX_MESSAGES + 15).map(ping)));
+    }
+
+    #[test]
+    fn strangers_are_told_from_home() {
+        for (ip, stranger) in [
+            ("192.168.1.9", false),
+            ("127.0.0.1", false),
+            ("10.0.0.2", false),
+            ("::ffff:192.168.1.9", false),
+            ("203.0.113.9", true),
+            ("100.64.0.1", true),
+            ("2001:db9::1", true),
+        ] {
+            let ip: IpAddr = ip.parse().unwrap();
+            assert_eq!(is_stranger(&ip), stranger, "{ip}");
+        }
     }
 
     #[test]

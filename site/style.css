@@ -27,6 +27,9 @@ h1{font-size:clamp(3.4rem,13vw,7.6rem);font-weight:550;line-height:.95;letter-sp
 h1 svg{width:.86em;height:.86em;flex:none}
 .intro p{font-size:clamp(1.15rem,2.4vw,1.45rem);line-height:1.4;max-width:32ch;margin:1.6rem 0 2.2rem}
 .go{display:inline-block;background:var(--ink);color:var(--base);font-weight:600;text-decoration:none;border-radius:8px;padding:.9rem 1.5rem}
+.get .go{margin:0 .5rem .6rem 0}
+ol{margin:0 0 1.1rem;padding-left:1.3rem;max-width:66ch}
+li{margin-bottom:.4rem}
 .go:hover{background:var(--accent);color:var(--base)}
 
 section.part{padding-block:clamp(3.5rem,8vw,6.4rem);border-bottom:1px solid var(--line)}
@@ -93,6 +96,6 @@ footer{padding-block:2.5rem 3rem;color:var(--muted);display:flex;flex-wrap:wrap;
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 @media print{
 html,html[data-theme]{color-scheme:light;--base:#fff;--ink:#000;--muted:#444;--line:#0003;--accent:#005f86}
-.top nav,.top button,.toc,footer{display:none}
+.top nav,.top button,.toc,.noprint,footer{display:none}
 .paper{width:100%;max-width:none;padding:0}
 .paper h2,.paper h3{break-after:avoid}.paper tr,.paper li{break-inside:avoid}}

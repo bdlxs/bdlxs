@@ -1,6 +1,6 @@
 [package]
 name = "bdlxs-wallet"
-version = "1.0.1"
+version = "1.1.0"
 edition = "2021"
 description = "Portefeuille graphique BDLXS"
 license = "MIT"
@@ -11,6 +11,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "wayland", "x11", "clipboard"] }
 qrcode = { version = "0.15", default-features = false }
 serde_json = "1"
+sys-locale = "0.3"
 zeroize = "1"
 
 [target.'cfg(not(windows))'.dependencies]

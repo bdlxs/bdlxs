@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>BDLXS, une petite monnaie à miner chez soi</title>
 <meta name="description" content="BDLXS (BXL) : pool solo, état du réseau et explorateur de blocs.">
-<link rel="icon" href="bdlxs.png">
-<link rel="preload" href="dm-sans.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css">
-<script src="ui.js"></script>
+<link rel="icon" href="/bdlxs.png">
+<link rel="preload" href="/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+<script src="/ui.js"></script>
 </head>
 <body data-fr="BDLXS, une petite monnaie à miner chez soi" data-en="BDLXS, a small coin to mine at home">
 <header class="hero">
@@ -19,6 +19,7 @@
 <a href="#miner"><span lang="fr">Miner</span><span lang="en">Mining</span></a>
 <a href="#monnaie"><span lang="fr">Monnaie</span><span lang="en">Coin</span></a>
 <a href="#blocs"><span lang="fr">Blocs</span><span lang="en">Blocks</span></a>
+<a href="#telecharger"><span lang="fr">Portefeuille</span><span lang="en">Wallet</span></a>
 <a href="/whitepaper">Whitepaper</a>
 </nav>
 <button id="theme" type="button"></button>
@@ -51,12 +52,27 @@
 <div><dt><span lang="fr">Utilisateur</span><span lang="en">Username</span></dt><dd><span lang="fr">ADRESSE_BXL.salon</span><span lang="en">BXL_ADDRESS.garage</span></dd></div>
 <div><dt><span lang="fr">Mot de passe</span><span lang="en">Password</span></dt><dd>x</dd></div>
 </dl>
-<p lang="fr">« salon » est un nom au choix, pour reconnaître la machine. Bitaxe et autres mineurs SHA-256d conviennent. L'adresse BXL vient du portefeuille, fourni avec le nœud.</p>
-<p lang="en">“garage” can be any name that identifies the machine. Bitaxe and other SHA-256d miners work. The BXL address comes from the wallet, which ships with the node.</p>
+<p lang="fr">« salon » est un nom au choix, pour reconnaître la machine. Bitaxe et autres mineurs SHA-256d conviennent. L'adresse BXL vient du <a href="#telecharger">portefeuille</a>.</p>
+<p lang="en">“garage” can be any name that identifies the machine. Bitaxe and other SHA-256d miners work. The BXL address comes from the <a href="#telecharger">wallet</a>.</p>
 <p lang="fr">La pool est en solo : la récompense d'un bloc va entière à l'adresse qui l'a trouvé, sans frais et sans passer par un compte de la pool.</p>
 <p lang="en">The pool is solo: a block's whole reward goes to the address that found it, with no fee and no pool account in between.</p>
+<p lang="fr">Vous pouvez aussi ouvrir <strong>votre propre pool</strong>, chez vous ou pour tout le monde : onglet « Miner » du portefeuille, ou <a href="https://github.com/bdlxs/bdlxs/blob/master/docs/RUN-A-POOL.md">guide complet</a> (en anglais).</p>
+<p lang="en">You can also run <strong>your own pool</strong>, at home or for everyone: “Mining” tab in the wallet, or the <a href="https://github.com/bdlxs/bdlxs/blob/master/docs/RUN-A-POOL.md">full guide</a>.</p>
 <p class="muted" lang="fr">Une petite machine peut attendre très longtemps, ou ne rien trouver du tout si de plus grosses arrivent. La pool peut aussi tomber en panne : mieux vaut régler un serveur de secours dans le mineur.</p>
 <p class="muted" lang="en">A small machine may wait a very long time, or find nothing at all if bigger ones turn up. The pool can also go down, so it is worth setting a fallback server in the miner.</p>
+</div>
+</section>
+
+<section class="part split" id="telecharger">
+<h2><span lang="fr">Portefeuille et nœud</span><span lang="en">Wallet and node</span></h2>
+<div>
+<p lang="fr">Un seul programme fait les deux. Ouvrez-le : il rejoint le réseau, vérifie la chaîne et crée votre adresse.</p>
+<p lang="en">One program does both. Open it: it joins the network, checks the chain and creates your address.</p>
+<p class="get"><a class="go" href="https://github.com/bdlxs/bdlxs/releases/latest/download/bdlxs-wallet-windows.exe"><span lang="fr">Télécharger pour Windows</span><span lang="en">Download for Windows</span></a> <a class="go" href="https://github.com/bdlxs/bdlxs/releases/latest/download/bdlxs-wallet-linux.tar.gz"><span lang="fr">Télécharger pour Linux</span><span lang="en">Download for Linux</span></a></p>
+<ol lang="fr"><li>Ouvrez le programme et cliquez sur « Créer un portefeuille ».</li><li>Mettez un mot de passe, puis notez vos 24 mots sur papier. Sans eux ni sauvegarde, une panne fait tout perdre.</li><li>Dans « Recevoir », copiez votre adresse : c'est elle que vous donnez au mineur.</li></ol>
+<ol lang="en"><li>Open the program and click “Create a wallet”.</li><li>Set a password, then write your 24 words on paper. Without them or a backup, a disk failure loses everything.</li><li>In “Receive”, copy your address: that is what you give your miner.</li></ol>
+<p class="muted" lang="fr">Le programme n'est pas signé : Windows peut afficher un avertissement. Les empreintes SHA-256 sont sur la <a href="https://github.com/bdlxs/bdlxs/releases/latest">page de la version</a>, et le <a href="https://github.com/bdlxs/bdlxs/blob/master/docs/INSTALLER-UN-NOEUD.md">guide</a> explique le reste.</p>
+<p class="muted" lang="en">The program is not signed, so Windows may show a warning. SHA-256 checksums are on the <a href="https://github.com/bdlxs/bdlxs/releases/latest">release page</a>, and the <a href="https://github.com/bdlxs/bdlxs/blob/master/docs/GETTING-STARTED.md">guide</a> covers the rest.</p>
 </div>
 </section>
 
@@ -72,8 +88,6 @@
 <div><dt><span lang="fr">Algorithme</span><span lang="en">Algorithm</span></dt><dd>SHA-256d</dd></div>
 <div><dt><span lang="fr">Pièces du début</span><span lang="en">Early coins</span></dt><dd><span lang="fr">Aucune créée d'avance. Le créateur a miné seul jusqu'à l'ouverture.</span><span lang="en">None created in advance. The creator mined alone until opening.</span></dd></div>
 </dl>
-<p lang="fr">Pour tenir un nœud ou créer une adresse, il faut un PC sous Linux et le <a href="https://github.com/bdlxs/bdlxs/blob/master/docs/INSTALLER-UN-NOEUD.md">guide d'installation</a>.</p>
-<p lang="en">Running a node or creating an address takes a Linux PC and the <a href="https://github.com/bdlxs/bdlxs/blob/master/docs/INSTALLER-UN-NOEUD.md">install guide</a> (in French).</p>
 </div>
 </section>
 
@@ -86,7 +100,7 @@
 </div>
 <div id="detail" hidden></div>
 </main>
-<footer class="in"><span><span lang="fr">Code libre, licence MIT</span><span lang="en">Free code, MIT licence</span></span><a href="https://github.com/bdlxs/bdlxs">GitHub</a></footer>
-<script src="pool.js"></script>
+<footer class="in"><span><span lang="fr">Code libre, licence MIT</span><span lang="en">Free code, MIT licence</span></span><a href="/announcement"><span lang="fr">Annonce de lancement</span><span lang="en">Launch announcement</span></a><a href="https://github.com/bdlxs/bdlxs">GitHub</a></footer>
+<script src="/pool.js"></script>
 </body>
 </html>

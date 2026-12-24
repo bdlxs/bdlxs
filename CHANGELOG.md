@@ -1,5 +1,18 @@
 # Versions
 
+## 1.1.0
+
+- Portefeuille graphique : il contient son propre nœud, comme Bitcoin Core. Si un nœud tourne déjà sur l'ordinateur, il
+  s'en sert. `--rpc` seul désigne un nœud précis et n'en lance jamais.
+- Versions prêtes à l'emploi pour Windows et Linux.
+- Fenêtre en français ou en anglais, au choix dans « Réglages ».
+- Onglet « Miner » : ouvre une pool solo sur cet ordinateur, pour ses propres mineurs.
+- La porte `--stratum` peut être ouverte sur Internet : les visiteurs y ont des places comptées et des limites.
+- Site : téléchargements, annonce de lancement, livre blanc en PDF, et les mêmes pages sous `/bdlxs`.
+- Guides en anglais : `docs/GETTING-STARTED.md` et `docs/RUN-A-POOL.md`.
+
+Les règles de la monnaie n'ont pas changé : un nœud 1.0.0 continue de marcher.
+
 ## 1.0.1
 
 - Portefeuille graphique : « Les déplacer » ne crée plus une adresse à chaque fois ; les adresses vides sont

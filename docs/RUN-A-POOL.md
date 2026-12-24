@@ -1,0 +1,114 @@
+# Run your own BDLXS pool
+
+Nobody's permission is needed. The pool is **solo**: each miner logs in with a BXL address, and a block's whole reward
+goes straight to the address that found it. The pool holds nobody's money and takes no fee. There is no shared-payout
+mode and no way to charge a fee.
+
+## At home, with the wallet
+
+1. Open the wallet and wait for **Up to date**.
+2. Open the **Mining** tab and click **Start my pool**.
+3. Copy the server, port and username shown there into your miner.
+
+Tick *Start it whenever the wallet opens* to have it start by itself. The first time, Windows asks whether to allow
+connections: allow private networks. On Linux with a firewall, open the port: `sudo ufw allow 39737/tcp`.
+
+The pool stops when the window closes, so set a fallback server in your miner.
+
+## At home, without a window
+
+For a small PC that stays on. Get `monnaie`, in `bdlxs-node-linux.tar.gz`, from the
+[latest release](https://github.com/bdlxs/bdlxs/releases/latest):
+
+```sh
+./monnaie --node --peer node.bdl-pool.com:29650 --stratum 0.0.0.0:39737
+```
+
+Wait for the chain to be downloaded: the pool hands out no work before that. In the miner:
+
+| | |
+|---|---|
+| Server | the PC's address, such as `192.168.1.50` |
+| Port | `39737` |
+| Username | `BXL_ADDRESS.any_name` |
+| Password | `x` |
+
+`--diff N` sets the starting share difficulty (1024) and `--min-diff N` the lowest one (256).
+
+## Open to everyone
+
+You need a machine that stays on: at home, or a rented server. Pick one way in.
+
+**Directly.** On a rented server, open TCP port 39737. At home, forward TCP port **39737** in your router to the PC. Miners
+use your domain name or public IP address, which everyone can then see. Visitors from the Internet share 192 places, so
+that your own machines keep some, and are cut off when they send too many messages or bad shares.
+
+**Through a relay, without showing your address.** A tunnel service or a small rented server receives the miners and
+passes them to a second, local-only door:
+
+```sh
+./monnaie --node --only-peers --peer node.bdl-pool.com:29650 --stratum 192.168.1.50:39737 --stratum-relay 127.0.0.1:39747
+```
+
+Send the relay to `127.0.0.1:39747`, never to the first port: its visitors would count as machines of your home. The relay
+must carry plain TCP. The nodes you call still see your address.
+
+**Never open port 39736.** It controls the node.
+
+Stratum V1 is not encrypted. Tell your miners who runs the pool, and suggest a fallback server.
+
+## With a website
+
+The program includes the site used by [bdl-pool.com](https://bdl-pool.com): network state, miners and block explorer. It is
+a separate, read-only program with no access to any wallet. On the same machine as the node:
+
+```sh
+./monnaie web 127.0.0.1:39750 pool.example.com:39737
+```
+
+The last value is the address shown to miners. Open `http://127.0.0.1:39750` to check it, then put it behind HTTPS, for
+example with [Caddy](https://caddyserver.com):
+
+```
+pool.example.com {
+    reverse_proxy 127.0.0.1:39750 {
+        header_up CF-Connecting-IP {remote_host}
+    }
+}
+```
+
+That header tells visitors apart to limit each one. Any HTTPS server you use must set it itself and never pass on the
+one it received. A Cloudflare Tunnel already does this; it can carry the website, but not the miners.
+
+The figures are also available as JSON: `/api/v1/status`, `/api/v1/blocks`, `/api/v1/block/HEIGHT_OR_HASH` and
+`/api/v1/miner/ADDRESS`.
+
+If you change the texts, edit the files in `site/` and rebuild. Please do not present your pool as bdl-pool.com.
+
+## Keep it running (Linux)
+
+`~/.config/systemd/user/bdlxs.service`, with `monnaie` in `~/bdlxs`:
+
+```ini
+[Unit]
+Description=BDLXS node and pool
+
+[Service]
+WorkingDirectory=%h/bdlxs
+ExecStart=%h/bdlxs/monnaie --node --peer node.bdl-pool.com:29650 --stratum 0.0.0.0:39737
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+```
+
+```sh
+systemctl --user enable --now bdlxs
+loginctl enable-linger
+```
+
+## One thing to watch
+
+If a single pool finds most of the blocks, it can reverse recent payments. Several small pools are better for
+everyone than one big one.
