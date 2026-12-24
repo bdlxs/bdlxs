@@ -1,5 +1,7 @@
-//! Page publique de la pool et explorateur de blocs (`monnaie web`). Programme à part, en lecture
-//! seule : il ne connaît que quelques questions, posées au RPC du nœud, et jamais le portefeuille.
+//! Page publique de la pool, explorateur de blocs et portefeuille en ligne (`monnaie web`). Programme
+//! à part, sans accès au portefeuille de cette machine : il ne connaît que quelques questions, posées
+//! au RPC du nœud. Le portefeuille en ligne vit dans le navigateur du visiteur ; ce programme lui donne
+//! les pièces d'adresses et transmet ses envois déjà signés, sans jamais voir de clé.
 
 use crate::rpc_client::{RpcClient, RpcConfig};
 use serde_json::{json, Value};
@@ -22,11 +24,20 @@ const MAX_CACHED: usize = 500;
 /// Questions posées au nœud par seconde au plus, hors page d'accueil : en tout, et par visiteur.
 const MAX_ASKED: u32 = 20;
 const MAX_ASKED_EACH: u32 = 4;
+/// Demande du portefeuille en ligne (un envoi de 1 470 pièces tient dedans).
+const MAX_BODY: usize = 512 * 1024;
+/// Ses questions, à part : chacune parcourt toutes les pièces.
+const MAX_WALLET_ASKED: u32 = 6;
+const MAX_WALLET_ASKED_EACH: u32 = 3;
 /// Blocs par page.
 const PAGE: u32 = 20;
 
 const HTML: &str = include_str!("../site/pool.html");
 const PAPER: &str = include_str!("../site/whitepaper.html");
+const WALLET: &str = include_str!("../site/wallet.html");
+const WALLET_SCRIPT: &str = include_str!("../site/wallet.js");
+/// Fabriqué depuis `web-wallet` par `site/outils/portefeuille.sh`.
+const WALLET_CODE: &[u8] = include_bytes!("../site/wallet.wasm");
 const NEWS: &str = include_str!("../site/announcement.html");
 const LEGAL: &str = include_str!("../site/legal.html");
 /// Fabriqué depuis `whitepaper.html` par `site/outils/pdf.sh`.
@@ -43,6 +54,7 @@ const LOGO: &[u8] = include_bytes!("../site/bdlxs.png");
 /// Cloudflare) qui garde un ancien fichier ne le mélange pas avec une page neuve.
 static PAGE_HTML: LazyLock<String> = LazyLock::new(|| stamped(HTML));
 static PAPER_HTML: LazyLock<String> = LazyLock::new(|| stamped(PAPER));
+static WALLET_HTML: LazyLock<String> = LazyLock::new(|| stamped(WALLET));
 static LEGAL_HTML: LazyLock<String> = LazyLock::new(|| stamped(LEGAL));
 static NEWS_HTML: LazyLock<String> = LazyLock::new(|| stamped(NEWS));
 
@@ -51,6 +63,7 @@ fn page(path: &str) -> Option<&'static str> {
     match path.strip_prefix("/bdlxs").unwrap_or(path) {
         "" | "/" => Some(PAGE_HTML.as_str()),
         "/whitepaper" => Some(PAPER_HTML.as_str()),
+        "/wallet" => Some(WALLET_HTML.as_str()),
         "/legal" => Some(LEGAL_HTML.as_str()),
         "/announcement" => Some(NEWS_HTML.as_str()),
         _ => None,
@@ -58,11 +71,17 @@ fn page(path: &str) -> Option<&'static str> {
 }
 
 fn stamped(html: &str) -> String {
-    let files = [("/style.css", STYLE), ("/ui.js", UI), ("/pool.js", SCRIPT)];
+    let files: [(&str, &[u8]); 5] = [
+        ("/style.css", STYLE.as_bytes()),
+        ("/ui.js", UI.as_bytes()),
+        ("/pool.js", SCRIPT.as_bytes()),
+        ("/wallet.js", WALLET_SCRIPT.as_bytes()),
+        ("/wallet.wasm", WALLET_CODE),
+    ];
     files
         .iter()
         .fold(html.to_string(), |page, (name, content)| {
-            let hash = crate::header::internal_to_hex(&crate::header::sha256d(content.as_bytes()));
+            let hash = crate::header::internal_to_hex(&crate::header::sha256d(content));
             page.replace(
                 &format!("\"{name}\""),
                 &format!("\"{name}?v={}\"", &hash[..12]),
@@ -113,6 +132,58 @@ struct Site {
     /// Une seule question à la fois au nœud ; début de la seconde en cours, et questions
     /// posées depuis par chaque visiteur.
     asking: Mutex<(Instant, HashMap<IpAddr, u32>)>,
+    /// La même chose pour le portefeuille en ligne.
+    wallets: Mutex<(Instant, HashMap<IpAddr, u32>)>,
+}
+
+/// Compte une question de `visitor` ; faux s'il y en a trop dans la seconde.
+fn allowed(
+    asked: &mut (Instant, HashMap<IpAddr, u32>),
+    visitor: IpAddr,
+    each: u32,
+    all: u32,
+) -> bool {
+    if asked.0.elapsed() >= Duration::from_secs(1) {
+        *asked = (Instant::now(), HashMap::new());
+    }
+    let mine = asked.1.get(&visitor).copied().unwrap_or(0);
+    if mine >= each || asked.1.values().sum::<u32>() >= all {
+        return false;
+    }
+    asked.1.insert(visitor, mine + 1);
+    true
+}
+
+fn busy() -> Reply {
+    let why = json!({ "error": crate::lang::tr("trop de demandes, réessayez") }).to_string();
+    reply("503 Service Unavailable", "application/json", why)
+}
+
+/// Les seules questions du portefeuille en ligne, refaites ici plutôt que transmises telles quelles.
+fn wallet_question(body: &[u8]) -> Option<(&'static str, Value)> {
+    let v: Value = serde_json::from_slice(body).ok()?;
+    let hex = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let params = v["params"].as_array()?;
+    let plain = ["getblockchaininfo", "getconnectioncount", "getmempoolinfo"];
+    if let Some(m) = plain.into_iter().find(|m| v["method"] == *m) {
+        return params.is_empty().then(|| (m, json!([])));
+    }
+    match (v["method"].as_str()?, &params[..]) {
+        ("listunspent", [scripts]) => {
+            let scripts = scripts.as_array()?;
+            let fits = (1..=crate::mining::MAX_LISTUNSPENT_SCRIPTS).contains(&scripts.len());
+            // Adresses `bxl1q…` ordinaires seulement.
+            let ok = |s: &Value| {
+                s.as_str()
+                    .is_some_and(|s| s.len() == 44 && s.starts_with("0014") && hex(s))
+            };
+            (fits && scripts.iter().all(ok)).then(|| ("listunspent", json!([scripts])))
+        }
+        ("sendrawtransaction", [Value::String(tx)]) if hex(tx) => {
+            Some(("sendrawtransaction", json!([tx])))
+        }
+        _ => None,
+    }
 }
 
 impl Site {
@@ -130,6 +201,10 @@ impl Site {
             "/style.css" => return reply("200 OK", "text/css; charset=utf-8", STYLE),
             "/ui.js" => return reply("200 OK", "text/javascript; charset=utf-8", UI),
             "/pool.js" => return reply("200 OK", "text/javascript; charset=utf-8", SCRIPT),
+            "/wallet.js" => {
+                return reply("200 OK", "text/javascript; charset=utf-8", WALLET_SCRIPT)
+            }
+            "/wallet.wasm" => return reply("200 OK", "application/wasm", WALLET_CODE),
             "/bdlxs.png" => return reply("200 OK", "image/png", LOGO),
             _ => {}
         }
@@ -149,16 +224,9 @@ impl Site {
             question,
             Question::Status | Question::MiningBoard | Question::Blocks(None)
         ) {
-            if asked.0.elapsed() >= Duration::from_secs(1) {
-                *asked = (Instant::now(), HashMap::new());
+            if !allowed(&mut asked, visitor, MAX_ASKED_EACH, MAX_ASKED) {
+                return busy();
             }
-            let mine = asked.1.get(&visitor).copied().unwrap_or(0);
-            if mine >= MAX_ASKED_EACH || asked.1.values().sum::<u32>() >= MAX_ASKED {
-                let why =
-                    json!({ "error": crate::lang::tr("trop de demandes, réessayez") }).to_string();
-                return reply("503 Service Unavailable", "application/json", why);
-            }
-            asked.1.insert(visitor, mine + 1);
         }
         let r = self.ask(&question);
         let mut cache = self.cache.lock().unwrap();
@@ -171,6 +239,35 @@ impl Site {
         }
         cache.insert(question, (Instant::now(), r.clone()));
         r
+    }
+
+    /// Question du portefeuille en ligne. La réponse du nœud passe telle quelle, refus compris.
+    fn wallet(&self, body: &[u8], visitor: IpAddr) -> Reply {
+        let Some((method, params)) = wallet_question(body) else {
+            return reply("400 Bad Request", "text/plain", "bad request");
+        };
+        let mut asked = self.wallets.lock().unwrap();
+        if !allowed(&mut asked, visitor, MAX_WALLET_ASKED_EACH, MAX_WALLET_ASKED) {
+            return busy();
+        }
+        match self.rpc.call(method, params) {
+            Ok(v) => reply(
+                "200 OK",
+                "application/json",
+                json!({ "result": v }).to_string(),
+            ),
+            // Le nœud a répondu non, par opposition à un nœud injoignable.
+            Err(e) if e.starts_with(&format!("RPC {method} error")) => reply(
+                "200 OK",
+                "application/json",
+                json!({ "error": e }).to_string(),
+            ),
+            Err(_) => reply(
+                "502 Bad Gateway",
+                "application/json",
+                json!({ "error": crate::lang::tr("nœud indisponible") }).to_string(),
+            ),
+        }
     }
 
     fn cached(&self, question: &Question) -> Option<Reply> {
@@ -314,38 +411,88 @@ fn visitor(peer: IpAddr, request: &str) -> IpAddr {
     }
 }
 
-/// Une demande : (méthode, chemin, visiteur).
-fn read_request(s: &mut TcpStream) -> io::Result<(String, String, IpAddr)> {
+struct Request {
+    method: String,
+    path: String,
+    visitor: IpAddr,
+    /// Vide sauf pour le portefeuille en ligne.
+    body: Vec<u8>,
+}
+
+const WALLET_API: &str = "/api/v1/wallet";
+
+fn read_request(s: &mut TcpStream) -> io::Result<Request> {
     let peer = s.peer_addr()?.ip();
     let end = Instant::now() + DEADLINE;
     let mut data = Vec::new();
     let mut buf = [0u8; 1024];
-    while !data.windows(4).any(|w| w == b"\r\n\r\n") {
+    let mut more = |data: &mut Vec<u8>, max: usize| {
         let left = end.saturating_duration_since(Instant::now());
-        if left.is_zero() || data.len() > MAX_REQUEST {
+        if left.is_zero() || data.len() > max {
             return Err(io::ErrorKind::InvalidData.into());
         }
         s.set_read_timeout(Some(left))?;
         match s.read(&mut buf)? {
-            0 => return Err(io::ErrorKind::UnexpectedEof.into()),
-            n => data.extend_from_slice(&buf[..n]),
+            0 => Err(io::ErrorKind::UnexpectedEof.into()),
+            n => {
+                data.extend_from_slice(&buf[..n]);
+                Ok::<(), io::Error>(())
+            }
         }
-    }
+    };
+    let head = loop {
+        // Seule la fin peut être nouvelle, mais une demande est courte : tout relire suffit.
+        if let Some(i) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i + 4;
+        }
+        more(&mut data, MAX_REQUEST)?;
+    };
+    let mut body = data.split_off(head);
     let text = String::from_utf8_lossy(&data);
     let mut words = text.lines().next().unwrap_or("").split(' ');
     let (method, target) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
     let path = target.split('?').next().unwrap_or("");
-    Ok((method.to_string(), path.to_string(), visitor(peer, &text)))
+    if method == "POST" && path == WALLET_API {
+        let header = |name: &str| {
+            text.lines().skip(1).find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.eq_ignore_ascii_case(name).then(|| v.trim())
+            })
+        };
+        let len = header("content-length").and_then(|v| v.parse::<usize>().ok());
+        let len = len.filter(|n| *n <= MAX_BODY);
+        // Exiger ce type empêche une page d'un autre site de poser la question.
+        let json = header("content-type") == Some("application/json");
+        let len = len.filter(|_| json).ok_or(io::ErrorKind::InvalidData)?;
+        while body.len() < len {
+            more(&mut body, MAX_BODY)?;
+        }
+        body.truncate(len);
+    }
+    Ok(Request {
+        method: method.to_string(),
+        path: path.to_string(),
+        visitor: visitor(peer, &text),
+        body,
+    })
 }
 
 fn serve(site: &Site, s: &mut TcpStream) -> io::Result<()> {
-    let (method, path, visitor) = read_request(s)?;
+    let Request {
+        method,
+        path,
+        visitor,
+        body,
+    } = read_request(s)?;
+    let wallet = path == WALLET_API;
     let r = match method.as_str() {
+        "POST" if wallet => site.wallet(&body, visitor),
         "GET" | "HEAD" => site.get(&path, visitor),
         _ => reply("405 Method Not Allowed", "text/plain", "GET only"),
     };
     let api = path.starts_with("/api/");
     let keep = match (r.status, api) {
+        _ if wallet => "no-store",
         ("200 OK", true) => "public, max-age=5",
         ("200 OK", false) if page(&path).is_some() => "no-cache",
         ("200 OK", false) => "public, max-age=300",
@@ -354,15 +501,21 @@ fn serve(site: &Site, s: &mut TcpStream) -> io::Result<()> {
     let mut out = format!(
         "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\
          Cache-Control: {}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\
-         Content-Security-Policy: default-src 'none'; img-src 'self'; script-src 'self'; \
+         Content-Security-Policy: default-src 'none'; img-src 'self'; script-src 'self'{}; \
          connect-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; \
          frame-ancestors 'none'\r\n{}\r\n",
         r.status,
         r.kind,
         r.body.len(),
         keep,
+        // Le module du portefeuille en ligne, et rien d'autre.
+        if page(&path) == Some(WALLET_HTML.as_str()) {
+            " 'wasm-unsafe-eval'"
+        } else {
+            ""
+        },
         // Données publiques : un autre site peut les lire.
-        if api {
+        if api && !wallet {
             "Access-Control-Allow-Origin: *\r\n"
         } else {
             ""
@@ -399,6 +552,7 @@ pub fn run(listener: TcpListener, rpc_addr: String, stratum: Option<String>) {
         stratum,
         cache: Mutex::new(HashMap::new()),
         asking: Mutex::new((Instant::now(), HashMap::new())),
+        wallets: Mutex::new((Instant::now(), HashMap::new())),
     });
     let open = Arc::new(AtomicUsize::new(0));
     for s in listener.incoming() {
@@ -445,6 +599,36 @@ mod tests {
             "/api/v1/status/x",
         ] {
             assert_eq!(q(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_online_wallet_asks_only_its_own_questions() {
+        let ok = |v: Value| wallet_question(v.to_string().as_bytes()).is_some();
+        let script = format!("0014{}", "ab".repeat(20));
+        let list = |n: usize| vec![script.clone(); n];
+        assert!(ok(json!({ "method": "getmempoolinfo", "params": [] })));
+        assert!(ok(
+            json!({ "method": "listunspent", "params": [list(100)] })
+        ));
+        assert!(ok(
+            json!({ "method": "sendrawtransaction", "params": ["02ab"] })
+        ));
+        for bad in [
+            json!({ "method": "listunspent", "params": [list(101)] }),
+            json!({ "method": "listunspent", "params": [[]] }),
+            json!({ "method": "listunspent", "params": [["51"]] }),
+            json!({ "method": "listunspent", "params": [list(1), 1] }),
+            json!({ "method": "sendrawtransaction", "params": ["zz"] }),
+            json!({ "method": "sendrawtransaction", "params": [""] }),
+            json!({ "method": "getmempoolinfo", "params": [1] }),
+            json!({ "method": "getblocktemplate", "params": [] }),
+            json!({ "method": "choosechain", "params": ["00"] }),
+            json!({ "method": "generate", "params": [1, "x"] }),
+            json!({ "params": [] }),
+            json!([]),
+        ] {
+            assert!(!ok(bad.clone()), "{bad}");
         }
     }
 
@@ -517,7 +701,7 @@ mod tests {
             + &get("/announcement")
             + &get("/legal")
             + &get("/style.css");
-        let ends = [".js", ".css", ".png", ".svg", ".woff2"];
+        let ends = [".js", ".wasm", ".css", ".png", ".svg", ".woff2"];
         let parts = asked.split(['"', '(', ')']);
         let parts: Vec<_> = parts
             .filter(|p| {
@@ -550,6 +734,34 @@ mod tests {
             assert!(r.starts_with("HTTP/1.1 200"), "/bdlxs{p}");
         }
         assert!(get("/bdlxs.png").contains("image/png"));
+        // Le module du portefeuille ne tourne que sur sa page.
+        assert!(get("/wallet").contains("script-src 'self' 'wasm-unsafe-eval';"));
+        assert!(get("/").contains("script-src 'self';"));
+        let post = |path: &str, kind: &str, body: &str| {
+            let len = body.len();
+            let head =
+                format!("POST {path} HTTP/1.1\r\nContent-Type: {kind}\r\nContent-Length: {len}");
+            fetch(to, &format!("{head}\r\n\r\n{body}"))
+        };
+        let json = "application/json";
+        let info = r#"{"method":"getblockchaininfo","params":[]}"#;
+        let r = post(WALLET_API, json, info);
+        assert!(
+            r.contains("no-store") && !r.contains("Access-Control"),
+            "{r}"
+        );
+        assert_eq!(body(&r)["result"]["blocks"], 30);
+        assert!(post(WALLET_API, "text/plain", info).is_empty());
+        assert!(post(WALLET_API, json, "{}").starts_with("HTTP/1.1 400"));
+        assert!(post("/api/v1/status", json, info).starts_with("HTTP/1.1 405"));
+        assert!(get(WALLET_API).starts_with("HTTP/1.1 404"));
+        let huge = format!("POST {WALLET_API} HTTP/1.1\r\nContent-Type: {json}\r\nContent-Length: 99999999\r\n\r\n");
+        assert!(fetch(to, &huge).is_empty());
+        std::thread::sleep(Duration::from_secs(1));
+        let tx = r#"{"method":"sendrawtransaction","params":["00"]}"#;
+        assert!(body(&post(WALLET_API, json, tx))["error"].is_string());
+        let many: Vec<_> = (0..8).map(|_| post(WALLET_API, json, info)).collect();
+        assert!(many.iter().any(|r| r.contains(" 503 ")));
         assert!(get("/bdlxs/rien").starts_with("HTTP/1.1 404"));
         let status = body(&get("/api/v1/status"));
         assert_eq!(status["network"]["height"], 30);

@@ -23,6 +23,9 @@ déjà un nœud, et peut ouvrir votre propre pool.
 
 En anglais : [débuter](docs/GETTING-STARTED.md) et [ouvrir une pool](docs/RUN-A-POOL.md).
 
+Sans rien télécharger : le **[portefeuille en ligne](https://bdl-pool.com/wallet)** marche dans le navigateur et y garde
+vos clés. Une page web est moins sûre qu'un programme installé : pour de petites sommes seulement.
+
 ## Documents
 
 [Installer un nœud](docs/INSTALLER-UN-NOEUD.md) · [Miner à la maison](docs/HOME_MINING.md) ·

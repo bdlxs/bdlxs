@@ -47,6 +47,25 @@ dl.keys div:first-child{padding-top:.3rem}
 dt{color:var(--muted);font-size:.95rem}
 dd{margin:0;font-size:1.2rem;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 
+/* Portefeuille en ligne. */
+[hidden]{display:none!important}
+.wallet button{font:inherit;font-weight:600;cursor:pointer}
+.wallet .go{border:0}
+.wallet button:disabled{opacity:.5;cursor:wait}
+.acts{display:flex;flex-wrap:wrap;gap:.7rem;margin:1.4rem 0 1.1rem;max-width:none}
+.note{padding:.9rem 1.2rem;border-left:3px solid var(--accent);background:var(--line);max-width:none;overflow-wrap:anywhere}
+.note.bad{border-color:var(--bad)}
+.stack{display:block;margin:0 0 1.6rem}
+.stack label{display:block;margin:1rem 0 .35rem}
+.stack input,textarea{display:block;width:100%;box-sizing:border-box}
+textarea{background:none;color:inherit;font:inherit;border:1px solid var(--muted);border-radius:8px;padding:.7rem .95rem;resize:vertical}
+.words{display:grid;grid-template-columns:repeat(auto-fill,minmax(9.5rem,1fr));gap:.3rem 1rem;max-width:none;padding-left:2.2rem;font-size:1.1rem;font-weight:600}
+.words li::marker{color:var(--muted);font-weight:400}
+.address{font-size:1.15rem;font-weight:600;overflow-wrap:anywhere}
+#qr{width:12rem;height:12rem;background:#fff;border-radius:8px}
+#sent{list-style:none;padding:0}
+#sent li{padding:.6rem 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+
 /* Une barre par bloc, haute comme le temps qu'il a pris. */
 .rhythm{display:flex;align-items:flex-end;gap:5px;height:11rem;margin-top:2.6rem;border-bottom:1px solid var(--muted)}
 .rhythm a{flex:1;display:flex;align-items:flex-end;height:100%}

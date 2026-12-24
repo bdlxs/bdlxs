@@ -589,6 +589,7 @@ const TABLE: &[(&str, &str)] = &[
     ("en-tête qui ne prolonge pas la pointe", "header does not extend the tip"),
     ("enregistrement de bloc corrompu", "corrupted block record"),
     ("fsync raté", "fsync failed"),
+    ("les frais viennent de changer : vérifiez, puis recommencez", "the fee just changed: check it, then try again"),
     ("format attendu ADRESSE.worker", "expected ADDRESS.worker"),
     ("worker vide ou adresse absente", "empty worker name or missing address"),
     // Messages du nœud.

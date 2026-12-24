@@ -2,6 +2,12 @@
 
 [Français](CHANGELOG.fr.md)
 
+## Next version
+
+- Online wallet, in `monnaie web` (`/wallet`): create, restore, receive and send from a browser. Keys, words and
+  password stay in the browser. It uses the same code, 24 words and file as the desktop wallet.
+- Website: license, legal notice, privacy and contact.
+
 ## 1.1.1
 
 - Wallet window: English by default, whatever the computer's language. French stays available in "Settings".

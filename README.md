@@ -20,6 +20,9 @@ in a single program (`monnaie`), plus a desktop wallet.
 **[Download the wallet](https://github.com/bdlxs/bdlxs/releases/latest)** for Linux or Windows (the Windows version is
 experimental). It already includes a node and can run your own pool.
 
+Rather not download anything? The **[online wallet](https://bdl-pool.com/wallet)** runs in your browser and keeps your
+keys there. A web page is less safe than an installed program: use it for small amounts.
+
 - [Getting started](docs/GETTING-STARTED.md): wallet, node, mining
 - [Run a pool](docs/RUN-A-POOL.md): at home or for everyone
 
@@ -224,7 +227,9 @@ The Stratum port can be opened to the Internet, directly or through a relay with
 the whole reward of its blocks, straight to its address: the pool holds nobody's money. Everything is explained in
 [Run a pool](docs/RUN-A-POOL.md).
 
-`monnaie web` shows the network, miners and blocks. It is a separate, read-only program with no access to the wallet. The
+`monnaie web` shows the network, miners and blocks, and serves the online wallet. It is a separate program with no access
+to your own wallet; online wallets live in the browsers of their owners. `site/outils/portefeuille.sh` rebuilds the
+browser module from `web-wallet/`. The
 same figures as JSON: `/api/v1/status`, `/api/v1/blocks[/HEIGHT]`, `/api/v1/block/HEIGHT_OR_HASH`,
 `/api/v1/miner/ADDRESS`.
 

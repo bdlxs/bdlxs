@@ -2,6 +2,12 @@
 
 [English](CHANGELOG.md)
 
+## Prochaine version
+
+- Portefeuille en ligne, dans `monnaie web` (`/wallet`) : créer, refaire, recevoir et envoyer depuis un navigateur. Les
+  clés, les mots et le mot de passe y restent. Même code, mêmes 24 mots et même fichier que la fenêtre.
+- Site : licence, mentions légales, confidentialité et contact.
+
 ## 1.1.1
 
 - Fenêtre du portefeuille en anglais par défaut, quelle que soit la langue de l'ordinateur. Le français reste dans

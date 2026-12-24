@@ -499,12 +499,7 @@ impl Wallet {
                 path.display()
             ));
         }
-        node_knows_all(rpc, network)?;
-        let mut w = Wallet::from_secrets(network, vec![])?;
-        w.lock = Some(Lock::new(password)?);
-        w.words_from = Some(0);
-        w.entropy = Some(entropy);
-        w.search(rpc, RESTORE_GAP)?;
+        let mut w = Self::rebuild(network, entropy, password, rpc, RESTORE_GAP, RESTORE_KEPT)?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{} : {e}", dir.display()))?;
         }
@@ -512,9 +507,52 @@ impl Wallet {
         Ok(w)
     }
 
+    /// Comme `restore`, sans fichier : l'appelant garde `to_text`.
+    pub fn rebuild(
+        network: &str,
+        entropy: Entropy,
+        password: &str,
+        rpc: &dyn NodeRpc,
+        gap: usize,
+        kept: usize,
+    ) -> Result<Wallet, String> {
+        check_new_password(password)?;
+        node_knows_all(rpc, network)?;
+        let mut w = Self::empty_with_words(network, entropy)?;
+        w.search(rpc, gap, kept)?;
+        w.lock = Some(Lock::new(password)?);
+        Ok(w)
+    }
+
+    /// Portefeuille neuf tiré de 24 mots neufs, avec une première adresse, sans fichier.
+    pub fn from_new_words(
+        network: &str,
+        entropy: Entropy,
+        password: &str,
+    ) -> Result<Wallet, String> {
+        let mut w = Self::empty_with_words(network, entropy)?;
+        w.lock = Some(Lock::new(password)?);
+        w.refill()?;
+        w.take_key()?;
+        Ok(w)
+    }
+
+    fn empty_with_words(network: &str, entropy: Entropy) -> Result<Wallet, String> {
+        let mut w = Wallet::from_secrets(network, vec![])?;
+        w.words_from = Some(0);
+        w.entropy = Some(entropy);
+        Ok(w)
+    }
+
+    /// Le contenu d'un fichier, sans fichier.
+    pub fn from_text(text: &str, network: &str) -> Result<Wallet, String> {
+        let v = serde_json::from_str(text).map_err(|_| "Portefeuille illisible".to_string())?;
+        Self::parse(&v, network)
+    }
+
     /// Avance dans la suite des mots jusqu'à `gap` clés sans pièce de suite (une adresse vidée ne se
-    /// voit plus), et garde de l'avance. Rend le nombre de pièces trouvées au-delà des clés connues.
-    fn search(&mut self, rpc: &dyn NodeRpc, gap: usize) -> Result<usize, String> {
+    /// voit plus), et garde `ahead` clés d'avance. Rend le nombre de pièces trouvées au-delà des clés connues.
+    fn search(&mut self, rpc: &dyn NodeRpc, gap: usize, ahead: usize) -> Result<usize, String> {
         let known = self.public.len();
         let mut found = 0;
         let mut empty = 0;
@@ -531,7 +569,7 @@ impl Wallet {
                 None => empty += KEYPOOL_SIZE,
             }
         }
-        let kept = known.max(self.used + RESTORE_KEPT);
+        let kept = known.max(self.used + ahead);
         self.public.truncate(kept);
         self.keys.truncate(kept);
         Ok(found)
@@ -541,7 +579,7 @@ impl Wallet {
     pub fn search_more(&mut self, path: &Path, rpc: &dyn NodeRpc) -> Result<usize, String> {
         node_knows_all(rpc, &self.network)?;
         let mut next = self.clone();
-        let found = next.search(rpc, SEARCH_GAP)?;
+        let found = next.search(rpc, SEARCH_GAP, RESTORE_KEPT)?;
         if found > 0 {
             next.save(path)?;
             *self = next;
@@ -685,7 +723,7 @@ impl Wallet {
     }
 
     /// Contenu du fichier ; les clés privées sont chiffrées de nouveau si elles sont connues.
-    fn to_text(&mut self) -> Result<Zeroizing<String>, String> {
+    pub fn to_text(&mut self) -> Result<Zeroizing<String>, String> {
         if self.has_password() && !self.is_locked() {
             (self.sealed_used, self.unbound) = (self.used, false);
         }
@@ -743,11 +781,17 @@ impl Wallet {
         p2wpkh_address(&self.pubkey_hash(i))
     }
 
+    /// Prochaine adresse, à enregistrer avant de la donner.
+    pub fn next_address(&mut self) -> Result<String, String> {
+        let i = self.take_key()?;
+        Ok(self.address(i))
+    }
+
     /// Ajoute une clé, l'enregistre, puis renvoie son adresse.
     pub fn new_address(&mut self, path: &Path) -> Result<String, String> {
-        let i = self.take_key()?;
+        let address = self.next_address()?;
         self.save(path)?;
-        Ok(self.address(i))
+        Ok(address)
     }
 
     /// Pièces du portefeuille dans la chaîne.
@@ -1064,6 +1108,15 @@ impl Wallet {
     /// si le portefeuille a changé depuis `prepare` : cette clé a pu servir, ou une autre être
     /// ajoutée.
     pub fn finish(&mut self, path: &Path, draft: &mut Draft) -> Result<(), String> {
+        if let Some(mut next) = self.signed(draft)? {
+            next.save(path)?;
+            *self = next;
+        }
+        Ok(())
+    }
+
+    /// Signe l'envoi. Rend le portefeuille à enregistrer avant `broadcast`, s'il a changé.
+    pub fn signed(&self, draft: &mut Draft) -> Result<Option<Wallet>, String> {
         if self.version() != draft.base {
             return Err(CHANGED.into());
         }
@@ -1072,19 +1125,18 @@ impl Wallet {
         }
         self.sign(&mut draft.tx, &draft.inputs);
         // Une clé d'ici a été prise, pour la monnaie rendue ou un déplacement.
-        if draft.after.used != self.used {
-            let mut next = self.clone();
-            if draft.after.public.len() > next.public.len() {
-                next = draft.after.clone(); // clé tirée pour cet envoi, réserve vide
-            }
-            next.used = draft.after.used;
-            if next.has_password() && next.public.len() - next.used < REFILL_BELOW {
-                next.refill()?;
-            }
-            next.save(path)?;
-            *self = next;
+        if draft.after.used == self.used {
+            return Ok(None);
         }
-        Ok(())
+        let mut next = self.clone();
+        if draft.after.public.len() > next.public.len() {
+            next = draft.after.clone(); // clé tirée pour cet envoi, réserve vide
+        }
+        next.used = draft.after.used;
+        if next.has_password() && next.public.len() - next.used < REFILL_BELOW {
+            next.refill()?;
+        }
+        Ok(Some(next))
     }
 }
 
@@ -1103,7 +1155,7 @@ pub fn broadcast(rpc: &dyn NodeRpc, tx: &Transaction) -> Result<String, String> 
 }
 
 /// Pourquoi un envoi n'a pas été confirmé par le nœud, et quoi faire.
-fn explain(tx: &Transaction, e: &str) -> String {
+pub fn explain(tx: &Transaction, e: &str) -> String {
     if e.contains("txn-mempool-conflict") {
         return "rien n'a été envoyé : un envoi en attente utilise déjà ces pièces. Attendez le prochain \
                 bloc, puis recommencez"

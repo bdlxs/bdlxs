@@ -14,7 +14,14 @@ pub type Password = Zeroizing<String>;
 
 pub const MIN_PASSWORD: usize = 8;
 /// Mémoire (Kio) et passes d'Argon2id : environ une demi-seconde par essai de mot de passe.
-const MEMORY: u32 = if cfg!(test) { 1 << 10 } else { 256 << 10 };
+/// Dans un navigateur, un téléphone n'aurait pas la mémoire. Chaque fichier garde ses propres chiffres.
+const MEMORY: u32 = if cfg!(test) {
+    1 << 10
+} else if cfg!(target_arch = "wasm32") {
+    64 << 10
+} else {
+    256 << 10
+};
 const PASSES: u32 = 3;
 /// Un fichier modifié ne peut pas demander plus.
 const MAX_MEMORY: u32 = 2 << 20;
@@ -46,6 +53,18 @@ fn fill_random(b: &mut [u8]) -> Result<(), String> {
 #[cfg(windows)]
 fn fill_random(b: &mut [u8]) -> Result<(), String> {
     getrandom::fill(b).map_err(|e| format!("hasard du système : {e}"))
+}
+
+/// Celui du navigateur (`crypto.getRandomValues`), donné par la page.
+#[cfg(target_arch = "wasm32")]
+fn fill_random(b: &mut [u8]) -> Result<(), String> {
+    #[link(wasm_import_module = "env")]
+    extern "C" {
+        fn random(to: *mut u8, len: usize);
+    }
+    // La page écrit exactement `len` octets, ou lève une erreur qui arrête tout.
+    unsafe { random(b.as_mut_ptr(), b.len()) };
+    Ok(())
 }
 
 pub(crate) fn random<const N: usize>() -> Result<[u8; N], String> {

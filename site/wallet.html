@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BDLXS online wallet</title>
+<meta name="description" content="Create a BDLXS wallet in your browser. Your keys never leave it.">
+<link rel="icon" href="/bdlxs.png">
+<link rel="preload" href="/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+<script src="/ui.js"></script>
+</head>
+<body class="reading" data-fr="Portefeuille en ligne BDLXS" data-en="BDLXS online wallet" data-wasm="/wallet.wasm">
+<header class="hero">
+<div class="top in">
+<a class="brand" href="/"><svg viewBox="0 0 220 220" aria-hidden="true"><circle cx="110" cy="110" r="106" fill="currentColor"/><path d="M65 45 H128 L153 70 V91 L137 107 L153 123 V142 L128 167 H65 V137 L88 114 V145 H117 L130 132 L117 119 H98 V96 H117 L130 83 L117 67 H88 V91 L65 114 Z" fill="var(--base)"/></svg>BDLXS</a>
+<nav>
+<a href="/#reseau"><span lang="fr">Réseau</span><span lang="en">Network</span></a>
+<a href="/#miner"><span lang="fr">Miner</span><span lang="en">Mining</span></a>
+<a href="/#monnaie"><span lang="fr">Monnaie</span><span lang="en">Coin</span></a>
+<a href="/#blocs"><span lang="fr">Blocs</span><span lang="en">Blocks</span></a>
+<a href="/#telecharger"><span lang="fr">Portefeuille</span><span lang="en">Wallet</span></a>
+<a href="/whitepaper">Whitepaper</a>
+</nav>
+<button id="theme" type="button"></button>
+<button id="lang" type="button"></button>
+</div>
+</header>
+<main class="paper in wallet">
+<h1><span lang="fr">Portefeuille en ligne</span><span lang="en">Online wallet</span></h1>
+<noscript><p>The wallet needs JavaScript.</p></noscript>
+<p id="note" class="note" role="status" hidden></p>
+<section id="start" hidden>
+<p lang="fr">Créez une adresse BXL ici, sans rien télécharger. Vos clés sont créées dans votre navigateur et y restent, protégées par votre mot de passe. Nous ne les voyons jamais.</p>
+<p lang="en">Create a BXL address here, with nothing to download. Your keys are made in your browser and stay there, protected by your password. We never see them.</p>
+<ul lang="fr"><li>Vos 24 mots sont votre seul secours. Si vous les perdez, personne ne peut retrouver vos pièces.</li><li>Une page web est moins sûre qu'un programme installé. Pour plus que de petites sommes, prenez le <a href="/#telecharger">portefeuille à télécharger</a>.</li><li>N'utilisez pas l'ordinateur de quelqu'un d'autre, ni la navigation privée.</li></ul>
+<ul lang="en"><li>Your 24 words are your only backup. If you lose them, nobody can recover your coins.</li><li>A web page is less safe than an installed program. For more than small amounts, use the <a href="/#telecharger">downloadable wallet</a>.</li><li>Do not use someone else's computer, or private browsing.</li></ul>
+<p class="acts"><button id="new" class="go" type="button"><span lang="fr">Créer un portefeuille</span><span lang="en">Create a wallet</span></button> <button id="old" class="more" type="button"><span lang="fr">J'ai déjà 24 mots</span><span lang="en">I already have 24 words</span></button></p>
+</section>
+<section id="words" hidden>
+<h2><span lang="fr">Vos 24 mots</span><span lang="en">Your 24 words</span></h2>
+<p lang="fr">Écrivez-les sur papier, dans l'ordre. Qui les a peut prendre vos pièces : ni photo, ni fichier, ni message. Nous ne vous les demanderons jamais.</p>
+<p lang="en">Write them on paper, in order. Anyone who has them can take your coins: no photo, no file, no message. We will never ask you for them.</p>
+<ol id="list" class="words" translate="no"></ol>
+<p class="acts"><button id="written" class="go" type="button"><span lang="fr">C'est écrit</span><span lang="en">I wrote them down</span></button> <button class="more back" type="button"><span lang="fr">Retour</span><span lang="en">Back</span></button></p>
+</section>
+<section id="check" hidden>
+<h2><span lang="fr">Vérification</span><span lang="en">Quick check</span></h2>
+<p lang="fr">Recopiez ces trois mots depuis votre papier.</p>
+<p lang="en">Copy these three words from your paper.</p>
+<form id="checkform" class="stack" autocomplete="off"><div id="asked"></div><p class="acts"><button class="go"><span lang="fr">Continuer</span><span lang="en">Continue</span></button> <button class="more again" type="button"><span lang="fr">Revoir les mots</span><span lang="en">See the words again</span></button></p></form>
+</section>
+<section id="restore" hidden>
+<h2><span lang="fr">Vos 24 mots</span><span lang="en">Your 24 words</span></h2>
+<p lang="fr">Tapez-les dans l'ordre, séparés par des espaces. Ils restent dans ce navigateur. Vérifiez que l'adresse de la page est bien <strong>bdl-pool.com</strong>.</p>
+<p lang="en">Type them in order, separated by spaces. They stay in this browser. Check that the page address really is <strong>bdl-pool.com</strong>.</p>
+<form id="restoreform" class="stack" autocomplete="off"><label for="typed"><span lang="fr">24 mots</span><span lang="en">24 words</span></label><textarea id="typed" rows="4" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" translate="no" required></textarea><p class="acts"><button class="go"><span lang="fr">Continuer</span><span lang="en">Continue</span></button> <button class="more back" type="button"><span lang="fr">Retour</span><span lang="en">Back</span></button></p></form>
+</section>
+<section id="secret" hidden>
+<h2><span lang="fr">Mot de passe</span><span lang="en">Password</span></h2>
+<p lang="fr">Il protège le portefeuille sur cet appareil et sera demandé à chaque envoi. Au moins 8 caractères ; plus il est long, mieux c'est.</p>
+<p lang="en">It protects the wallet on this device and is asked for every payment. At least 8 characters; longer is better.</p>
+<form id="secretform" class="stack"><label for="pass1"><span lang="fr">Mot de passe</span><span lang="en">Password</span></label><input id="pass1" type="password" autocomplete="new-password" minlength="8" required><label for="pass2"><span lang="fr">Le même, encore une fois</span><span lang="en">The same one again</span></label><input id="pass2" type="password" autocomplete="new-password" required><p class="acts"><button class="go"><span lang="fr">Ouvrir le portefeuille</span><span lang="en">Open the wallet</span></button> <button class="more back" type="button"><span lang="fr">Annuler</span><span lang="en">Cancel</span></button></p></form>
+</section>
+<div id="home" hidden>
+<section>
+<dl class="facts"><div><dt><span lang="fr">Disponible</span><span lang="en">Available</span></dt><dd id="available">…</dd></div><div id="growing" hidden><dt><span lang="fr">En maturation</span><span lang="en">Maturing</span></dt><dd id="maturing"></dd></div></dl>
+</section>
+<section>
+<h2><span lang="fr">Recevoir</span><span lang="en">Receive</span></h2>
+<p lang="fr">Donnez cette adresse pour être payé, ou mettez-la dans votre mineur.</p>
+<p lang="en">Give out this address to get paid, or put it in your miner.</p>
+<p id="address" class="address" translate="no"></p>
+<svg id="qr" role="img" aria-label="QR code"></svg>
+<p class="acts"><button id="copy" class="go" type="button"><span lang="fr">Copier l'adresse</span><span lang="en">Copy address</span></button> <button id="another" class="more" type="button"><span lang="fr">Nouvelle adresse</span><span lang="en">New address</span></button></p>
+</section>
+<section>
+<h2><span lang="fr">Envoyer</span><span lang="en">Send</span></h2>
+<form id="sendform" class="stack" autocomplete="off"><label for="to"><span lang="fr">Adresse du destinataire</span><span lang="en">Recipient address</span></label><input id="to" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="100" required><label for="amount"><span lang="fr">Montant en BXL</span><span lang="en">Amount in BXL</span></label><input id="amount" inputmode="decimal" autocomplete="off" maxlength="20" placeholder="1.5" required><p class="acts"><button class="go"><span lang="fr">Vérifier</span><span lang="en">Review</span></button></p></form>
+<form id="payform" class="stack" hidden><dl class="keys"><div><dt><span lang="fr">À</span><span lang="en">To</span></dt><dd id="payto" translate="no"></dd></div><div><dt><span lang="fr">Montant</span><span lang="en">Amount</span></dt><dd id="payamount"></dd></div><div><dt><span lang="fr">Frais</span><span lang="en">Fee</span></dt><dd id="payfee"></dd></div><div><dt>Total</dt><dd id="paytotal"></dd></div></dl><label for="paypass"><span lang="fr">Mot de passe du portefeuille</span><span lang="en">Wallet password</span></label><input id="paypass" type="password" autocomplete="current-password" required><p class="acts"><button class="go"><span lang="fr">Envoyer</span><span lang="en">Send</span></button> <button id="cancel" class="more" type="button"><span lang="fr">Annuler</span><span lang="en">Cancel</span></button></p></form>
+<div id="sentbox" hidden><h3><span lang="fr">Envoyés depuis ce navigateur</span><span lang="en">Sent from this browser</span></h3><ul id="sent"></ul></div>
+</section>
+<section>
+<h2><span lang="fr">Garder son portefeuille</span><span lang="en">Keep your wallet safe</span></h2>
+<p lang="fr">Ce portefeuille est dans ce navigateur, sur cet appareil. Effacer les données du navigateur l'efface aussi : vos 24 mots le refont, ici ou dans le portefeuille à télécharger.</p>
+<p lang="en">This wallet lives in this browser, on this device. Clearing the browser's data removes it too: your 24 words rebuild it, here or in the downloadable wallet.</p>
+<p class="acts"><button id="save" class="more" type="button"><span lang="fr">Télécharger une copie</span><span lang="en">Download a copy</span></button> <button id="reveal" class="more" type="button"><span lang="fr">Revoir mes 24 mots</span><span lang="en">See my 24 words</span></button> <button id="forget" class="more" type="button"><span lang="fr">Retirer de ce navigateur</span><span lang="en">Remove from this browser</span></button></p>
+<form id="askform" class="stack" hidden><p id="askwhy"></p><label for="askpass"><span lang="fr">Mot de passe du portefeuille</span><span lang="en">Wallet password</span></label><input id="askpass" type="password" autocomplete="current-password" required><p class="acts"><button class="go"><span lang="fr">Continuer</span><span lang="en">Continue</span></button> <button id="askno" class="more" type="button"><span lang="fr">Annuler</span><span lang="en">Cancel</span></button></p></form>
+<div id="shown" hidden><ol id="shownlist" class="words" translate="no"></ol><p class="acts"><button id="hide" class="more" type="button"><span lang="fr">Cacher</span><span lang="en">Hide</span></button></p></div>
+</section>
+</div>
+</main>
+<footer class="in"><a href="/legal#license"><span lang="fr">Licence</span><span lang="en">License</span></a><a href="/legal#notice"><span lang="fr">Mentions légales</span><span lang="en">Legal notice</span></a><a href="/legal#privacy"><span lang="fr">Confidentialité</span><span lang="en">Privacy</span></a><!--email_off--><a href="mailto:contact@bdl-pool.com">contact@bdl-pool.com</a><!--/email_off--><a class="x" href="https://x.com/bdlxscoin"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.901 1.153h3.68l-8.04 9.19L24 22.846h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932ZM17.61 20.644h2.039L6.486 3.24H4.298Z" fill="currentColor"/></svg> @bdlxscoin</a><a href="https://github.com/bdlxs/bdlxs">GitHub</a></footer>
+<script src="/wallet.js"></script>
+</body>
+</html>

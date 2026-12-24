@@ -36,5 +36,7 @@ pub mod utxo;
 pub mod utxo_db;
 pub mod wallet;
 pub mod walletlock;
+// Le site contient le module du navigateur : pas l'inverse.
+#[cfg(not(target_arch = "wasm32"))]
 pub mod web;
 pub mod words;
