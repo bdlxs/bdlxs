@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv6Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 /// Connexions traitées à la fois au plus.
@@ -33,6 +33,21 @@ const STYLE: &str = include_str!("../site/style.css");
 const UI: &str = include_str!("../site/ui.js");
 const SCRIPT: &str = include_str!("../site/pool.js");
 const LOGO: &[u8] = include_bytes!("../site/bdlxs.png");
+
+/// La page, où le style et les scripts portent l'empreinte de leur contenu : un navigateur (ou
+/// Cloudflare) qui garde un ancien fichier ne le mélange pas avec une page neuve.
+static PAGE_HTML: LazyLock<String> = LazyLock::new(|| {
+    let files = [("style.css", STYLE), ("ui.js", UI), ("pool.js", SCRIPT)];
+    files
+        .iter()
+        .fold(HTML.to_string(), |page, (name, content)| {
+            let hash = crate::header::internal_to_hex(&crate::header::sha256d(content.as_bytes()));
+            page.replace(
+                &format!("\"{name}\""),
+                &format!("\"{name}?v={}\"", &hash[..12]),
+            )
+        })
+});
 
 #[derive(Clone)]
 struct Reply {
@@ -73,7 +88,7 @@ struct Site {
 impl Site {
     fn get(&self, path: &str, visitor: IpAddr) -> Reply {
         match path {
-            "/" => return reply("200 OK", "text/html; charset=utf-8", HTML),
+            "/" => return reply("200 OK", "text/html; charset=utf-8", PAGE_HTML.as_str()),
             "/dm-sans.woff2" => return reply("200 OK", "font/woff2", FONT),
             "/lac-nuit.svg" => return reply("200 OK", "image/svg+xml", NIGHT),
             "/lac-jour.svg" => return reply("200 OK", "image/svg+xml", DAY),
@@ -241,6 +256,7 @@ fn serve(site: &Site, s: &mut TcpStream) -> io::Result<()> {
     let api = path.starts_with("/api/");
     let keep = match (r.status, api) {
         ("200 OK", true) => "public, max-age=5",
+        ("200 OK", false) if path == "/" => "no-cache",
         ("200 OK", false) => "public, max-age=300",
         _ => "no-store",
     };
@@ -395,13 +411,23 @@ mod tests {
 
         assert!(get("/").contains("<!DOCTYPE html>"));
         // Tout ce que la page et son style demandent existe.
+        assert!(get("/").contains("Cache-Control: no-cache\r\n"));
         let asked = get("/") + &get("/style.css");
         let ends = [".js", ".css", ".png", ".svg", ".woff2"];
         let parts = asked.split(['"', '(', ')']);
         let parts: Vec<_> = parts
-            .filter(|p| ends.iter().any(|e| p.ends_with(e)))
+            .filter(|p| {
+                ends.iter()
+                    .any(|e| p.split('?').next().unwrap().ends_with(e))
+            })
             .collect();
         assert!(parts.len() >= 7, "{parts:?}");
+        for p in parts
+            .iter()
+            .filter(|p| p.contains(".js") || p.contains(".css"))
+        {
+            assert!(p.contains("?v="), "{p} pourrait rester ancien");
+        }
         for p in parts {
             assert!(get(&format!("/{p}")).starts_with("HTTP/1.1 200"), "{p}");
         }
