@@ -1,6 +1,9 @@
 //! Portefeuille graphique BDLXS. Présentation et icônes reprises de Bitcoin Core (licence MIT),
 //! sans son code. Parle au RPC local d'un nœud `monnaie` : celui qui tourne déjà, ou le sien.
 
+// Sans cela, Windows ouvre aussi une fenêtre noire.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod app;
 mod engine;
 mod look;
@@ -63,8 +66,28 @@ fn main() {
     let result = parse_args(std::env::args().skip(1)).and_then(start);
     if let Err(e) = result {
         eprintln!("{e}");
+        show_error(e);
         std::process::exit(1);
     }
+}
+
+/// Lancé d'un double clic, le programme n'a pas de terminal où écrire son erreur.
+fn show_error(text: String) {
+    let size = eframe::egui::ViewportBuilder::default().with_inner_size([460.0, 130.0]);
+    let options = eframe::NativeOptions {
+        viewport: size,
+        ..Default::default()
+    };
+    let _ = eframe::run_ui_native("Portefeuille BDLXS", options, move |ui, _| {
+        eframe::egui::CentralPanel::default().show(ui, |ui| {
+            ui.label(&text);
+            ui.add_space(12.0);
+            if ui.button("Fermer").clicked() {
+                ui.ctx()
+                    .send_viewport_cmd(eframe::egui::ViewportCommand::Close);
+            }
+        });
+    });
 }
 
 fn start(config: Config) -> Result<(), String> {

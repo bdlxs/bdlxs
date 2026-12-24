@@ -50,6 +50,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Une écriture bloquée plus longtemps (pair qui ne lit plus) coupe la connexion.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Nœuds de départ appelés au plus.
+const MAX_SEEDS: usize = 2;
+
 pub struct NetConfig {
     /// Nœuds publics de départ : appelés comme `peers`, mais jamais crus sur parole. Leur adresse
     /// vient du DNS ou du programme, pas de l'utilisateur.
@@ -173,12 +176,13 @@ pub fn start(cfg: NetConfig, node: Arc<Mutex<LocalNode>>) -> io::Result<NetHandl
         };
     }
     // Une adresse de la maison compte comme sûre à elle seule : un DNS ne doit pas pouvoir en donner.
+    // Ni remplir toutes les places : le carnet d'adresses doit pouvoir servir.
     let mut peers = cfg.peers;
-    peers.extend(
-        cfg.seeds
-            .iter()
-            .filter(|a| !crate::addrbook::is_home(&a.ip().to_canonical())),
-    );
+    let usable = |a: &&SocketAddr| {
+        let ip = a.ip().to_canonical();
+        !crate::addrbook::is_home(&ip) && !ip.is_unspecified() && !ip.is_multicast()
+    };
+    peers.extend(cfg.seeds.iter().filter(usable).take(MAX_SEEDS));
     let shared = Arc::new(Shared {
         node,
         proto: Mutex::new(proto),
@@ -798,13 +802,17 @@ mod tests {
             "192.168.1.9:39735".parse().unwrap(),
             public,
             "127.0.0.1:39735".parse().unwrap(),
+            "0.0.0.0:39735".parse().unwrap(),
+            "198.51.100.7:39735".parse().unwrap(),
+            "192.0.2.7:39735".parse().unwrap(),
         ];
         let conf = NetConfig {
             seeds,
             ..cfg(&t, false, vec![])
         };
         let h = start(conf, Arc::clone(&t.node)).unwrap();
-        assert_eq!(h.shared.peers, vec![public]);
+        let second = "198.51.100.7:39735".parse().unwrap();
+        assert_eq!(h.shared.peers, vec![public, second]);
         assert!(h.shared.proto.lock().unwrap().trusted.is_empty());
         // Nœud neuf : pas de minage avant d'avoir joint le réseau.
         assert_eq!(t.node.lock().unwrap().peer_wait, Some(None));

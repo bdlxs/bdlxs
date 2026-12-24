@@ -30,12 +30,11 @@ fn seeds() -> Vec<SocketAddr> {
         return Vec::new();
     }
     // Sans confiance particulière : ces adresses peuvent changer de mains.
+    // Une seule par nom : un DNS détourné ne choisit pas les deux.
     let mut all: Vec<_> = FIRST
         .iter()
-        .filter_map(|p| p.to_socket_addrs().ok())
-        .flatten()
+        .filter_map(|p| p.to_socket_addrs().ok()?.next())
         .collect();
-    all.sort();
     all.dedup();
     all
 }

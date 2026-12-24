@@ -8,10 +8,17 @@ license = "MIT"
 [dependencies]
 monnaie = { path = ".." }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "clipboard"] }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "wayland", "x11", "clipboard"] }
 qrcode = { version = "0.15", default-features = false }
 serde_json = "1"
 zeroize = "1"
+
+[target.'cfg(not(windows))'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow"] }
+
+# DirectX : OpenGL manque sur certains PC (bureau à distance, pilote de base).
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["wgpu"] }
 
 [dev-dependencies]
 egui_kittest = "0.38"
