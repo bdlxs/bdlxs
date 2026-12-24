@@ -77,9 +77,9 @@ static MAIN: ChainParams = ChainParams {
     genesis_message: "Euronews 22/12/2026 L'Europe durcit le ton face à la Chine, mais est-elle prête à en payer le prix ?",
     genesis_merkle_root: "0fd032f1886ecde96b8445b13c091f4dc1a1dab9a24440c285abd165aba6f858",
     genesis_hash: "00000000bc5af3eaeb3645bd8112dfcd58c3b6ef57817a5adf18a9829cdd267e",
-    // Règles à l'essai sur le réseau de test : ne rien mettre ici sans l'accord du propriétaire.
-    asert_height: None,
-    max_split: None,
+    // Décidé par le propriétaire le 24/12/2026. Ne plus changer la hauteur une fois passée.
+    asert_height: Some(2_100),
+    max_split: Some(7_200),
 };
 
 /// Réseau de test : mêmes règles que le réseau principal, puis celles à l'essai. Il part en LWMA
@@ -312,9 +312,9 @@ mod tests {
     }
 
     #[test]
-    fn rules_on_trial_stay_off_the_main_network() {
+    fn activation_heights_are_fixed() {
         let m = params_for(Network::Main);
-        assert_eq!((m.asert_height, m.max_split), (None, None));
+        assert_eq!((m.asert_height, m.max_split), (Some(2_100), Some(7_200)));
         let t = params_for(Network::Testnet);
         assert_eq!((t.asert_height, t.max_split), (Some(300), Some(7_200)));
     }
