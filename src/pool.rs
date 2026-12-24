@@ -1492,24 +1492,24 @@ mod tests {
     #[test]
     fn same_share_counts_once() {
         let (addr, state) = server();
-        let mut c = login(addr);
-        let job = read_until(&mut c, |v| v["method"] == "mining.notify").unwrap()["params"].clone();
         let user = format!("{}.essai", crate::address::p2wpkh_address(&[7; 20]));
-        let mut submit = |nonce: &str| {
-            let share = json!([user, job[0], "00000007", job[7], nonce]);
-            let msg = json!({"id": 9, "method": "mining.submit", "params": share});
-            writeln!(c.get_mut(), "{msg}").unwrap();
-            read_until(&mut c, |v| v["id"] == 9).unwrap()
-        };
-        // Toute part est assez bonne ici ; la recherche écarte celles qui feraient un bloc.
-        let nonce = ["00000001", "00000002", "00000003", "00000004"]
-            .into_iter()
-            .find(|n| {
-                let ok = submit(n)["result"] == true;
-                ok && state.lock().unwrap().accounting.blocks_found.is_empty()
-            });
-        let nonce = nonce.expect("une part acceptée");
-        let again = submit(nonce);
+        let blocks = || state.lock().unwrap().accounting.blocks_found.len();
+        // Toute part est assez bonne ici, mais une sur deux fait un bloc : on en cherche une autre.
+        let again = (0..40).find_map(|_| {
+            let mut c = login(addr);
+            let job = read_until(&mut c, |v| v["method"] == "mining.notify").unwrap();
+            let job = &job["params"];
+            let share = json!([user, job[0], "00000007", job[7], "00000001"]);
+            let mut submit = || {
+                let msg = json!({"id": 9, "method": "mining.submit", "params": share});
+                writeln!(c.get_mut(), "{msg}").unwrap();
+                read_until(&mut c, |v| v["id"] == 9).unwrap()
+            };
+            let before = blocks();
+            let ok = submit()["result"] == true;
+            (ok && blocks() == before).then(submit)
+        });
+        let again = again.expect("une part acceptée");
         assert_eq!(again["result"], false);
         assert_eq!(again["error"][0], DUPLICATE_SHARE_CODE);
     }
