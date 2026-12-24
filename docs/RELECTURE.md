@@ -36,6 +36,22 @@ Description : [DIFFICULTY_ALGORITHM.md](DIFFICULTY_ALGORITHM.md). Règles actuel
 5. LWMA puis ASERT au bloc choisi : un mineur peut-il fausser le point de départ ?
 6. Quelles différences avec les règles de script de Bitcoin avons-nous manquées ?
 
+## Nos écarts avec les conseils connus
+
+Comparaison avec le [résumé de zawy12](https://github.com/zawy12/difficulty-algorithms/issues/76), référence sur ces
+algorithmes (lu le 24/12/2026) :
+
+| Conseil | Nouvelle règle | Règle actuelle (LWMA) |
+|---|---|---|
+| Heure locale seulement, jamais celle des pairs | suivi | suivi |
+| Heure toujours après celle du parent | suivi | **non** : médiane des 11 ; le calcul rend les heures croissantes |
+| Avance permise : une fraction du temps de bloc | **non** : 120 s, soit 2 blocs | **non** : 600 s, soit 10 blocs |
+| Aucune limite qui modifie le résultat du calcul | **non** : hausse de 20 % par bloc au plus, et secours | **non** : intervalles plafonnés à 6 blocs |
+| Lissage sur 1 à 2 jours | **non** : demi-vie de 1 h | **non** : 60 blocs |
+
+Les trois écarts de la nouvelle règle sont voulus (petite chaîne, puissance très variable), mais ce sont les
+premiers points à contester.
+
 ## Essayer
 
 ```sh
