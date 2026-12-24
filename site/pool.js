@@ -12,6 +12,8 @@ function el(tag, content, attrs = {}) {
 const locale = () => t("fr-FR", "en-GB");
 const number = (n, digits = 0) => n.toLocaleString(locale(), { maximumFractionDigits: digits });
 const coins = (v) => `${number(v / 1e8, 8)} BXL`;
+// Récompense fixée par la règle de la monnaie, sans les frais éventuels : moitié moins tous les 2 102 400 blocs.
+const reward = (height) => Math.floor(50e8 / 2 ** Math.floor(height / 2102400));
 const when = (t) => new Date(t * 1000).toLocaleString(locale());
 const short = (s) => (s.length > 24 ? `${s.slice(0, 12)}…${s.slice(-8)}` : s);
 
@@ -73,7 +75,7 @@ function showRhythm(list) {
 }
 
 function showBlocks(list, append) {
-  const rows = list.map((b) => row([blockLink(b.height), when(b.time), number(b.txs - 1), minerLink(b.miner)]));
+  const rows = list.map((b) => row([blockLink(b.height), when(b.time), coins(reward(b.height)), number(b.txs - 1), minerLink(b.miner)]));
   if (append) $("blocks").append(...rows);
   else $("blocks").replaceChildren(...rows);
   if (list.length) oldest = list[list.length - 1].height;
@@ -88,7 +90,7 @@ async function showBlock(id) {
   const txs = b.txs.map((tx) =>
     row([
       el("span", short(tx.txid), { title: tx.txid }),
-      tx.coinbase ? t("Récompense", "Reward") : t("Paiement", "Payment"),
+      tx.coinbase ? t("Récompense", "Reward") : t("Envoi", "Transfer"),
       tx.outputs.filter((o) => o.value > 0).map((o) => el("div", [coins(o.value), t(" pour ", " to "), minerLink(o.address)])),
     ]),
   );
