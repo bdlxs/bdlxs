@@ -304,7 +304,7 @@ impl PoolAccounting {
             return json!({
                 "miners": addresses.len(),
                 "workers": self.miners.values().map(|s| s.online).sum::<usize>(),
-                "hashrate": self.miners.values().map(|s| s.hashrate(now)).sum::<f64>(),
+                "hashrate": self.miners.values().map(|s| s.hashrate(now)).fold(0.0, |a, b| a + b),
                 "blocks": self.blocks_found.iter().rev().take(20)
                     .map(|(h, hash, _)| json!({ "height": h,
                         "hash": crate::header::internal_to_hex(hash) }))
@@ -319,7 +319,7 @@ impl PoolAccounting {
         mine.sort_by_key(|(n, _)| n.as_str());
         json!({
             "address": address,
-            "hashrate": mine.iter().map(|(_, s)| s.hashrate(now)).sum::<f64>(),
+            "hashrate": mine.iter().map(|(_, s)| s.hashrate(now)).fold(0.0, |a, b| a + b),
             "workers": mine.iter().map(|(n, s)| json!({
                 "name": n.rsplit_once('.').map_or("", |(_, w)| w),
                 "online": s.online > 0, "hashrate": s.hashrate(now),
@@ -2155,6 +2155,7 @@ mod tests {
     #[test]
     fn statistics_follow_miners() {
         let mut a = PoolAccounting::default();
+        assert_eq!(a.report(None)["hashrate"].to_string(), "0.0");
         a.arrived("adr.un");
         a.arrived("adr.deux");
         a.arrived("autre.un");

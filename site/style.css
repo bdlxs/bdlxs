@@ -1,0 +1,49 @@
+/* Gris du logo, vert des circuits imprimés. */
+:root{color-scheme:light dark;
+--bg:light-dark(#f2f5f4,#20252d);--ink:light-dark(#232830,#eceff1);--soft:light-dark(#525c68,#aeb7c1);
+--line:light-dark(#cad3d2,#3f4853);--accent:light-dark(#00665a,#74d3bd);--note:light-dark(#dfeae7,#2b343d)}
+html[data-theme=light]{color-scheme:light}
+html[data-theme=dark]{color-scheme:dark}
+html[lang=fr] [lang=en],html[lang=en] [lang=fr]{display:none}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 system-ui,sans-serif}
+main,.top{max-width:56rem;margin:auto;padding-inline:1.25rem}
+main{padding-bottom:4rem}
+.top{display:flex;flex-wrap:wrap;gap:.6rem 1.4rem;align-items:center;padding-block:1.1rem}
+.brand{display:flex;gap:.6rem;align-items:center;font-weight:700;font-size:1.15rem;color:inherit;text-decoration:none}
+.brand img{width:38px;height:38px}
+nav{display:flex;flex-wrap:wrap;gap:.3rem 1.2rem;flex:1}
+nav a{color:inherit;white-space:nowrap}
+@media (max-width:40rem){.top nav{order:1;flex-basis:100%}.brand{flex:1}.top{column-gap:.5rem}.top button{padding:.3rem .55rem;font-size:.92rem}}
+nav a[aria-current]{font-weight:600;text-decoration:none}
+h1{font-size:clamp(2rem,6vw,3rem);line-height:1.12;letter-spacing:-.02em;margin:2.2rem 0 .6rem;max-width:20ch;text-wrap:balance}
+h2{font-size:1.4rem;line-height:1.25;margin:3rem 0 .6rem}
+p,li{max-width:68ch}
+p{margin:.6rem 0}
+li{margin:.45rem 0}
+.soft{color:var(--soft)}
+.note{background:var(--note);border-radius:6px;padding:.8rem 1.1rem;max-width:none}
+a{color:var(--accent)}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+button,input{font:inherit;color:inherit;background:transparent;border:1px solid var(--soft);border-radius:6px;padding:.4rem .8rem}
+button{cursor:pointer}
+button:hover{border-color:var(--accent);color:var(--accent)}
+form{display:flex;gap:.6rem;flex-wrap:wrap}
+form label{flex-basis:100%}
+input{flex:1 1 16rem;min-width:0}
+.wide{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:.55rem 1rem .55rem 0;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600}
+tbody th{width:32%}
+.data th,.data td{white-space:nowrap}
+.data .long,.long{white-space:normal;overflow-wrap:anywhere}
+code{font-size:.94em;overflow-wrap:anywhere}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:1.2rem 1.6rem;margin:1.8rem 0 0}
+.facts dt{color:var(--soft);font-size:.92rem}
+.facts dd{margin:0;font-size:1.25rem;font-variant-numeric:tabular-nums}
+/* La frise : une barre par bloc, haute comme le temps qu'il a pris. */
+.rhythm{display:flex;align-items:flex-end;gap:4px;height:132px;margin:1.8rem 0 .5rem;border-bottom:2px solid var(--ink)}
+.rhythm a{flex:1;display:flex;align-items:flex-end;height:100%}
+.rhythm a::before{content:"";width:100%;height:var(--h);min-height:3px;background:var(--accent);border-radius:2px 2px 0 0}
+.rhythm a:hover::before,.rhythm a:focus-visible::before{background:var(--ink)}

@@ -26,6 +26,9 @@ const MAX_ASKED_EACH: u32 = 4;
 const PAGE: u32 = 20;
 
 const HTML: &str = include_str!("../site/pool.html");
+const COIN: &str = include_str!("../site/monnaie.html");
+const STYLE: &str = include_str!("../site/style.css");
+const UI: &str = include_str!("../site/ui.js");
 const SCRIPT: &str = include_str!("../site/pool.js");
 const LOGO: &[u8] = include_bytes!("../site/bdlxs.png");
 
@@ -69,6 +72,9 @@ impl Site {
     fn get(&self, path: &str, visitor: IpAddr) -> Reply {
         match path {
             "/" => return reply("200 OK", "text/html; charset=utf-8", HTML),
+            "/monnaie" => return reply("200 OK", "text/html; charset=utf-8", COIN),
+            "/style.css" => return reply("200 OK", "text/css; charset=utf-8", STYLE),
+            "/ui.js" => return reply("200 OK", "text/javascript; charset=utf-8", UI),
             "/pool.js" => return reply("200 OK", "text/javascript; charset=utf-8", SCRIPT),
             "/bdlxs.png" => return reply("200 OK", "image/png", LOGO),
             _ => {}
@@ -238,7 +244,7 @@ fn serve(site: &Site, s: &mut TcpStream) -> io::Result<()> {
         "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\
          Cache-Control: {}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\
          Content-Security-Policy: default-src 'none'; img-src 'self'; script-src 'self'; \
-         connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; \
+         connect-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; \
          frame-ancestors 'none'\r\n{}\r\n",
         r.status,
         r.kind,
@@ -384,6 +390,19 @@ mod tests {
         };
 
         assert!(get("/").contains("<!DOCTYPE html>"));
+        // Tout ce que les pages demandent existe.
+        for page in ["/", "/monnaie"] {
+            let html = get(page);
+            for part in html
+                .split(['"'])
+                .filter(|p| p.ends_with(".js") || p.ends_with(".css") || p.ends_with(".png"))
+            {
+                assert!(
+                    get(&format!("/{part}")).starts_with("HTTP/1.1 200"),
+                    "{part}"
+                );
+            }
+        }
         let status = body(&get("/api/v1/status"));
         assert_eq!(status["network"]["height"], 30);
         assert_eq!(status["stratum"], "pool.example:1");

@@ -9,9 +9,10 @@ function el(tag, content, attrs = {}) {
   return e;
 }
 
-const number = (n, digits = 0) => n.toLocaleString("fr-FR", { maximumFractionDigits: digits });
+const locale = () => t("fr-FR", "en-GB");
+const number = (n, digits = 0) => n.toLocaleString(locale(), { maximumFractionDigits: digits });
 const coins = (v) => `${number(v / 1e8, 8)} BXL`;
-const when = (t) => new Date(t * 1000).toLocaleString("fr-FR");
+const when = (t) => new Date(t * 1000).toLocaleString(locale());
 const short = (s) => (s.length > 24 ? `${s.slice(0, 12)}…${s.slice(-8)}` : s);
 
 function rate(h) {
@@ -25,17 +26,20 @@ function rate(h) {
 }
 
 async function api(path) {
-  const r = await fetch(`/api/v1/${path}`);
-  const data = await r.json();
-  if (!r.ok) throw new Error(data.error);
-  return data;
+  const r = await fetch(`api/v1/${path}`);
+  if (r.status === 404) throw new Error(t("Rien trouvé. Vérifiez le numéro ou l'adresse.", "Nothing found. Check the number or address."));
+  if (!r.ok) throw new Error(t("La pool est occupée. Réessayez dans quelques secondes.", "The pool is busy. Try again in a few seconds."));
+  return r.json();
 }
 
 const blockLink = (h) => el("a", number(h), { href: `#bloc/${h}` });
-const minerLink = (a) => (a ? el("a", short(a), { href: `#mineur/${a}`, title: a }) : "—");
+const minerLink = (a) => (a ? el("a", short(a), { href: `#mineur/${a}`, title: a }) : t("inconnu", "unknown"));
 const row = (cells) => el("tr", cells.map((c) => el("td", [].concat(c))));
 const line = (name, value) => el("tr", [el("th", name, { scope: "row" }), el("td", [].concat(value), { class: "long" })]);
-const wide = (table) => el("div", table, { class: "wide" });
+const wide = (table) => {
+  table.classList.add("data");
+  return el("div", table, { class: "wide" });
+};
 
 let oldest = null;
 let paged = false;
@@ -44,18 +48,31 @@ async function loadStatus() {
   const s = await api("status");
   const n = s.network;
   const facts = [
-    ["Bloc actuel", number(n.height)],
-    ["Difficulté", number(n.difficulty)],
-    ["Puissance du réseau (estimée)", rate(n.hashrate)],
-    ["Temps moyen entre blocs", n.spacing === null ? "—" : `${number(n.spacing)} s`],
-    ["Récompense", coins(n.reward)],
-    ["Pièces créées", coins(n.supply)],
-    ["Mineurs sur la pool", number(s.pool.miners)],
-    ["Puissance de la pool (estimée)", rate(s.pool.hashrate)],
+    [t("Bloc actuel", "Current block"), number(n.height)],
+    [t("Difficulté", "Difficulty"), number(n.difficulty)],
+    [t("Puissance du réseau, environ", "Network hashrate, roughly"), rate(n.hashrate)],
+    [t("Temps moyen d'un bloc", "Average block time"), n.spacing === null ? "?" : `${number(n.spacing)} s`],
+    [t("Pièces créées", "Coins so far"), coins(n.supply)],
+    [t("Mineurs sur la pool", "Miners on the pool"), number(s.pool.miners)],
+    [t("Puissance de la pool, environ", "Pool hashrate, roughly"), rate(s.pool.hashrate)],
   ];
   $("facts").replaceChildren(...facts.map(([k, v]) => el("div", [el("dt", k), el("dd", v)])));
-  if (s.stratum) $("stratum").textContent = `stratum+tcp://${s.stratum}`;
-  $("state").textContent = `Dernier bloc : ${when(n.time)}`;
+  $("stratum").textContent = s.stratum ? `stratum+tcp://${s.stratum}` : t("pas encore ouvert", "not open yet");
+  $("state").textContent = `${t("Dernier bloc :", "Last block:")} ${when(n.time)}`;
+}
+
+// Une barre par bloc, haute comme le temps écoulé depuis le précédent (le plus long : pleine hauteur).
+function showRhythm(list) {
+  const times = list.slice(0, -1).map((b, i) => Math.max(0, b.time - list[i + 1].time));
+  const longest = Math.max(1, ...times);
+  const bars = times.map((took, i) => {
+    const b = list[i];
+    const text = t(`Bloc ${number(b.height)} : ${number(took)} s`, `Block ${number(b.height)}: ${number(took)} s`);
+    const bar = el("a", [], { href: `#bloc/${b.height}`, title: text, "aria-label": text });
+    bar.style.setProperty("--h", `${(took / longest) * 100}%`);
+    return bar;
+  });
+  $("rhythm").replaceChildren(...bars.reverse());
 }
 
 function showBlocks(list, append) {
@@ -68,63 +85,66 @@ function showBlocks(list, append) {
 
 async function showBlock(id) {
   const b = await api(`block/${encodeURIComponent(id)}`);
-  const nav = [el("a", "← Accueil", { href: "#" })];
-  if (b.height > 0) nav.push(" · ", el("a", "Bloc précédent", { href: `#bloc/${b.height - 1}` }));
-  if (b.confirmations > 1) nav.push(" · ", el("a", "Bloc suivant", { href: `#bloc/${b.height + 1}` }));
-  const txs = b.txs.map((t) =>
+  const nav = [el("a", t("Retour à la pool", "Back to the pool"), { href: "#" })];
+  if (b.height > 0) nav.push(" ", el("a", t("Bloc précédent", "Previous block"), { href: `#bloc/${b.height - 1}` }));
+  if (b.confirmations > 1) nav.push(" ", el("a", t("Bloc suivant", "Next block"), { href: `#bloc/${b.height + 1}` }));
+  const txs = b.txs.map((tx) =>
     row([
-      el("span", short(t.txid), { title: t.txid }),
-      t.coinbase ? "Récompense" : "Envoi",
-      t.outputs.filter((o) => o.value > 0).map((o) => el("div", [coins(o.value), " → ", minerLink(o.address)])),
+      el("span", short(tx.txid), { title: tx.txid }),
+      tx.coinbase ? t("Récompense", "Reward") : t("Paiement", "Payment"),
+      tx.outputs.filter((o) => o.value > 0).map((o) => el("div", [coins(o.value), t(" pour ", " to "), minerLink(o.address)])),
     ]),
   );
   const parts = [
-    el("p", nav),
-    el("h2", `Bloc ${number(b.height)}`),
+    el("nav", nav),
+    el("h2", `${t("Bloc", "Block")} ${number(b.height)}`),
     wide(el("table", [
-      line("Empreinte", el("code", b.hash)),
-      line("Heure", when(b.time)),
-      line("Trouvé par", minerLink(b.miner)),
-      line("Confirmations", number(b.confirmations) + (b.final ? " (définitif)" : "")),
-      line("Difficulté", number(b.difficulty)),
-      line("Taille", `${number(b.size)} octets`),
+      line(t("Empreinte", "Hash"), el("code", b.hash)),
+      line(t("Heure", "Time"), when(b.time)),
+      line(t("Trouvé par", "Found by"), minerLink(b.miner)),
+      line("Confirmations", number(b.confirmations) + (b.final ? t(" (définitif)", " (final)") : "")),
+      line(t("Difficulté", "Difficulty"), number(b.difficulty)),
+      line(t("Taille", "Size"), `${number(b.size)} ${t("octets", "bytes")}`),
     ])),
     el("h2", "Transactions"),
     wide(el("table", txs)),
   ];
-  if (b.tx_count > b.txs.length) parts.push(el("p", `${b.txs.length} premières sur ${number(b.tx_count)}.`));
+  if (b.tx_count > b.txs.length) parts.push(el("p", t(`Les ${b.txs.length} premières sur ${number(b.tx_count)}.`, `First ${b.txs.length} of ${number(b.tx_count)}.`)));
   return parts;
 }
 
 async function showMiner(address) {
   const m = await api(`miner/${encodeURIComponent(address)}`);
   const parts = [
-    el("p", el("a", "← Accueil", { href: "#" })),
-    el("h2", "Mineur"),
+    el("p", el("a", t("Retour à la pool", "Back to the pool"), { href: "#" })),
+    el("h2", t("Mineur", "Miner")),
     el("p", el("code", m.address)),
   ];
   if (!m.workers.length) {
-    parts.push(el("p", "Cette adresse n'a pas miné ici depuis le dernier démarrage de la pool."));
+    parts.push(el("p", t("Cette adresse n'a pas miné ici depuis le dernier démarrage de la pool.", "This address has not mined here since the pool last started.")));
     return parts;
   }
-  const head = ["Appareil", "État", "Puissance", "Parts bonnes", "Refusées", "Blocs", "Dernière part"];
+  const head = t(
+    ["Machine", "État", "Puissance", "Parts acceptées", "Refusées", "Blocs", "Dernière part"],
+    ["Machine", "Status", "Hashrate", "Accepted shares", "Rejected", "Blocks", "Last share"],
+  );
   parts.push(
-    el("p", `Puissance estimée : ${rate(m.hashrate)}`),
+    el("p", `${t("Puissance, environ :", "Hashrate, roughly:")} ${rate(m.hashrate)}`),
     wide(el("table", [
       el("thead", el("tr", head.map((h) => el("th", h, { scope: "col" })))),
       el("tbody", m.workers.map((w) =>
         row([
           w.name,
-          w.online ? "connecté" : "absent",
+          w.online ? t("connecté", "online") : t("absent", "offline"),
           rate(w.hashrate),
           number(w.accepted),
           number(w.rejected),
           number(w.blocks),
-          w.last_share === null ? "—" : `il y a ${number(w.last_share)} s`,
+          w.last_share === null ? t("aucune", "none") : t(`il y a ${number(w.last_share)} s`, `${number(w.last_share)} s ago`),
         ]),
       )),
     ])),
-    el("p", "Chiffres comptés depuis le dernier démarrage de la pool.", { class: "soft" }),
+    el("p", t("Compté depuis le dernier démarrage de la pool.", "Counted since the pool last started."), { class: "soft" }),
   );
   return parts;
 }
@@ -137,12 +157,12 @@ async function route() {
   $("home").hidden = !!page;
   $("detail").hidden = !page;
   if (!page) return;
-  $("detail").replaceChildren(el("p", "Chargement…"));
+  $("detail").replaceChildren(el("p", t("Chargement…", "Loading…")));
   let parts;
   try {
     parts = await page(id || "");
   } catch (e) {
-    parts = [el("p", el("a", "← Accueil", { href: "#" })), el("p", `Introuvable : ${e.message}`)];
+    parts = [el("p", el("a", t("Retour à la pool", "Back to the pool"), { href: "#" })), el("p", e.message)];
   }
   // Une autre page a pu être demandée entre-temps.
   if (mine === turn) $("detail").replaceChildren(...parts);
@@ -151,9 +171,11 @@ async function route() {
 async function refresh() {
   try {
     await loadStatus();
-    if (!paged) showBlocks(await api("blocks"), false);
+    const latest = await api("blocks");
+    showRhythm(latest);
+    if (!paged) showBlocks(latest, false);
   } catch {
-    $("state").textContent = "La pool ne répond pas pour l'instant. Nouvel essai dans 20 secondes.";
+    $("state").textContent = t("La pool ne répond pas. Nouvel essai dans 20 secondes.", "The pool is not responding. Trying again in 20 seconds.");
   }
 }
 
@@ -170,10 +192,15 @@ $("older").addEventListener("click", async () => {
   try {
     showBlocks(await api(`blocks/${oldest - 1}`), true);
   } catch {
-    $("state").textContent = "Blocs indisponibles pour l'instant.";
+    $("state").textContent = t("Impossible de charger ces blocs. Réessayez.", "Could not load those blocks. Try again.");
   }
 });
 addEventListener("hashchange", route);
+addEventListener("lang", () => {
+  paged = false;
+  route();
+  refresh();
+});
 route();
 refresh();
 setInterval(() => document.hidden || refresh(), 20000);

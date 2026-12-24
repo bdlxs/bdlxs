@@ -3,67 +3,55 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Pool BDLXS (BXL)</title>
-<link rel="icon" href="/bdlxs.png">
-<style>
-:root{color-scheme:light dark;--bg:light-dark(#fbfaf7,#15171a);--ink:light-dark(#1d2126,#e9e7e1);--soft:light-dark(#5d646c,#a3a9b0);--line:light-dark(#dcd8ce,#33383e);--accent:light-dark(#9a4a00,#ffb15c);--warn:light-dark(#fff1dc,#2c2418)}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 system-ui,sans-serif}
-main{max-width:58rem;margin:auto;padding:2.5rem 1.25rem 4rem}
-header{display:flex;gap:1.1rem;align-items:center}
-header img{width:72px;height:72px}
-h1{font-size:2.2rem;line-height:1.1;margin:0}
-h2{font-size:1.3rem;margin:2.5rem 0 .6rem}
-p{margin:.5rem 0}
-.soft{color:var(--soft)}
-dl.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(10.5rem,1fr));gap:1.1rem 1.5rem;margin:1.75rem 0 0}
-dl.facts div{border-top:2px solid var(--line);padding-top:.5rem}
-dt{color:var(--soft);font-size:.9rem}
-dd{margin:0;font-size:1.25rem;font-variant-numeric:tabular-nums}
-.warn{background:var(--warn);border-radius:10px;padding:.9rem 1.15rem}
-.wide{overflow-x:auto}
-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
-th,td{text-align:left;padding:.5rem 1rem .5rem 0;border-bottom:1px solid var(--line);vertical-align:top;white-space:nowrap}
-td.long{white-space:normal;overflow-wrap:anywhere}
-th{font-weight:600}
-code{overflow-wrap:anywhere}
-form{display:flex;gap:.6rem;flex-wrap:wrap}
-input{flex:1 1 18rem;min-width:0}
-input,button{font:inherit;color:inherit;background:transparent;border:1px solid var(--soft);border-radius:8px;padding:.5rem .8rem}
-button{cursor:pointer}
-a{color:var(--accent)}
-:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
-</style>
+<title>BDLXS, la pool</title>
+<meta name="description" content="Pool solo et explorateur de blocs BDLXS (BXL).">
+<link rel="icon" href="bdlxs.png">
+<link rel="stylesheet" href="style.css">
+<script src="ui.js"></script>
 </head>
-<body>
-<main>
-<header>
-<img src="/bdlxs.png" alt="">
-<div><h1><a href="#" style="color:inherit;text-decoration:none">Pool BDLXS</a></h1><p class="soft" style="margin:.25rem 0 0">Minage solo de BXL et explorateur de blocs</p></div>
+<body data-fr="BDLXS, la pool" data-en="BDLXS, the pool">
+<header class="top">
+<a class="brand" href="./"><img src="bdlxs.png" alt="">BDLXS</a>
+<nav>
+<a href="./" aria-current="page"><span lang="fr">La pool</span><span lang="en">The pool</span></a>
+<a href="monnaie"><span lang="fr">La monnaie</span><span lang="en">The coin</span></a>
+</nav>
+<button id="lang" type="button">English</button>
+<button id="theme" type="button">Thème sombre</button>
 </header>
-<p id="state" role="status" class="soft">Chargement…</p>
-<noscript><p class="warn">Cette page a besoin de JavaScript pour afficher les chiffres.</p></noscript>
-
+<main>
 <section id="home">
+<h1 lang="fr">Le bloc que vous trouvez est à vous</h1>
+<h1 lang="en">The block you find is yours</h1>
+<p lang="fr">C'est une pool solo pour BXL. Quand votre mineur trouve un bloc, les 50 BXL vont droit à votre adresse. Je ne prends pas de frais et je ne garde les pièces de personne.</p>
+<p lang="en">This is a solo pool for BXL. When your miner finds a block, the full 50 BXL go straight to your address. I take no fee and never hold anyone's coins.</p>
+<div id="rhythm" class="rhythm"></div>
+<p class="soft" lang="fr">Les derniers blocs, du plus ancien au plus récent. Plus la barre est haute, plus le bloc s'est fait attendre.</p>
+<p class="soft" lang="en">The latest blocks, oldest to newest. The taller the bar, the longer that block took.</p>
+<p id="state" role="status" class="soft"></p>
+<noscript><p class="note">Il faut JavaScript pour voir les chiffres. / JavaScript is needed to show the figures.</p></noscript>
 <dl class="facts" id="facts"></dl>
-<h2>Miner</h2>
-<p>Chaque mineur garde la récompense entière des blocs qu'il trouve. La pool ne prend aucun frais et ne garde jamais vos pièces : la récompense part directement à votre adresse.</p>
+<h2 lang="fr">Brancher votre mineur</h2>
+<h2 lang="en">Point your miner here</h2>
 <div class="wide"><table>
-<tr><th scope="row">Serveur</th><td class="long"><code id="stratum">pas encore ouvert</code></td></tr>
-<tr><th scope="row">Nom</th><td class="long"><code>VOTRE_ADRESSE_BXL.nom-du-mineur</code></td></tr>
-<tr><th scope="row">Mot de passe</th><td><code>x</code></td></tr>
-<tr><th scope="row">Algorithme</th><td>SHA-256d (Bitaxe, NerdMiner…)</td></tr>
+<tr><th scope="row"><span lang="fr">Serveur</span><span lang="en">Server</span></th><td class="long"><code id="stratum"></code></td></tr>
+<tr><th scope="row"><span lang="fr">Utilisateur</span><span lang="en">Username</span></th><td class="long"><code><span lang="fr">VOTRE_ADRESSE_BXL.salon</span><span lang="en">YOUR_BXL_ADDRESS.garage</span></code></td></tr>
+<tr><th scope="row"><span lang="fr">Mot de passe</span><span lang="en">Password</span></th><td><code>x</code></td></tr>
 </table></div>
-<p class="warn">En solo, un petit mineur peut attendre très longtemps avant son premier bloc, ou ne jamais en trouver. BXL n'a pas de prix et ne s'échange sur aucune plateforme.</p>
-<h2>Voir un mineur ou un bloc</h2>
-<form id="search"><input id="wanted" aria-label="Adresse BXL, numéro ou empreinte de bloc" placeholder="Adresse BXL, numéro ou empreinte de bloc" autocomplete="off" spellcheck="false" maxlength="90"><button>Chercher</button></form>
-<h2>Derniers blocs</h2>
-<div class="wide"><table><thead><tr><th scope="col">Bloc</th><th scope="col">Heure</th><th scope="col">Envois</th><th scope="col">Trouvé par</th></tr></thead><tbody id="blocks"></tbody></table></div>
-<p><button id="older" type="button">Blocs plus anciens</button></p>
+<p lang="fr">Le mot après le point sert juste à reconnaître vos machines. Un Bitaxe ou tout autre mineur SHA-256d convient. Pas encore d'adresse ? Elle se crée avec le portefeuille, expliqué dans <a href="monnaie">la page de la monnaie</a>.</p>
+<p lang="en">The word after the dot is only there to tell your machines apart. A Bitaxe or any other SHA-256d miner will do. No address yet? The wallet creates one; see <a href="monnaie">the coin page</a>.</p>
+<p class="note" lang="fr">Le solo demande de la patience : une petite machine peut attendre très longtemps, ou ne jamais trouver. La pool peut aussi s'arrêter sans prévenir, alors réglez une adresse de secours dans votre mineur.</p>
+<p class="note" lang="en">Solo mining takes patience: a small machine may wait a very long time, or never find a block. The pool can also go down without notice, so set a fallback in your miner.</p>
+<h2 lang="fr">Retrouver un bloc ou un mineur</h2>
+<h2 lang="en">Look up a block or a miner</h2>
+<form id="search"><label for="wanted"><span lang="fr">Numéro de bloc, empreinte ou adresse BXL</span><span lang="en">Block number, block hash or BXL address</span></label><input id="wanted" autocomplete="off" spellcheck="false" maxlength="90"><button><span lang="fr">Chercher</span><span lang="en">Search</span></button></form>
+<h2 lang="fr">Derniers blocs</h2>
+<h2 lang="en">Latest blocks</h2>
+<div class="wide"><table class="data"><thead><tr><th scope="col"><span lang="fr">Bloc</span><span lang="en">Block</span></th><th scope="col"><span lang="fr">Heure</span><span lang="en">Time</span></th><th scope="col"><span lang="fr">Paiements</span><span lang="en">Payments</span></th><th scope="col"><span lang="fr">Trouvé par</span><span lang="en">Found by</span></th></tr></thead><tbody id="blocks"></tbody></table></div>
+<p><button id="older" type="button"><span lang="fr">Voir les précédents</span><span lang="en">Show earlier blocks</span></button></p>
 </section>
-
 <section id="detail" hidden></section>
+<script src="pool.js"></script>
 </main>
-<script src="/pool.js"></script>
 </body>
 </html>
