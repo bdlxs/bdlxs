@@ -398,7 +398,7 @@ impl PoolState {
             sessions: HashMap::new(),
             current_template: None,
             last_job_at: Instant::now(),
-            next_extranonce1: 1,
+            next_extranonce1: random_u32(),
             next_session_id: 1,
             next_job_seq: 1,
         }
@@ -747,6 +747,13 @@ impl PoolState {
             None,
         )
     }
+}
+
+/// Point de départ des extranonces : au hasard, sinon deux serveurs payant la même adresse
+/// donneraient le même travail à leurs mineurs.
+fn random_u32() -> u32 {
+    use std::hash::{BuildHasher, Hasher, RandomState};
+    RandomState::new().build_hasher().finish() as u32
 }
 
 /// Masque de version accordé pour `mining.configure` (BIP310) : celui du mineur,
@@ -1124,6 +1131,13 @@ mod tests {
         }
         assert!(authorize_payout(&addr, "x").is_err());
         assert!(authorize_payout("pas-une-adresse.w", "x").is_err());
+    }
+
+    #[test]
+    fn two_servers_do_not_give_the_same_work() {
+        let first = |_| server().1.lock().unwrap().alloc_extranonce1();
+        let seen: std::collections::HashSet<_> = (0..4).map(first).collect();
+        assert_eq!(seen.len(), 4);
     }
 
     #[test]
