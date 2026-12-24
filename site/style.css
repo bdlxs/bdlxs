@@ -118,7 +118,7 @@ footer{padding-block:2.5rem 3rem;color:var(--muted);display:flex;flex-wrap:wrap;
 .rhythm{gap:3px;height:8rem}}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 @media print{
-html,html[data-theme]{color-scheme:light;--base:#fff;--ink:#000;--muted:#444;--line:#0003;--accent:#005f86}
+:root,html[data-theme]{color-scheme:light;--base:#fff;--ink:#000;--muted:#444;--line:#0003;--accent:#005f86}
 .top nav,.top button,.toc,.noprint,footer{display:none}
 .paper{width:100%;max-width:none;padding:0}
 .paper h2,.paper h3{break-after:avoid}.paper tr,.paper li{break-inside:avoid}}

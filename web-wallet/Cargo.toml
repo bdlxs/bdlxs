@@ -1,6 +1,6 @@
 [package]
 name = "web-wallet"
-version = "1.1.2"
+version = "1.2.0"
 edition = "2021"
 description = "Portefeuille BDLXS dans un navigateur"
 license = "MIT"

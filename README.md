@@ -41,19 +41,25 @@ The command-line program speaks English; set `BDLXS_LANG=fr` for French. Comment
 
 ## Coin rules
 
+**They change at block 23,000, around 7 January 2027. Install version 1.2.0 or later before then.**
+
+| | Up to block 22,999 | From block 23,000 |
+|---|---|---|
+| Target block time | 60 seconds | 7 hours |
+| Reward | 50 BXL | 21,000 BXL (the same per day) |
+| Reward spendable after | 100 blocks | 10 blocks (about 3 days) |
+| Final block | after 2 h | after 2 h and 6 blocks on top (about 2 days) |
+| Difficulty (ASERT) | 1 h half-life, fallback after 20 minutes | 2-day half-life, fallback after 2 days |
+
 - **PoW**: sha256d over the 80-byte header, like Bitcoin. No other algorithm.
-- **Target block time**: 60 seconds.
-- **Difficulty from block 2100**: ASERT (1 h half-life), with a fallback when no block arrives for 20 minutes; see the
-  [exact rules](docs/CONSENSUS_SPEC.md).
-- **Final blocks**: a block known for 2 h can no longer be erased by a chain published late.
+- **Difficulty from block 2100**: ASERT, with a fallback when no block arrives; see the [exact rules](docs/CONSENSUS_SPEC.md).
+- **Final blocks**: a final block can no longer be erased by a chain published late.
 - **Difficulty up to block 2099**: LWMA-1 adjusted every block, 60-block window, solve times capped at 6 × 60 s.
   Starting difficulty 13,970 (~1 TH/s for one block a minute) for the first 60 blocks; floor: difficulty 1
   (`0x1d00ffff`).
 - **Block version**: the top 3 bits are `001` (`version & 0xE0000000 == 0x20000000`); bits 13 to 28 are free for
   version rolling (the BM1370 mines at full speed). No versionbits deployment.
-- **Reward**: 50 BXL per block, halved every 2,102,400 blocks (~4 years), 8 decimals. Total supply ≈ 210.24 million
-  BXL. No premine; the genesis output is an `OP_RETURN` and cannot be spent.
-- **Coinbase maturity**: 100 blocks.
+- **Reward**: halved about every 4 years, 8 decimals. Total supply ≈ 210.24 million BXL. No premine; the genesis output is an `OP_RETURN` and cannot be spent.
 - **Soft forks**: BIP34, BIP65, BIP66, BIP68/112/113 and segwit v0 active from genesis.
 - **Timestamps from block 2100**: after the previous block, at most 2 minutes in the future. Before: after the median
   of the last 11 blocks, at most 10 minutes in the future.

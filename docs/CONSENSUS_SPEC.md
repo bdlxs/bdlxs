@@ -1,18 +1,23 @@
 # Règles de consensus de BDLXS (réseau principal)
 
 Ce que tout nœud doit vérifier pour rester sur la même chaîne. À jour le 24/12/2026
-(version `e8fb63d`). En cas de doute, le code fait foi. **La difficulté change au bloc 2100** : LWMA
-avant, ASERT et secours ensuite. Raisons : [DIFFICULTY_ALGORITHM.md](DIFFICULTY_ALGORITHM.md).
+(version 1.2.0). En cas de doute, le code fait foi. **La difficulté change au bloc 2100** : LWMA
+avant, ASERT et secours ensuite. **Le rythme et la récompense changent au bloc 23 000.** Raisons : [DIFFICULTY_ALGORITHM.md](DIFFICULTY_ALGORITHM.md).
 
 ## Monnaie
 
 | Règle | Valeur |
 |---|---|
 | Unité | 1 BXL = 100 000 000 unités |
-| Récompense | 50 BXL, divisée par deux tous les 2 102 400 blocs (environ 4 ans) |
+| Récompense jusqu'au bloc 22 999 | 50 BXL |
+| Récompense dès le bloc 23 000 | 21 000 BXL, divisée par deux tous les 4 ans environ (calcul ci-dessous) |
 | Total | un peu moins de 210 240 000 BXL |
-| Récompense de minage dépensable | 100 blocs après |
+| Récompense de minage dépensable | 100 blocs après ; 10 si elle est dépensée dans le bloc 23 000 ou un suivant |
 | Pièces créées hors minage | aucune ; la sortie du genesis n'est pas dépensable |
+
+Soit `r(n) = 50 BXL div 2^(n div 2 102 400)`. Le bloc `h` crée `r(h)` avant 23 000. Dès 23 000, il crée la somme des
+`r(n)` pour les 420 valeurs de `n` à partir de `23 000 + 420 × (h - 23 000)`. La première moitié tombe donc dans le bloc
+27 950, qui paie chaque part à son prix.
 
 Une récompense vaut au plus la subvention plus les frais du bloc (`bad-cb-amount`). Elle peut valoir
 moins : la différence est perdue pour toujours.
@@ -57,6 +62,15 @@ hauteur `h` et d'heure `t` :
 
 La cible est arrondie au format compact après chaque étape.
 
+### Dès le bloc 23 000
+
+Mêmes étapes, avec d'autres valeurs. L'ancre est le bloc 22 999, avec la cible que l'étape 1 donnait au bloc 23 000,
+divisée par 420 (division entière, au format compact) :
+
+1. `retard = t - heure de l'ancre - 25 200 × (h - 22 999)` ; `2^(retard / 172 800)` ;
+2. pour le bloc 23 000 seulement, la cible du parent est d'abord divisée par 420 (au format compact) ;
+3. si `e > 172 800`, la cible double `1 + (e - 172 800) div 86 400` fois.
+
 ## Bloc
 
 - Une seule récompense, en tête (`bad-cb-missing`, `bad-cb-multiple`).
@@ -81,7 +95,8 @@ La cible est arrondie au format compact après chaque étape.
 La chaîne valide qui a le plus de travail, soit la somme des `2^256 / (cible + 1)`. À égalité, la
 première reçue. Aucun point de contrôle, aucune clé d'administrateur.
 
-Exception locale : un bloc que le nœud a depuis 2 h, avec d'autres nœuds connectés, devient définitif. Une
+Exception locale : un bloc que le nœud a depuis 2 h, avec d'autres nœuds connectés, devient définitif. Dès le bloc
+23 000, il lui faut aussi 6 blocs au-dessus. Une
 chaîne plus lourde qui l'efface est refusée, sauf choix à la main (`monnaie chain choose`). Aucun bloc ne
 devient invalide pour autant.
 

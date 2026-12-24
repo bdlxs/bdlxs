@@ -28,7 +28,7 @@ Ne jamais ouvrir le port 39737 sur la box.
 | Mot de passe | `x` (ignoré) |
 
 La récompense entière va à l'adresse du mineur qui trouve le bloc. Il n'y a ni compte ni paiement à
-attendre. Elle se dépense après 100 blocs.
+attendre. Elle se dépense après 100 blocs (10 dès le bloc 23 000).
 
 ## À quoi s'attendre
 
@@ -39,6 +39,9 @@ La part de blocs est la part de puissance. Un bloc arrive toutes les 60 s enviro
 | 1,2 TH/s (Bitaxe Gamma) | 720 blocs par jour | 14 par jour |
 | 500 GH/s | 424 par jour | 6 par jour |
 | 1 MH/s (ESP32, chiffre haut) | 1 tous les 2 ans et 3 mois | 1 tous les 228 ans |
+
+Dès le bloc 23 000 (vers le 7 janvier 2027), un bloc arrive toutes les 7 heures environ et paie 21 000 BXL : 420 fois
+moins de blocs, chacun 420 fois plus gros. À 1,2 TH/s contre 1,2 TH/s, ce sera un peu moins de 2 blocs par jour.
 
 Un ESP32 (NerdMiner) mine vraiment, mais ne trouvera sans doute jamais rien seul. Il lui faudrait un
 pool avec partage, qui n'existe pas encore. Il doit aussi pouvoir envoyer des parts plus faciles que le plancher

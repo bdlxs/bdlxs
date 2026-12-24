@@ -7,6 +7,11 @@ comptait alors que ses deux nœuds.
 |---|---|---|
 | `max_split` | 7 200 | dès l'installation : un bloc connu depuis 2 h devient définitif |
 | `asert_height` | 2 100 | au bloc 2100 : ASERT, secours, heure d'un bloc à 120 s d'avance au plus |
+| `slow_height` | 23 000 | au bloc 23 000 (vers le 7 janvier 2027) : 7 h et 21 000 BXL par bloc, voir [Rythme lent](DIFFICULTY_ALGORITHM.md) |
+
+**Avant le bloc 23 000**, tous les nœuds, pools et portefeuilles doivent être en version 1.2.0 ou plus récente. Les
+autres refuseront la suite de la chaîne. Ce changement a été essayé en simulation et entre nœuds regtest, pas sur le
+réseau de test.
 
 ## Avant le bloc 2100
 

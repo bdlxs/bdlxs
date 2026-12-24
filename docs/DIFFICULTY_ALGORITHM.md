@@ -33,8 +33,8 @@ minage doit être juste à moins de 2 min.
 
 ## Rythme lent : un bloc toutes les 7 heures
 
-**À l'essai en regtest seulement** (`--slow-height S`, plus haut que `--asert-height`). Rien n'est programmé sur le
-réseau principal ni sur le réseau de test : `slow_height` y vaut `None`.
+**Programmé au bloc `S` = 23 000 du réseau principal**, vers le 7 janvier 2027. En regtest : `--slow-height S`, plus haut
+que `--asert-height`. Rien sur le réseau de test.
 
 À partir du bloc `S` : 25 200 s par bloc, demi-vie de 2 jours (comme Bitcoin Cash), secours après 2 jours sans bloc
 puis chaque jour. L'horaire repart du bloc `S - 1`, avec la cible qu'ASERT donnait au bloc `S`, divisée par 420. Pour

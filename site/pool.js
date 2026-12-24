@@ -79,6 +79,7 @@ async function loadStatus() {
     [t("Puissance de la pool, environ", "Pool hashrate, roughly"), rate(s.pool.hashrate)],
   ];
   $("facts").replaceChildren(...facts.map(([k, v]) => el("div", [el("dt", k), el("dd", v)])));
+  $("change").hidden = n.height >= 23_000;
   $("undone").hidden = !n.undone;
   if (n.undone) {
     const at = when(n.undone.time);

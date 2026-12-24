@@ -19,7 +19,7 @@ Les points 1 et 2 tiennent même face à une majorité de la puissance : chaque 
 
 | Attaque | Effet | État |
 |---|---|---|
-| Louer plus de puissance que le réseau (51 %) | Annuler ses propres paiements, refaire des heures d'histoire | **Limité, pas empêché.** Un paiement connu depuis 2 h ne s'annule plus sur un nœud bien relié ; portefeuilles et site disent ce qui n'est pas encore définitif. Restent possibles : annuler un paiement plus récent, prendre les récompenses, refuser des transactions |
+| Louer plus de puissance que le réseau (51 %) | Annuler ses propres paiements, refaire des heures d'histoire | **Limité, pas empêché.** Un paiement connu depuis 2 h (et 6 blocs dès le bloc 23 000) ne s'annule plus sur un nœud bien relié ; portefeuilles et site disent ce qui n'est pas encore définitif. Restent possibles : annuler un paiement plus récent, prendre les récompenses, refuser des transactions |
 | Ferme de passage, qui part ensuite | Chaîne figée des jours ou des semaines | Installé, actif au bloc 2100 : ASERT et secours. **Pas encore éprouvé en conditions réelles** |
 | Bloc caché publié plus tard | Des heures de blocs effacées | Installé : protection de 2 h |
 | Heures truquées | Difficulté faussée | LWMA avec heures croissantes et intervalles plafonnés ; pas d'emballement dans le simulateur |

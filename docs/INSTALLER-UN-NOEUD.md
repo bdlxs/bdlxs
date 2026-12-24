@@ -110,7 +110,8 @@ Sur le mineur (un Bitaxe, par exemple) :
 Sans nœud à vous, vous pouvez miner sur la pool solo publique : les réglages sont sur
 [bdl-pool.com](https://bdl-pool.com) (`pool.bdl-pool.com`, port `53933`).
 
-La récompense d'un bloc est utilisable 100 blocs plus tard, soit environ 1 h 40.
+La récompense d'un bloc est utilisable 100 blocs plus tard, soit environ 1 h 40. Dès le bloc 23 000 (vers le 7 janvier
+2027) : 10 blocs, soit environ 3 jours. Installez la version 1.2.0 ou plus récente avant ce bloc.
 
 ## Sécurité
 

@@ -2,6 +2,20 @@
 
 [Français](CHANGELOG.fr.md)
 
+## 1.2.0
+
+**Required update, before block 23,000 (around 7 January 2027).** The coin rules change at that block. Nodes and
+wallets with an older version will stop following the network there.
+
+- One block about every 7 hours instead of every minute. Difficulty rises about 420 times, to around 10 million with
+  today's miners, then keeps following them.
+- 21,000 BXL per block instead of 50: the same amount per day. Halving dates and the maximum supply do not change.
+- A mining reward can be spent after 10 blocks (about 3 days) instead of 100.
+- Final blocks: 2 h and 6 blocks on top, so about 2 days.
+- Payments get slower: they wait for the next block, 7 hours on average and sometimes more than a day.
+- Website: a block's reward comes from the node, and long times are shown in minutes or hours.
+- A payment waiting in the node is sent again for 14 days instead of 48 h.
+
 ## 1.1.2
 
 - Desktop wallet: the public starting node has a new address, `pool.bdl-pool.com:53933`. A new 1.1.1 wallet cannot find

@@ -38,21 +38,27 @@ vos clés. Une page web est moins sûre qu'un programme installé : pour de peti
 
 ## Règles de la monnaie
 
+**Elles changent au bloc 23 000, vers le 7 janvier 2027. Installez la version 1.2.0 ou plus récente avant.**
+
+| | Jusqu'au bloc 22 999 | Dès le bloc 23 000 |
+|---|---|---|
+| Temps de bloc visé | 60 secondes | 7 heures |
+| Récompense | 50 BXL | 21 000 BXL (autant par jour) |
+| Récompense utilisable après | 100 blocs | 10 blocs (environ 3 jours) |
+| Bloc définitif | après 2 h | après 2 h et 6 blocs au-dessus (environ 2 jours) |
+| Difficulté (ASERT) | demi-vie 1 h, secours après 20 min | demi-vie 2 jours, secours après 2 jours |
+
 - **PoW** : sha256d sur l'en-tête de 80 octets, comme Bitcoin. Pas d'autre algorithme.
-- **Temps de bloc visé** : 60 secondes.
-- **Difficulté dès le bloc 2100** : ASERT (demi-vie 1 h), avec un secours quand aucun bloc ne vient
-  pendant 20 min ; voir les [règles exactes](docs/CONSENSUS_SPEC.md).
-- **Blocs définitifs** : un bloc connu depuis 2 h ne peut plus être effacé par une chaîne publiée tard.
+- **Difficulté dès le bloc 2100** : ASERT, avec un secours quand aucun bloc ne vient ; voir les [règles exactes](docs/CONSENSUS_SPEC.md).
+- **Blocs définitifs** : un bloc définitif ne peut plus être effacé par une chaîne publiée tard.
 - **Difficulté jusqu'au bloc 2099** : LWMA-1 réajustée à chaque bloc, fenêtre de 60 blocs, temps de résolution
   plafonné à 6 × 60 s. Difficulté de départ 13 970 (~1 TH/s pour un bloc par minute) pendant
   les 60 premiers blocs ; limite basse : difficulté 1 (`0x1d00ffff`).
 - **Version des blocs** : les 3 bits de tête valent `001` (`version & 0xE0000000 ==
   0x20000000`) ; les bits 13 à 28 sont libres pour le version rolling (le BM1370 mine à
   pleine vitesse). Aucun déploiement versionbits.
-- **Récompense** : 50 BXL par bloc, divisée par deux tous les 2 102 400 blocs (~4 ans),
-  8 décimales. Offre totale ≈ 210,24 millions de BXL. Aucun pré-minage ; la sortie du genesis
+- **Récompense** : divisée par deux tous les 4 ans environ, 8 décimales. Offre totale ≈ 210,24 millions de BXL. Aucun pré-minage ; la sortie du genesis
   est un `OP_RETURN`, impossible à dépenser.
-- **Maturité de la coinbase** : 100 blocs.
 - **Soft forks** : BIP34, BIP65, BIP66, BIP68/112/113 et segwit v0 actifs dès le genesis.
 - **Horodatage dès le bloc 2100** : après le bloc précédent, au plus 2 minutes dans le futur. Avant : après
   la médiane des 11 derniers blocs, au plus 10 minutes dans le futur.

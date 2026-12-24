@@ -2,6 +2,20 @@
 
 [English](CHANGELOG.md)
 
+## 1.2.0
+
+**Mise à jour obligatoire avant le bloc 23 000 (vers le 7 janvier 2027).** Les règles de la monnaie changent à ce
+bloc. Les nœuds et portefeuilles plus anciens cesseront d'y suivre le réseau.
+
+- Un bloc toutes les 7 heures environ au lieu d'un par minute. La difficulté monte d'environ 420 fois, vers 10 millions
+  avec les mineurs d'aujourd'hui, puis continue de les suivre.
+- 21 000 BXL par bloc au lieu de 50 : autant par jour. Les dates des moitiés et le maximum ne changent pas.
+- Une récompense de minage se dépense après 10 blocs (environ 3 jours) au lieu de 100.
+- Blocs définitifs : 2 h et 6 blocs au-dessus, donc environ 2 jours.
+- Les paiements deviennent plus lents : ils attendent le prochain bloc, 7 heures en moyenne, parfois plus d'un jour.
+- Site : la récompense d'un bloc vient du nœud, et les temps longs s'affichent en minutes ou en heures.
+- Un paiement en attente dans le nœud est renvoyé pendant 14 jours au lieu de 48 h.
+
 ## 1.1.2
 
 - Fenêtre du portefeuille : le nœud public de départ a une nouvelle adresse, `pool.bdl-pool.com:53933`. Une fenêtre
