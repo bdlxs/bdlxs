@@ -47,9 +47,9 @@ fois plus de mineurs la portent à 100 millions, dix fois moins à 1 million. De
 suivraient trop lentement ; une demi-vie d'un jour ferait trop varier la difficulté
 ([slow.md](../research/sim/slow.md)).
 
-**Monnaie** : 50 BXL par bloc, et le compte des moitiés repart du bloc `S`, tous les 5 006 blocs : toujours 4 ans.
-Après `S`, il ne se crée plus qu'environ 500 000 BXL en tout. Avec `S` = 23 000, 1 150 000 BXL existent déjà : 70 % du
-total, minés pendant les premières semaines.
+**Monnaie** : un bloc crée exactement ce que les 420 blocs d'une minute qu'il remplace auraient créé, soit 21 000 BXL
+au départ. La quantité par jour (72 000 BXL), les dates des moitiés (tous les 4 ans environ) et le total (un peu moins
+de 210 240 000 BXL) ne changent pas. Le bloc à cheval sur une moitié paie chaque part à son prix.
 
 **Blocs définitifs** : 2 h ne suffisent plus, il faut aussi 6 blocs au-dessus, soit environ 42 h. Sans cette deuxième
 condition, deux nœuds avec un dernier bloc différent figeraient chacun le leur et resteraient séparés.

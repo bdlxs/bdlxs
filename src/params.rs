@@ -285,8 +285,6 @@ pub static SLOW: Pace = Pace {
     final_depth: 6,
 };
 pub const SLOWDOWN: u32 = 420;
-/// Blocs entre deux moitiés au rythme `SLOW` : 4 ans.
-pub const SLOW_HALVING_INTERVAL: u32 = 5_006;
 
 pub const HALVING_INTERVAL: u32 = 2_102_400;
 pub const COINBASE_MATURITY: u32 = 100;
@@ -311,13 +309,15 @@ pub fn block_subsidy(height: u32) -> i64 {
     subsidy(height, slow_height())
 }
 
-/// Au rythme lent, le compte des moitiés repart du premier bloc `slow` : toujours 4 ans.
+/// Au rythme lent, un bloc crée ce que les `SLOWDOWN` blocs d'une minute qu'il remplace auraient
+/// créé : même quantité par jour, mêmes dates des moitiés et même total.
 fn subsidy(height: u32, slow: Option<u32>) -> i64 {
-    let (start, blocks, interval) = match slow {
-        Some(s) if height >= s => (subsidy(s, None), height - s, SLOW_HALVING_INTERVAL),
-        _ => (50 * COIN, height, HALVING_INTERVAL),
-    };
-    start.checked_shr(blocks / interval).unwrap_or(0)
+    match slow {
+        Some(s) if height >= s => supply_with(height, slow) - supply_with(height - 1, slow),
+        _ => (50 * COIN)
+            .checked_shr(height / HALVING_INTERVAL)
+            .unwrap_or(0),
+    }
 }
 
 /// Pièces créées au plus jusqu'au bloc `tip` ; celles du genesis sont impossibles à dépenser.
@@ -326,16 +326,18 @@ pub fn supply(tip: u32) -> i64 {
 }
 
 fn supply_with(tip: u32, slow: Option<u32>) -> i64 {
-    let (mut height, mut total) = (1u32, 0);
-    while height <= tip {
-        // Dernier bloc avant la prochaine moitié ou le changement de rythme.
-        let (start, interval, stop) = match slow {
-            Some(s) if height >= s => (s, SLOW_HALVING_INTERVAL, tip),
-            Some(s) => (0, HALVING_INTERVAL, tip.min(s - 1)),
-            None => (0, HALVING_INTERVAL, tip),
-        };
-        let end = stop.min(height + (interval - 1 - (height - start) % interval));
-        total += (end - height + 1) as i64 * subsidy(height, slow);
+    // Dernier bloc d'une minute que `tip` vaut.
+    let last = match slow {
+        Some(s) if tip >= s => s as u64 - 1 + (tip - s + 1) as u64 * SLOWDOWN as u64,
+        _ => tip as u64,
+    };
+    let (mut height, mut total) = (1, 0);
+    for era in 0..64 {
+        let end = last.min((era + 1) * HALVING_INTERVAL as u64 - 1);
+        if height > end {
+            break;
+        }
+        total += (end - height + 1) as i64 * ((50 * COIN) >> era);
         height = end + 1;
     }
     total
@@ -372,30 +374,28 @@ mod tests {
     }
 
     #[test]
-    fn slow_pace_keeps_fifty_and_halves_every_four_years() {
-        let (s, era) = (25_000, 5_006);
-        let years = |blocks: u32, pace: &Pace| blocks as u64 * pace.spacing as u64;
-        let gap = years(era, &SLOW).abs_diff(years(HALVING_INTERVAL, &FAST));
-        assert!(gap < SLOW.spacing as u64, "{gap}");
-        for (height, coins) in [(s - 1, 50), (s, 50), (s + era - 1, 50), (s + era, 25)] {
-            assert_eq!(subsidy(height, Some(s)), coins * COIN, "{height}");
-        }
-        assert_eq!(subsidy(s + 64 * era, Some(s)), 0);
-        assert_eq!(subsidy(u32::MAX, Some(s)), 0);
+    fn slow_pace_pays_what_the_replaced_blocks_would() {
+        let s = 23_000;
+        let lot = 50 * COIN * SLOWDOWN as i64;
+        assert_eq!(lot, 21_000 * COIN);
         // Avant le changement, rien ne bouge.
+        assert_eq!(subsidy(s - 1, Some(s)), 50 * COIN);
         assert_eq!(supply_with(s - 1, Some(s)), supply_with(s - 1, None));
-        assert_eq!(
-            supply_with(s + era, Some(s)),
-            (50 * (s + era - 1) as i64 + 25) * COIN
-        );
+        assert_eq!(subsidy(s, Some(s)), lot);
+        // Le bloc à cheval sur la moitié (2 102 400) paie chaque part à son prix.
+        let half = s + (HALVING_INTERVAL - s) / SLOWDOWN;
+        assert_eq!(subsidy(half - 1, Some(s)), lot);
+        assert!(subsidy(half, Some(s)) < lot && subsidy(half, Some(s)) > lot / 2);
+        assert_eq!(subsidy(half + 1, Some(s)), lot / 2);
         let mut one_by_one = 0;
-        for h in 1..=s + 2 * era + 5 {
+        for h in 1..=half + 10 {
             one_by_one += subsidy(h, Some(s));
         }
-        assert_eq!(supply_with(s + 2 * era + 5, Some(s)), one_by_one);
-        // Total : 25 000 blocs déjà à 50, puis environ 500 000 pièces.
-        let total = supply_with(s + 40 * era, Some(s)) / COIN;
-        assert!((1_750_000..=1_750_600).contains(&total), "{total}");
+        assert_eq!(supply_with(half + 10, Some(s)), one_by_one);
+        // Le total ne change pas d'une unité.
+        assert_eq!(supply_with(u32::MAX, Some(s)), supply_with(u32::MAX, None));
+        assert!(supply_with(u32::MAX, Some(s)) <= MAX_MONEY);
+        assert_eq!(subsidy(u32::MAX, Some(s)), 0);
     }
 
     #[test]

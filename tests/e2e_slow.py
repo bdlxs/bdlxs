@@ -71,8 +71,8 @@ def main():
             time.sleep(5)
             assert a.rpc("getchains")["final"] == final
             net = a.rpc("getnetworkstats")
-            assert net["final_height"] == SLOW + 9 and net["reward"] == 50 * 10**8, net
-            print("OK  les 6 derniers blocs ne sont jamais figés, 50 BXL par bloc")
+            assert net["final_height"] == SLOW + 9 and net["reward"] == 21_000 * 10**8, net
+            print("OK  les 6 derniers blocs ne sont jamais figés, 21 000 BXL par bloc")
             options(None)
             old = Node("ancien", tmp)
             nodes.append(old)
