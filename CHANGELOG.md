@@ -2,14 +2,18 @@
 
 [Français](CHANGELOG.fr.md)
 
-## Next version
+## 1.1.2
 
+- Desktop wallet: the public starting node has a new address, `pool.bdl-pool.com:53933`. A new 1.1.1 wallet cannot find
+  the network on its own: the old address has been down since 24 December.
 - 51% attack: wallets now show which coins are not final yet (about 2 h) and can still be undone. The site shows the
   last final block, and a warning for 24 h when 10 blocks or more are replaced at once. No consensus rule changes.
 - `--rpc-listen` only accepts this machine: node commands have no password and are never opened to others.
 - Online wallet, in `monnaie web` (`/wallet`): create, restore, receive and send from a browser. Keys, words and
   password stay in the browser. It uses the same code, 24 words and file as the desktop wallet.
 - Website: license, legal notice, privacy and contact.
+
+Consensus rules are unchanged: a 1.0.0 node keeps working.
 
 ## 1.1.1
 

@@ -2,8 +2,10 @@
 
 [English](CHANGELOG.md)
 
-## Prochaine version
+## 1.1.2
 
+- Fenêtre du portefeuille : le nœud public de départ a une nouvelle adresse, `pool.bdl-pool.com:53933`. Une fenêtre
+  1.1.1 neuve ne trouve pas le réseau toute seule : l'ancienne adresse est en panne depuis le 24 décembre.
 - Attaque à 51 % : les portefeuilles montrent les pièces pas encore définitives (environ 2 h), qui peuvent encore être
   annulées. Le site montre le dernier bloc définitif, et avertit pendant 24 h quand 10 blocs ou plus sont remplacés
   d'un coup. Aucune règle de consensus ne change.
@@ -12,6 +14,8 @@
 - Portefeuille en ligne, dans `monnaie web` (`/wallet`) : créer, refaire, recevoir et envoyer depuis un navigateur. Les
   clés, les mots et le mot de passe y restent. Même code, mêmes 24 mots et même fichier que la fenêtre.
 - Site : licence, mentions légales, confidentialité et contact.
+
+Les règles de la monnaie n'ont pas changé : un nœud 1.0.0 continue de marcher.
 
 ## 1.1.1
 

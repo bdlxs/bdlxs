@@ -14,9 +14,14 @@ use monnaie::pool::{PoolConfig, DEFAULT_MIN_DIFFICULTY};
 use crate::engine::{Config, PoolInfo, View};
 use crate::settings::Settings;
 
-/// Nœud public de départ, et son adresse si un filtre DNS bloque le nom. Les autres nœuds se
-/// découvrent ensuite, et sont retenus dans `peers.dat`.
-const FIRST: [&str; 2] = ["node.bdl-pool.com:29650", "13.143.243.147:29650"];
+/// Nœud public de départ, par deux chemins, avec leur adresse si un filtre DNS bloque le nom. Les
+/// autres nœuds se découvrent ensuite, et sont retenus dans `peers.dat`.
+const FIRST: [&str; 4] = [
+    "pool.bdl-pool.com:53933",
+    "193.161.193.99:53933",
+    "node.bdl-pool.com:29650",
+    "13.143.243.147:29650",
+];
 
 /// Fil de la fenêtre et fil du portefeuille : leurs pannes ne sont pas celles du nœud.
 pub const WALLET_THREAD: &str = "portefeuille";
