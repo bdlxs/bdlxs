@@ -1,5 +1,7 @@
 # Règles de consensus de BDLXS (réseau principal)
 
+> **Version 1.3.0 : le rythme lent du bloc 23 000 est annulé.** Ce qui le décrit ci-dessous ne s'applique pas au réseau principal.
+
 Ce que tout nœud doit vérifier pour rester sur la même chaîne. À jour le 24/12/2026
 (version 1.2.0). En cas de doute, le code fait foi. **La difficulté change au bloc 2100** : LWMA
 avant, ASERT et secours ensuite. **Le rythme et la récompense changent au bloc 23 000.** Raisons : [DIFFICULTY_ALGORITHM.md](DIFFICULTY_ALGORITHM.md).

@@ -47,7 +47,7 @@ In **Receive**, create an address and copy it. In your miner (a Bitaxe, for exam
 | Username | `YOUR_BXL_ADDRESS.bitaxe` |
 | Password | `x` |
 
-The pool is solo and takes no fee: whoever finds a block gets the whole reward, spendable 100 blocks later (10 blocks from block 23,000). A small
+The pool is solo and takes no fee: whoever finds a block gets the whole reward, spendable 100 blocks later. A small
 machine may wait a very long time. To mine without depending on anyone, [run your own pool](RUN-A-POOL.md).
 
 ## Your node

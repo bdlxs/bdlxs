@@ -1,5 +1,7 @@
 # Activation des nouvelles règles sur le réseau principal
 
+> **Version 1.3.0 : le rythme lent du bloc 23 000 est annulé.** Ce qui le décrit ci-dessous ne s'applique pas au réseau principal.
+
 **Décidée par le propriétaire le 24/12/2026**, avant la fin des essais et sans relecture humaine. Le réseau ne
 comptait alors que ses deux nœuds.
 

@@ -1,5 +1,7 @@
 # Difficulté : ASERT avec secours
 
+> **Version 1.3.0 : le rythme lent du bloc 23 000 est annulé.** Ce qui le décrit ci-dessous ne s'applique pas au réseau principal.
+
 > **24/12/2026 : activé sur le réseau principal au bloc 2100**, par décision du propriétaire. La protection de
 > 2 h y est active depuis ce jour. La suite décrit l'étude, faite avant cette décision.
 

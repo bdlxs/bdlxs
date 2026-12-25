@@ -1,5 +1,7 @@
 # Ce qui menace BDLXS, et ce qui l'arrête
 
+> **Version 1.3.0 : le rythme lent du bloc 23 000 est annulé.** Ce qui le décrit ci-dessous ne s'applique pas au réseau principal.
+
 État au 24/12/2026. « Installé » : sur les deux vrais nœuds. « Prêt » : programmé et testé, pas installé.
 
 **À retenir : BDLXS est aujourd'hui protégée surtout par son absence de valeur.** N'importe qui peut

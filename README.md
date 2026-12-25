@@ -41,15 +41,15 @@ The command-line program speaks English; set `BDLXS_LANG=fr` for French. Comment
 
 ## Coin rules
 
-**They change at block 23,000, around 7 January 2027. Install version 1.2.0 or later before then.**
+The slow pace once planned at block 23,000 is **cancelled** (version 1.3.0). Update to 1.3.0 before that block.
 
-| | Up to block 22,999 | From block 23,000 |
-|---|---|---|
-| Target block time | 60 seconds | 7 hours |
-| Reward | 50 BXL | 21,000 BXL (the same per day) |
-| Reward spendable after | 100 blocks | 10 blocks (about 3 days) |
-| Final block | after 2 h | after 2 h and 6 blocks on top (about 2 days) |
-| Difficulty (ASERT) | 1 h half-life, fallback after 20 minutes | 2-day half-life, fallback after 2 days |
+| | |
+|---|---|
+| Target block time | 60 seconds |
+| Reward | 50 BXL, halved about every 4 years |
+| Reward spendable after | 100 blocks |
+| Final block | after 2 h |
+| Difficulty (ASERT) | 1 h half-life, fallback after 20 minutes |
 
 - **PoW**: sha256d over the 80-byte header, like Bitcoin. No other algorithm.
 - **Difficulty from block 2100**: ASERT, with a fallback when no block arrives; see the [exact rules](docs/CONSENSUS_SPEC.md).

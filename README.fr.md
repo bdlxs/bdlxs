@@ -38,15 +38,15 @@ vos clés. Une page web est moins sûre qu'un programme installé : pour de peti
 
 ## Règles de la monnaie
 
-**Elles changent au bloc 23 000, vers le 7 janvier 2027. Installez la version 1.2.0 ou plus récente avant.**
+Le rythme lent prévu au bloc 23 000 est **annulé** (version 1.3.0). Passez en 1.3.0 avant ce bloc.
 
-| | Jusqu'au bloc 22 999 | Dès le bloc 23 000 |
-|---|---|---|
-| Temps de bloc visé | 60 secondes | 7 heures |
-| Récompense | 50 BXL | 21 000 BXL (autant par jour) |
-| Récompense utilisable après | 100 blocs | 10 blocs (environ 3 jours) |
-| Bloc définitif | après 2 h | après 2 h et 6 blocs au-dessus (environ 2 jours) |
-| Difficulté (ASERT) | demi-vie 1 h, secours après 20 min | demi-vie 2 jours, secours après 2 jours |
+| | |
+|---|---|
+| Temps de bloc visé | 60 secondes |
+| Récompense | 50 BXL, divisée par deux tous les 4 ans environ |
+| Récompense utilisable après | 100 blocs |
+| Bloc définitif | après 2 h |
+| Difficulté (ASERT) | demi-vie 1 h, secours après 20 min |
 
 - **PoW** : sha256d sur l'en-tête de 80 octets, comme Bitcoin. Pas d'autre algorithme.
 - **Difficulté dès le bloc 2100** : ASERT, avec un secours quand aucun bloc ne vient ; voir les [règles exactes](docs/CONSENSUS_SPEC.md).
