@@ -16,9 +16,9 @@
 <a class="brand" href="#"><svg viewBox="0 0 220 220" aria-hidden="true"><circle cx="110" cy="110" r="106" fill="currentColor"/><path d="M65 45 H128 L153 70 V91 L137 107 L153 123 V142 L128 167 H65 V137 L88 114 V145 H117 L130 132 L117 119 H98 V96 H117 L130 83 L117 67 H88 V91 L65 114 Z" fill="var(--base)"/></svg>BDLXS</a>
 <nav>
 <a href="#reseau"><span lang="fr">Réseau</span><span lang="en">Network</span></a>
+<a href="#blocs"><span lang="fr">Blocs</span><span lang="en">Blocks</span></a>
 <a href="#miner"><span lang="fr">Miner</span><span lang="en">Mining</span></a>
 <a href="#monnaie"><span lang="fr">Monnaie</span><span lang="en">Coin</span></a>
-<a href="#blocs"><span lang="fr">Blocs</span><span lang="en">Blocks</span></a>
 <a href="#telecharger"><span lang="fr">Portefeuille</span><span lang="en">Wallet</span></a>
 <a href="/whitepaper">Whitepaper</a>
 </nav>
@@ -36,16 +36,23 @@
 <div id="home">
 <section class="part" id="reseau">
 <h2><span lang="fr">Le réseau en ce moment</span><span lang="en">The network right now</span></h2>
+<div id="change" class="note"><p lang="fr"><strong>Mettez à jour (1.2.0 ou plus) avant le bloc 23 000</strong>, vers le 7 janvier 2027. Rien à changer sur votre mineur.</p><p lang="en"><strong>Update to 1.2.0 or later before block 23,000</strong>, around 7 January 2027. Nothing to change on your miner.</p></div>
 <div id="rhythm" class="rhythm"></div>
 <p class="muted" lang="fr">Chaque barre est un bloc, le plus récent à droite. Une barre haute, c'est un bloc qui a traîné.</p>
 <p class="muted" lang="en">Each bar is a block, with the newest on the right. A tall bar means a slow block.</p>
 <p id="state" role="status" class="muted"></p>
 <noscript><p>The figures need JavaScript.</p></noscript>
-<div id="change" class="note"><p lang="fr"><strong>Mettez à jour avant le bloc 23 000</strong>, vers le 7 janvier 2027. Dès ce bloc : un bloc toutes les 7 heures environ, 21 000 BXL par bloc. Les nœuds et portefeuilles d'une version avant la 1.2.0 ne suivront plus le réseau. Rien à changer sur votre mineur.</p><p lang="en"><strong>Update before block 23,000</strong>, around 7 January 2027. From that block: about one block every 7 hours, 21,000 BXL per block. Nodes and wallets older than version 1.2.0 will stop following the network. Nothing to change on your miner.</p></div>
 <p id="undone" role="alert" class="note bad" hidden></p>
-<dl class="facts" id="facts"></dl>
+<div class="groups"><div><h3><span lang="fr">Réseau</span><span lang="en">Network</span></h3><dl class="facts" id="facts"></dl></div><div><h3>Pool</h3><dl class="facts" id="poolfacts"></dl></div></div>
 <p class="muted" lang="fr">Un paiement est définitif après 2 h environ (2 jours dès le bloc 23 000). Avant, une attaque du réseau peut encore l'annuler.</p>
 <p class="muted" lang="en">A payment is final after about 2 h (2 days from block 23,000). Until then, an attack on the network can still undo it.</p>
+</section>
+
+<section class="part" id="blocs">
+<h2><span lang="fr">Les blocs</span><span lang="en">Blocks</span></h2>
+<form id="search"><label for="wanted"><span lang="fr">Numéro de bloc, empreinte ou adresse BXL</span><span lang="en">Block number, block hash or BXL address</span></label><input id="wanted" autocomplete="off" spellcheck="false" maxlength="90"><button><span lang="fr">Chercher</span><span lang="en">Search</span></button></form>
+<div class="wide"><table><thead><tr><th scope="col"><span lang="fr">Bloc</span><span lang="en">Block</span></th><th scope="col"><span lang="fr">Heure</span><span lang="en">Time</span></th><th scope="col"><span lang="fr">Récompense</span><span lang="en">Reward</span></th><th scope="col"><span lang="fr">État</span><span lang="en">Status</span></th><th scope="col"><span lang="fr">Trouvé par</span><span lang="en">Found by</span></th></tr></thead><tbody id="blocks"></tbody></table></div>
+<button id="older" class="more" type="button"><span lang="fr">Blocs plus anciens</span><span lang="en">Older blocks</span></button>
 </section>
 
 <section class="part split" id="miner">
@@ -95,13 +102,6 @@
 <div><dt><span lang="fr">Pièces du début</span><span lang="en">Early coins</span></dt><dd><span lang="fr">Aucune créée d'avance. Le créateur a miné seul jusqu'à l'ouverture.</span><span lang="en">None created in advance. The creator mined alone until opening.</span></dd></div>
 </dl>
 </div>
-</section>
-
-<section class="part" id="blocs">
-<h2><span lang="fr">Les blocs</span><span lang="en">Blocks</span></h2>
-<form id="search"><label for="wanted"><span lang="fr">Numéro de bloc, empreinte ou adresse BXL</span><span lang="en">Block number, block hash or BXL address</span></label><input id="wanted" autocomplete="off" spellcheck="false" maxlength="90"><button><span lang="fr">Chercher</span><span lang="en">Search</span></button></form>
-<div class="wide"><table><thead><tr><th scope="col"><span lang="fr">Bloc</span><span lang="en">Block</span></th><th scope="col"><span lang="fr">Heure</span><span lang="en">Time</span></th><th scope="col"><span lang="fr">Récompense</span><span lang="en">Reward</span></th><th scope="col"><span lang="fr">État</span><span lang="en">Status</span></th><th scope="col"><span lang="fr">Trouvé par</span><span lang="en">Found by</span></th></tr></thead><tbody id="blocks"></tbody></table></div>
-<button id="older" class="more" type="button"><span lang="fr">Blocs plus anciens</span><span lang="en">Older blocks</span></button>
 </section>
 </div>
 <div id="detail" hidden></div>
