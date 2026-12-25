@@ -2,6 +2,10 @@
 
 [English](CHANGELOG.md)
 
+## 1.3.0
+
+- Le passage à un bloc toutes les 7 heures (prévu au bloc 23 000) est **annulé** : un bloc par minute et 50 BXL restent la règle. **Mettez à jour avant le bloc 23 000**, sinon votre nœud se retrouvera sur une chaîne séparée.
+
 ## 1.2.0
 
 **Mise à jour obligatoire avant le bloc 23 000 (vers le 7 janvier 2027).** Les règles de la monnaie changent à ce

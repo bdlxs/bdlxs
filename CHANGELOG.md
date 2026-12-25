@@ -2,6 +2,10 @@
 
 [Français](CHANGELOG.fr.md)
 
+## 1.3.0
+
+- The switch to one block every 7 hours (planned at block 23,000) is **cancelled**: one block a minute and 50 BXL remain the rule. **Upgrade before block 23,000**, or your node will end up on a separate chain.
+
 ## 1.2.0
 
 **Required update, before block 23,000 (around 7 January 2027).** The coin rules change at that block. Nodes and

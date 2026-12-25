@@ -82,7 +82,7 @@ static MAIN: ChainParams = ChainParams {
     // Décidé par le propriétaire le 24/12/2026. Ne plus changer la hauteur une fois passée.
     asert_height: Some(2_100),
     // Choisi par le propriétaire le 24/12/2026. Ne plus changer la hauteur une fois publiée.
-    slow_height: Some(23_000),
+    slow_height: None, // rythme lent annulé en 1.3.0
     max_split: Some(7_200),
 };
 
@@ -457,7 +457,7 @@ mod tests {
     fn activation_heights_are_fixed() {
         let m = params_for(Network::Main);
         assert_eq!((m.asert_height, m.max_split), (Some(2_100), Some(7_200)));
-        assert_eq!(m.slow_height, Some(23_000));
+        assert_eq!(m.slow_height, None);
         let t = params_for(Network::Testnet);
         assert_eq!((t.asert_height, t.max_split), (Some(300), Some(7_200)));
     }
@@ -475,5 +475,15 @@ mod tests {
     #[test]
     fn tests_run_on_regtest() {
         assert!(matches!(chain().network, Network::Regtest));
+    }
+}
+
+#[cfg(test)]
+mod no_slow_pace_tests {
+    #[test]
+    fn mainnet_keeps_its_rules_after_block_23000() {
+        for h in [22_999, 23_000, 23_001, 100_000] {
+            assert_eq!(super::block_subsidy(h), super::block_subsidy(1), "récompense au bloc {h}");
+        }
     }
 }
