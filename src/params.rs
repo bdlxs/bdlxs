@@ -483,7 +483,11 @@ mod no_slow_pace_tests {
     #[test]
     fn mainnet_keeps_its_rules_after_block_23000() {
         for h in [22_999, 23_000, 23_001, 100_000] {
-            assert_eq!(super::block_subsidy(h), super::block_subsidy(1), "récompense au bloc {h}");
+            assert_eq!(
+                super::block_subsidy(h),
+                super::block_subsidy(1),
+                "récompense au bloc {h}"
+            );
         }
     }
 }

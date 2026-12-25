@@ -124,3 +124,14 @@ pub fn network(n: &mut LocalNode) -> Result<Value, String> {
             .map(|(blocks, time)| json!({ "blocks": blocks, "time": time })),
     }))
 }
+
+/// Retourne un bloc actif complet avec ses témoins SegWit.
+pub fn raw_block(n: &mut LocalNode, params: &Value) -> Result<Value, String> {
+    let h = params[0].as_u64().ok_or("hauteur invalide")?;
+
+    let height = u32::try_from(h).map_err(|_| "hauteur invalide")?;
+
+    let block = block_at(n, height)?;
+
+    Ok(json!(crate::mining::to_hex(&block.serialize(true))))
+}

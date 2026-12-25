@@ -647,6 +647,7 @@ pub(crate) fn dispatch_rpc(
             }))
         }
         "getblocks" => crate::explorer::blocks(node, params_val),
+        "getrawblock" => crate::explorer::raw_block(&mut node.lock().unwrap(), params_val),
         "getblock" => crate::explorer::block(&mut node.lock().unwrap(), params_val),
         "getnetworkstats" => crate::explorer::network(&mut node.lock().unwrap()),
         // Sans adresse : totaux. Avec : appareils de cette adresse.
@@ -693,6 +694,91 @@ pub(crate) fn dispatch_rpc(
             let mut src = LocalTemplateSource::new(Arc::clone(node));
             let tpl = src.get_block_template()?;
             Ok(template_to_json(&tpl))
+        }
+        "gettxout" => {
+            let args = params_val.as_array().ok_or("parametres invalides")?;
+
+            if !(2..=3).contains(&args.len()) {
+                return Err("gettxout: txid, vout, include_mempool".into());
+            }
+
+            let txid_hex = args[0].as_str().ok_or("txid invalide")?;
+
+            if txid_hex.len() != 64 {
+                return Err("txid invalide".into());
+            }
+
+            let mut bytes = from_hex(txid_hex).ok_or("txid hex invalide")?;
+
+            bytes.reverse();
+
+            let txid: [u8; 32] = bytes.try_into().map_err(|_| "txid invalide")?;
+
+            let vout = u32::try_from(args[1].as_u64().ok_or("vout invalide")?)
+                .map_err(|_| "vout invalide")?;
+
+            let include_mempool = match args.get(2) {
+                Some(v) => v.as_bool().ok_or("include_mempool doit etre un booleen")?,
+                None => true,
+            };
+
+            let op = crate::tx::OutPoint { txid, vout };
+            let mut n = node.lock().unwrap();
+
+            if include_mempool && n.mempool.is_spent(&op) {
+                return Ok(Value::Null);
+            }
+
+            let tip = n.utxo.height();
+            let bestblock = internal_to_hex(&n.utxo.tip());
+
+            if let Some(coin) = n.utxo.get(&op).map_err(|e| e.to_string())? {
+                let confirmations = tip
+                    .checked_sub(coin.height)
+                    .and_then(|v| v.checked_add(1))
+                    .ok_or("hauteur UTXO incoherente")?;
+
+                return Ok(json!({
+                    "bestblock": bestblock,
+                    "txid": internal_to_hex(&op.txid),
+                    "vout": op.vout,
+                    "value": coin.value,
+                    "height": coin.height,
+                    "confirmations": confirmations,
+                    "coinbase": coin.coinbase,
+                    "script": to_hex(&coin.script),
+                    "spendable": !coin.coinbase
+                        || confirmations >= params::coinbase_maturity(tip + 1),
+                    "final": n.tree.is_final(coin.height),
+                    "mempool_checked": include_mempool,
+                }));
+            }
+
+            if include_mempool {
+                if let Some(entry) = n.mempool.get(&op.txid) {
+                    if let Some(output) = entry.tx.outputs.get(vout as usize) {
+                        if output.script_pubkey.first() == Some(&0x6a) {
+                            return Ok(Value::Null);
+                        }
+
+                        return Ok(json!({
+                            "bestblock": bestblock,
+                            "txid": internal_to_hex(&op.txid),
+                            "vout": op.vout,
+                            "value": output.value,
+                            "height": null,
+                            "confirmations": 0,
+                            "coinbase": false,
+                            "script": to_hex(&output.script_pubkey),
+                            "spendable": true,
+                            "final": false,
+                            "mempool_checked": true,
+                        }));
+                    }
+                }
+            }
+
+            Ok(Value::Null)
         }
         "listunspent" => {
             let scripts: Vec<Vec<u8>> = params_val[0]

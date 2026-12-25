@@ -280,6 +280,11 @@ impl Mempool {
         self.entries.get(txid)
     }
 
+    /// Indique si une sortie est dépensée dans le mempool local.
+    pub fn is_spent(&self, outpoint: &OutPoint) -> bool {
+        self.spent.contains_key(outpoint)
+    }
+
     pub fn txids(&self) -> Vec<Hash256> {
         self.entries.keys().copied().collect()
     }
@@ -1065,6 +1070,68 @@ mod tests {
             header: crate::header::BlockHeader::genesis(),
             txs,
         }
+    }
+
+    #[test]
+    fn spent_index_tracks_pending_transactions() {
+        let mut coins = open_coins(2);
+        let mut m = Mempool::new();
+
+        let op = out0([1; 32]);
+        let other = out0([2; 32]);
+
+        assert!(!m.is_spent(&op));
+
+        let tx = open_tx(op.clone(), 990_000);
+        m.accept_tx(tx.clone(), &mut coins, 10, 0).unwrap();
+
+        assert!(m.is_spent(&op));
+        assert!(!m.is_spent(&other));
+        assert!(!m.is_spent(&out0(tx.txid())));
+
+        m.remove_for_block(&block_of(vec![tx]));
+
+        assert!(!m.is_spent(&op));
+    }
+
+    #[test]
+    fn spent_index_tracks_unconfirmed_children() {
+        let mut coins = open_coins(1);
+        let mut m = Mempool::new();
+
+        let parent = open_tx(out0([1; 32]), 990_000);
+        let parent_output = out0(parent.txid());
+        let child = open_tx(parent_output.clone(), 980_000);
+
+        m.accept_tx(parent, &mut coins, 10, 0).unwrap();
+        m.accept_tx(child, &mut coins, 10, 0).unwrap();
+
+        assert!(m.is_spent(&parent_output));
+
+        m.take_ordered();
+
+        assert!(!m.is_spent(&parent_output));
+        assert!(m.is_empty());
+    }
+
+    #[test]
+    fn spent_index_clears_after_conflicting_block() {
+        let mut coins = open_coins(1);
+        let mut m = Mempool::new();
+
+        let op = out0([1; 32]);
+
+        let pending = open_tx(op.clone(), 990_000);
+        let winner = open_tx(op.clone(), 980_000);
+
+        m.accept_tx(pending, &mut coins, 10, 0).unwrap();
+
+        assert!(m.is_spent(&op));
+
+        m.remove_for_block(&block_of(vec![winner]));
+
+        assert!(!m.is_spent(&op));
+        assert!(m.is_empty());
     }
 
     #[test]
