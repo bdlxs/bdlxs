@@ -122,3 +122,17 @@ footer{padding-block:2.5rem 3rem;color:var(--muted);display:flex;flex-wrap:wrap;
 .top nav,.top button,.toc,.noprint,footer{display:none}
 .paper{width:100%;max-width:none;padding:0}
 .paper h2,.paper h3{break-after:avoid}.paper tr,.paper li{break-inside:avoid}}
+
+/* Accueil plus lisible : chiffres groupés, tableau des blocs compact. */
+section.part{padding-block:clamp(2.5rem,5vw,4rem)}
+.groups{display:grid;grid-template-columns:2fr 1fr;gap:1rem;margin:1.8rem 0 0}
+.groups>div{border:1px solid var(--line);border-radius:12px;padding:1.2rem 1.4rem}
+.groups .facts{grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:1.2rem;margin:.8rem 0 0}
+#blocks td{padding-block:.45rem;vertical-align:middle}
+#blocks .state{display:flex;align-items:center;gap:.6rem;min-width:13rem}
+#blocks .bar{width:4rem;margin:0;flex:none}
+@media (max-width:48rem){.groups{grid-template-columns:1fr}}
+#reseau h2{margin-bottom:1.6rem}
+#reseau .groups~.muted{margin-top:1.2rem}
+.top nav a[aria-current]{color:var(--accent)}
+section.part{border-bottom:0}
