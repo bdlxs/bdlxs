@@ -75,10 +75,14 @@ async function loadStatus() {
     [t("Temps moyen d'un bloc", "Average block time"), n.spacing === null ? "?" : duration(n.spacing)],
     [t("Définitif jusqu'au bloc", "Final up to block"), n.final_height === null ? "?" : number(n.final_height)],
     [t("Pièces créées", "Coins so far"), coins(n.supply)],
-    [t("Mineurs sur la pool", "Miners on the pool"), number(s.pool.miners)],
-    [t("Puissance de la pool, environ", "Pool hashrate, roughly"), rate(s.pool.hashrate)],
   ];
-  $("facts").replaceChildren(...facts.map(([k, v]) => el("div", [el("dt", k), el("dd", v)])));
+  const pool = [
+    [t("Mineurs connectés", "Connected miners"), number(s.pool.miners)],
+    [t("Puissance, environ", "Hashrate, roughly"), rate(s.pool.hashrate)],
+  ];
+  const show = (id, list) => $(id).replaceChildren(...list.map(([k, v]) => el("div", [el("dt", k), el("dd", v)])));
+  show("facts", facts);
+  show("poolfacts", pool);
   $("change").hidden = n.height >= 23_000;
   $("undone").hidden = !n.undone;
   if (n.undone) {
@@ -197,10 +201,16 @@ async function route() {
   document.body.classList.toggle("reading", !!page);
   $("detail").hidden = !page;
   if (!page) {
-    // Les parties de l'accueil étaient peut-être cachées quand le navigateur a voulu y aller.
-    document.getElementById(kind)?.scrollIntoView();
+    // Une seule partie à la fois, comme des pages séparées. L'accueil montre le réseau.
+    const parts = [...$("home").querySelectorAll("section.part")];
+    const view = parts.some((p) => p.id === kind) ? kind : "reseau";
+    for (const p of parts) p.hidden = p.id !== view;
+    document.body.classList.toggle("reading", view !== "reseau");
+    for (const a of document.querySelectorAll(".top nav a")) a.toggleAttribute("aria-current", a.getAttribute("href") === `#${view}`);
+    scrollTo(0, 0);
     return;
   }
+  for (const a of document.querySelectorAll(".top nav a")) a.removeAttribute("aria-current");
   scrollTo(0, 0);
   $("detail").replaceChildren(el("p", t("Chargement…", "Loading…")));
   let parts;
