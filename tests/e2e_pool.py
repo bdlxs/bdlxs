@@ -5,7 +5,7 @@ trouve des blocs payés à sa propre adresse, et la page web montre tout cela.
     python3 tests/e2e_pool.py            (MONNAIE_BIN pour un autre binaire)
     python3 tests/e2e_pool.py --garder   (laisse la page ouverte jusqu'à Ctrl-C)
 """
-import json, shutil, socket, struct, subprocess, sys, tempfile, time, urllib.error, urllib.request
+import os, json, shutil, socket, struct, subprocess, sys, tempfile, time, urllib.error, urllib.request
 
 from e2e_regtest import BIN, DIFF, MASK, ROLLED, free_port, rpc, sha256d
 
@@ -92,11 +92,19 @@ def main():
                              capture_output=True, text=True, timeout=10)
         assert bad.returncode != 0 and "127.0.0.1" in bad.stderr, bad
 
-        procs.append(subprocess.Popen([*node, "--stratum-relay", f"127.0.0.1:{public}"],
+        env = os.environ.copy()
+        env.pop("BDL_POOL_FEE_ADDRESS", None)
+        fee = 2 if "--fee" in sys.argv else 0
+        if fee:
+            env["BDL_POOL_FEE_ADDRESS"] = house
+        web_env = dict(env, BDL_BTC_STRATUM="btc.example:3334",
+                       BDL_BTC_NMC_STRATUM="merged.example:3338",
+                       BDL_PPC_STRATUM="invalid@host:3335", BDL_LCC_STRATUM="host:0")
+        procs.append(subprocess.Popen([*node, "--stratum-relay", f"127.0.0.1:{public}"], env=env,
                                       stderr=subprocess.DEVNULL))
         procs.append(subprocess.Popen(
             [BIN, "web", f"127.0.0.1:{web}", "pool.example:1234", "--regtest",
-             "--rpc", f"127.0.0.1:{rpc_port}"], stderr=subprocess.DEVNULL))
+             "--rpc", f"127.0.0.1:{rpc_port}"], env=web_env, stderr=subprocess.DEVNULL))
         for p in (home, public, web):
             wait(p)
         rpc(rpc_port, "generate", [30, house])
@@ -117,7 +125,16 @@ def main():
         blocks = api("blocks")
         assert [b["miner"] for b in blocks[:6]] == [visitor] * 5 + [house], blocks[:6]
         b = api("block/35")
-        assert b["txs"][0]["outputs"][0] == {"value": 50 * 10**8, "address": visitor}, b
+        assert s["fee"] == fee
+        assert s["mining_servers"] == {
+            "BTC": {"stratum": "btc.example:3334", "fee": 2},
+            "BTC_NMC": {"stratum": "merged.example:3338", "fee": 2},
+        }
+        assert b'id="mining-coin"' in get("/")
+        outputs = b["txs"][0]["outputs"]
+        assert outputs[0] == {"value": (49 if fee else 50) * 10**8, "address": visitor}, b
+        if fee:
+            assert outputs[1] == {"value": 10**8, "address": house}, b
         w = api("miner/" + visitor)["workers"]
         assert len(w) == 1 and w[0]["name"] == "salon" and w[0]["blocks"] == 5, w
         for path in ("/wallet.json", "/api/v1/generate", "/../wallet.json", "/api/v1/block/99"):

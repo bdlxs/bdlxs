@@ -21,6 +21,7 @@ pub struct PoolConfig {
     /// Écoute pour les mineurs venus par un relais (`--stratum-relay`), sur cette machine.
     pub relay_addr: Option<String>,
     pub payout_script: Vec<u8>,
+    pub fee_script: Option<Vec<u8>>,
     /// Difficulté de départ des parts (`--diff`).
     pub share_difficulty: f64,
     /// Plancher de difficulté des parts (`--min-diff`, 256 par défaut).
@@ -83,6 +84,24 @@ pub fn build_coinbase_parts(
     pool_tag: &[u8],
     extranonce_total_len: usize,
 ) -> (Vec<u8>, Vec<u8>) {
+    coinbase_parts(tpl, payout_script, pool_tag, extranonce_total_len, None)
+}
+
+fn pool_fee(reward: i64, fee_script: Option<&[u8]>) -> i64 {
+    if fee_script.is_some() {
+        reward / 50
+    } else {
+        0
+    }
+}
+
+fn coinbase_parts(
+    tpl: &BlockTemplate,
+    payout_script: &[u8],
+    pool_tag: &[u8],
+    extranonce_total_len: usize,
+    fee_script: Option<&[u8]>,
+) -> (Vec<u8>, Vec<u8>) {
     let mut height_push = encode_bip34_height(tpl.height);
     if !pool_tag.is_empty() {
         height_push.push(pool_tag.len().min(75) as u8);
@@ -98,10 +117,17 @@ pub fn build_coinbase_parts(
     coinb1.push(total_sig_len as u8); // scriptSig len (< 0x4c)
     coinb1.extend_from_slice(&height_push);
 
+    let fee = pool_fee(tpl.coinbasevalue, fee_script);
     let mut outputs = vec![TxOut {
-        value: tpl.coinbasevalue,
+        value: tpl.coinbasevalue - fee,
         script_pubkey: payout_script.to_vec(),
     }];
+    if let Some(script) = fee_script.filter(|_| fee > 0) {
+        outputs.push(TxOut {
+            value: fee,
+            script_pubkey: script.to_vec(),
+        });
+    }
     if let Some(ref wc) = tpl.default_witness_commitment {
         outputs.push(TxOut {
             value: 0,
@@ -154,6 +180,7 @@ impl StratumJob {
             &cfg.payout_script,
             &cfg.pool_tag,
             cfg.share_difficulty,
+            cfg.fee_script.as_deref(),
         )
     }
 
@@ -163,10 +190,11 @@ impl StratumJob {
         payout_script: &[u8],
         pool_tag: &[u8],
         share_difficulty: f64,
+        fee_script: Option<&[u8]>,
     ) -> Self {
         let extranonce2_size = 4usize;
         let tpl = tpl.into();
-        let (coinb1, coinb2) = build_coinbase_parts(&tpl, payout_script, pool_tag, 8);
+        let (coinb1, coinb2) = coinbase_parts(&tpl, payout_script, pool_tag, 8, fee_script);
         let merkle_branch = build_merkle_branch(tpl.transactions.iter().map(|t| t.txid));
         StratumJob {
             job_id,
@@ -255,9 +283,10 @@ impl MinerStats {
 }
 
 /// Statistiques solo : parts par worker et blocs trouvés (aucun solde ni paiement :
-/// la récompense va directement dans la coinbase du worker).
+/// la coinbase paie directement le mineur et la commission éventuelle).
 #[derive(Default)]
 pub struct PoolAccounting {
+    fee_percent: u8,
     pub miners: HashMap<String, MinerStats>,
     pub blocks_found: Vec<(u32, Hash256, i64)>,
 }
@@ -302,6 +331,7 @@ impl PoolAccounting {
             let online = self.miners.iter().filter(|(_, s)| s.online > 0);
             let addresses: HashSet<&str> = online.filter_map(|(n, _)| address_of(n)).collect();
             return json!({
+                "fee_percent": self.fee_percent,
                 "miners": addresses.len(),
                 "workers": self.miners.values().map(|s| s.online).sum::<usize>(),
                 "hashrate": self.miners.values().map(|s| s.hashrate(now)).fold(0.0, |a, b| a + b),
@@ -503,7 +533,10 @@ pub fn network_difficulty(bits: u32) -> f64 {
 
 impl PoolState {
     pub fn new(cfg: PoolConfig, source: Box<dyn TemplateSource>) -> Self {
-        let accounting = Arc::default();
+        let accounting = Arc::new(Mutex::new(PoolAccounting {
+            fee_percent: if cfg.fee_script.is_some() { 2 } else { 0 },
+            ..PoolAccounting::default()
+        }));
         PoolState {
             cfg,
             source,
@@ -622,6 +655,7 @@ impl PoolState {
             &self.cfg.pool_tag,
             // Jamais au-dessus du bloc : le mineur jetterait des solutions de bloc.
             session.difficulty.min(network_difficulty(tpl_bits)),
+            self.cfg.fee_script.as_deref(),
         );
         session.jobs.insert(
             job_id,
@@ -658,6 +692,7 @@ impl PoolState {
             &self.cfg.payout_script,
             &self.cfg.pool_tag,
             self.cfg.share_difficulty,
+            self.cfg.fee_script.as_deref(),
         );
         self.current_job_id = Some(compatibility_job.job_id.clone());
         self.jobs
@@ -703,6 +738,7 @@ impl PoolState {
             &self.cfg.payout_script,
             &self.cfg.pool_tag,
             self.cfg.share_difficulty,
+            self.cfg.fee_script.as_deref(),
         );
         self.current_job_id = Some(job.job_id.clone());
         self.jobs.insert(job.job_id.clone(), job.clone());
@@ -866,7 +902,7 @@ impl PoolState {
                         &miner,
                         job.template.height,
                         block.header.hash(),
-                        job.template.coinbasevalue,
+                        block.txs[0].outputs[0].value,
                     );
                     // Nouvelle pointe : jobs « clean » pour tous, sans attendre le sondage.
                     if let Err(e) = self.refresh_job() {
@@ -1317,6 +1353,7 @@ mod tests {
             listen_addr: "127.0.0.1:0".into(),
             relay_addr: None,
             payout_script: vec![],
+            fee_script: None,
             share_difficulty,
             min_difficulty,
             pool_tag: b"/monnaie/".to_vec(),
@@ -1866,6 +1903,7 @@ mod tests {
             listen_addr: "127.0.0.1:0".into(),
             relay_addr: None,
             payout_script: vec![],
+            fee_script: None,
             share_difficulty: 1.0,
             min_difficulty: 0.0,
             pool_tag: b"/monnaie/".to_vec(),
@@ -1965,6 +2003,7 @@ mod tests {
             listen_addr: "127.0.0.1:0".into(),
             relay_addr: None,
             payout_script: vec![],
+            fee_script: None,
             share_difficulty: 0.0,
             min_difficulty: 0.0,
             pool_tag: b"/monnaie/".to_vec(),
@@ -2043,6 +2082,24 @@ mod tests {
     }
 
     #[test]
+    fn solo_fee_preserves_commitment_and_rounds_down() {
+        let mut tpl = test_tpl(1);
+        tpl.coinbasevalue = 10_049;
+        tpl.default_witness_commitment = Some(vec![0x6a, 0x00]);
+        let (mut raw, tail) = coinbase_parts(&tpl, &[0x51], b"/solo/", 8, Some(&[0x52]));
+        raw.extend([0; 8]);
+        raw.extend(tail);
+        let tx = Transaction::from_bytes(&raw).unwrap();
+        assert_eq!(tx.outputs.len(), 3);
+        assert_eq!(tx.outputs[0].value, 9_849);
+        assert_eq!(tx.outputs[0].script_pubkey, [0x51]);
+        assert_eq!(tx.outputs[1].value, 200);
+        assert_eq!(tx.outputs[1].script_pubkey, [0x52]);
+        assert_eq!(tx.outputs[2].value, 0);
+        assert_eq!(tx.outputs[2].script_pubkey, [0x6a, 0x00]);
+    }
+
+    #[test]
     fn solo_job_embeds_worker_payout() {
         let tpl = BlockTemplate {
             version: 0x0000_0000,
@@ -2064,6 +2121,7 @@ mod tests {
             &payout,
             b"/monnaie/",
             0.25,
+            None,
         );
         assert_eq!(job.share_difficulty, 0.25);
         // coinb2 = sequence(4), output count(1), value(8), script length(1), script...

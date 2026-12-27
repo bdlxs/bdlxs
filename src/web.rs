@@ -323,7 +323,7 @@ impl Site {
             "spec": "miningboard-pool-v1", "coin": "BXL", "algorithm": "SHA-256d",
             "updated_at": iso(now),
             "pool": { "hashrate": pool["hashrate"], "miners": pool["miners"],
-                "workers": pool["workers"], "fee_percent": 0, "payout_scheme": "SOLO" },
+                "workers": pool["workers"], "fee_percent": pool["fee_percent"].as_u64().unwrap_or(0), "payout_scheme": "SOLO" },
             "network": { "hashrate": network["hashrate"], "difficulty": network["difficulty"],
                 "height": network["height"], "block_reward": coins(&network["reward"]),
                 "block_time": network["block_time"] },
@@ -356,7 +356,9 @@ impl Site {
                         answer(
                             Ok(
                                 json!({ "coin": "BXL", "algorithm": "SHA-256d", "network": network,
-                                "pool": pool, "stratum": self.stratum, "mode": "solo", "fee": 0,
+                                "pool": pool, "stratum": self.stratum, "mode": "solo",
+                                "fee": pool["fee_percent"].as_u64().unwrap_or(0),
+                                "mining_servers": mining_servers(),
                                 "maturity": network["maturity"], "orphans": orphans }),
                             ),
                             "",
@@ -577,6 +579,30 @@ fn serve(site: &Site, s: &mut TcpStream) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Only publish Stratum endpoints explicitly enabled by the operator.
+/// Node RPC addresses and credentials never enter the response.
+fn mining_servers() -> Value {
+    let mut servers = json!({});
+    for symbol in ["BTC", "BTC_NMC", "BCH", "XEC", "DGB", "PPC", "LCC"] {
+        let Ok(endpoint) = std::env::var(format!("BDL_{symbol}_STRATUM")) else {
+            continue;
+        };
+        let Some((host, port)) = endpoint.split_once(':') else {
+            continue;
+        };
+        if !host.is_empty()
+            && host.len() <= 253
+            && host
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
+            && port.parse::<u16>().is_ok_and(|n| n > 0)
+        {
+            servers[symbol] = json!({ "stratum": endpoint, "fee": 2 });
+        }
+    }
+    servers
 }
 
 /// Sert les pages sur `listener`, sans fin.

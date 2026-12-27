@@ -41,6 +41,8 @@ h2{font-size:clamp(2.1rem,5vw,3.35rem);font-weight:500;line-height:1.08;letter-s
 h3{font-size:1.15rem;font-weight:600;margin:0 0 .25rem}
 p{margin:0 0 1.1rem;max-width:66ch}
 .muted{color:var(--muted)}
+#mining-coin{display:block;width:100%;margin:.45rem 0 1rem;padding:.75rem 1rem;font:inherit;color:var(--ink);background:var(--base);border:1px solid var(--muted);border-radius:8px;cursor:pointer}
+#mining-status{color:var(--accent)}
 dl.keys{margin:0 0 1.6rem}
 dl.keys div{padding-block:.85rem;border-bottom:1px solid var(--line)}
 dl.keys div:first-child{padding-top:.3rem}

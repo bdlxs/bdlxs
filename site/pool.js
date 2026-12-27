@@ -62,8 +62,55 @@ let orphans = [];
 let oldest = null;
 let paged = false;
 
+let servers = {};
+function showMining() {
+  const coin = $("mining-coin").value;
+  const merged = coin === "BTC_NMC";
+  const label = merged ? "BTC + NMC" : coin;
+  const server = servers[coin];
+  const ready = Boolean(server?.stratum);
+  $("mining-config").hidden = !ready;
+  $("bxl-wallet").hidden = !ready || coin !== "BXL";
+  $("mining-status").textContent = ready
+    ? t("Solo · SHA-256d", "Solo · SHA-256d")
+    : t(`Minage ${label} indisponible pour le moment.`, `${label} mining is currently unavailable.`);
+  $("stratum").textContent = ready ? "stratum+tcp://" + server.stratum : "";
+  const address = merged
+    ? t("ADRESSE_BTC+ADRESSE_NMC", "BTC_ADDRESS+NMC_ADDRESS")
+    : t(`ADRESSE_${coin}`, `${coin}_ADDRESS`);
+  const prefix = { BCH: "bitcoincash:", XEC: "ecash:" }[coin] || "";
+  $("worker-example").textContent = ready ? prefix + address + t(".salon", ".garage") : "";
+  $("solo-fee").textContent = ready ? number(server.fee) + " %" : "";
+  if (coin === "XEC" && ready) {
+    $("mining-help").textContent = t(
+      "Utilisez une adresse ecash: complète. Les 2 % sont prélevés sur la part du mineur après les paiements obligatoires du réseau.",
+      "Use a full ecash: address. The 2% fee applies to the miner’s portion after mandatory network payments.",
+    );
+    return;
+  }
+  if (merged) {
+    $("mining-help").textContent = t(
+      "Minage fusionné SHA-256d. Saisissez votre adresse Bitcoin puis votre adresse Namecoin, séparées par +. Chaque chaîne paie séparément si son bloc est accepté.",
+      "SHA-256d merged mining. Enter your Bitcoin address followed by + and your Namecoin address. Each chain pays separately when it accepts a block.",
+    );
+    return;
+  }
+  $("mining-help").textContent = ready ? t(
+    `Réglez votre mineur sur ce serveur avec votre adresse ${coin}. Si vous trouvez un bloc, vous recevez ${100 - server.fee} % de la récompense en ${coin}, directement dans votre portefeuille.`,
+    `Set this server and your ${coin} address on your miner. If you find a block, you receive ${100 - server.fee}% of its reward in ${coin} directly in your wallet.`,
+  ) : "";
+}
+$("mining-coin").addEventListener("change", showMining);
+
 async function loadStatus() {
-  const s = await api("status");
+  let s;
+  try {
+    s = await api("status");
+  } catch (error) {
+    servers = {};
+    showMining();
+    throw error;
+  }
   const n = s.network;
   tip = n.height;
   maturity = s.maturity;
@@ -92,7 +139,8 @@ async function loadStatus() {
       `Warning: ${n.undone.blocks} blocks were replaced at once (${at}). This may be an attack. Do not trust a payment until it is final.`,
     );
   }
-  $("stratum").textContent = s.stratum ? `stratum+tcp://${s.stratum}` : t("pas encore ouvert", "not open yet");
+  servers = { ...s.mining_servers, BXL: { stratum: s.stratum, fee: s.fee ?? 0 } };
+  showMining();
   $("state").textContent = `${t("Dernier bloc :", "Last block:")} ${when(n.time)}`;
 }
 

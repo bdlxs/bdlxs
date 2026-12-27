@@ -91,7 +91,17 @@ fn run_node(a: NodeArgs) {
                 })
             })
             .unwrap_or_default();
+        let fee_script = std::env::var_os("BDL_POOL_FEE_ADDRESS").map(|address| {
+            address
+                .to_str()
+                .and_then(|a| monnaie::address::script_from_address(a).ok())
+                .unwrap_or_else(|| {
+                    eprintln!("BDL_POOL_FEE_ADDRESS : adresse de commission invalide");
+                    std::process::exit(1)
+                })
+        });
         PoolConfig {
+            fee_script,
             listen_addr: listen,
             relay_addr: a.stratum_relay.clone(),
             payout_script,

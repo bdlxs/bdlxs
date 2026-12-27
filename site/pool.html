@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>BDLXS, a small coin to mine at home</title>
-<meta name="description" content="BDLXS (BXL): wallet, solo pool, network status and block explorer.">
+<meta name="description" content="BDLXS (BXL): wallet, solo mining, network status and block explorer.">
 <link rel="icon" href="/bdlxs.png">
 <link rel="preload" href="/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
@@ -58,15 +58,26 @@
 <section class="part split" id="miner">
 <h2><span lang="fr">Miner</span><span lang="en">Mining</span></h2>
 <div>
-<dl class="keys">
-<div><dt><span lang="fr">Serveur</span><span lang="en">Server</span></dt><dd><span id="stratum"></span></dd></div>
-<div><dt><span lang="fr">Utilisateur</span><span lang="en">Username</span></dt><dd><span lang="fr">ADRESSE_BXL.salon</span><span lang="en">BXL_ADDRESS.garage</span></dd></div>
+<label for="mining-coin"><span lang="fr">Monnaie à miner</span><span lang="en">Coin to mine</span></label>
+<select id="mining-coin">
+<option value="BXL">BDLXS · BXL</option>
+<option value="BTC">Bitcoin · BTC</option>
+<option value="BTC_NMC">Bitcoin + Namecoin · BTC + NMC</option>
+<option value="BCH">Bitcoin Cash · BCH</option>
+<option value="XEC">eCash · XEC</option>
+<option value="DGB">DigiByte · DGB</option>
+<option value="PPC">Peercoin · PPC</option>
+<option value="LCC">Litecoin Cash · LCC</option>
+</select>
+<p id="mining-status" role="status"></p>
+<dl class="keys" id="mining-config" hidden>
+<div><dt><span lang="fr">Serveur</span><span lang="en">Server</span></dt><dd id="stratum"></dd></div>
+<div><dt><span lang="fr">Utilisateur</span><span lang="en">Username</span></dt><dd id="worker-example"></dd></div>
 <div><dt><span lang="fr">Mot de passe</span><span lang="en">Password</span></dt><dd>x</dd></div>
+<div><dt><span lang="fr">Commission solo</span><span lang="en">Solo pool fee</span></dt><dd id="solo-fee"></dd></div>
 </dl>
-<p lang="fr">« salon » est un nom au choix, pour reconnaître la machine. Bitaxe et autres mineurs SHA-256d conviennent. L'adresse BXL vient du <a href="#telecharger">portefeuille</a>.</p>
-<p lang="en">“garage” can be any name that identifies the machine. Bitaxe and other SHA-256d miners work. The BXL address comes from the <a href="#telecharger">wallet</a>.</p>
-<p lang="fr">La pool est en solo : la récompense d'un bloc va entière à l'adresse qui l'a trouvé, sans frais et sans passer par un compte de la pool.</p>
-<p lang="en">The pool is solo: a block's whole reward goes to the address that found it, with no fee and no pool account in between.</p>
+<p id="mining-help"></p>
+<p id="bxl-wallet"><span lang="fr">Créez une adresse BXL dans le <a href="#telecharger">portefeuille</a>.</span><span lang="en">Create a BXL address in the <a href="#telecharger">wallet</a>.</span></p>
 <p lang="fr">Vous pouvez aussi ouvrir <strong>votre propre pool</strong>, chez vous ou pour tout le monde : onglet « Miner » du portefeuille, ou <a href="https://github.com/bdlxs/bdlxs/blob/master/docs/RUN-A-POOL.md">guide complet</a> (en anglais).</p>
 <p lang="en">You can also run <strong>your own pool</strong>, at home or for everyone: “Mining” tab in the wallet, or the <a href="https://github.com/bdlxs/bdlxs/blob/master/docs/RUN-A-POOL.md">full guide</a>.</p>
 <p class="muted" lang="fr">Une petite machine peut attendre très longtemps, ou ne rien trouver du tout si de plus grosses arrivent. La pool peut aussi tomber en panne : mieux vaut régler un serveur de secours dans le mineur.</p>

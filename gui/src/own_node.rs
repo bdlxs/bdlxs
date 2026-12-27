@@ -52,6 +52,7 @@ pub fn start_pool(view: &Mutex<View>) {
                 listen_addr: format!("0.0.0.0:{}", pool_port()),
                 relay_addr: None,
                 payout_script: Vec::new(),
+                fee_script: None,
                 share_difficulty: 1024.0,
                 min_difficulty: DEFAULT_MIN_DIFFICULTY,
                 pool_tag: b"/BDLXS/".to_vec(),
