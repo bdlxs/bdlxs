@@ -9,7 +9,7 @@ Une petite monnaie SHA-256d, que l'on peut miner chez soi avec un Bitaxe. Nœud,
 portefeuille en ligne de commande en Rust, dans un seul programme (`monnaie`).
 
 > BXL n'a aucune valeur et rien ne garantit qu'il en ait un jour. N'y mettez pas d'argent.
-> Le code a été écrit avec l'aide d'une IA. Les risques pour le réseau sont décrits dans le
+> Les risques pour le réseau sont décrits dans le
 > [modèle de menace](docs/THREAT_MODEL.md) et l’[analyse de sécurité](docs/SECURITY_ANALYSIS.md).
 
 > **Origine** : genesis miné le 22 décembre 2026 à 12 h 19 (heure de Paris). Le créateur a miné seul jusqu'à

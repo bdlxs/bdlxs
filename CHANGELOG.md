@@ -65,8 +65,7 @@ Consensus rules are unchanged: a 1.0.0 node keeps working.
 
 ## 1.0.0
 
-First public version. **Experimental: BXL is worth nothing, and no human expert has reviewed this code yet. It was
-written with the help of an AI.**
+First public version. **Experimental: BXL is worth nothing, and no human expert has reviewed this code yet.**
 
 - Full node, solo mining server (Stratum V1) and command-line wallet, in one program.
 - Desktop wallet with a password, laid out like Bitcoin Core.

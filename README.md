@@ -9,7 +9,7 @@ in a single program (`monnaie`), plus a desktop wallet.
 [Français](README.fr.md)
 
 > BXL is worth nothing and nothing guarantees it ever will be. Do not put money into it.
-> The code was written with the help of AI. See the [threat model](docs/THREAT_MODEL.md)
+> See the [threat model](docs/THREAT_MODEL.md)
 > and [security analysis](docs/SECURITY_ANALYSIS.md) for network risks.
 
 > **Origin**: genesis mined on 22 December 2026 at 12:19 Paris time. The creator mined alone until the network opened.
