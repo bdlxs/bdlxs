@@ -2,6 +2,8 @@
 
 > **Version 1.3.0 : le rythme lent du bloc 23 000 est annulé.** Ce qui le décrit ci-dessous ne s'applique pas au réseau principal.
 
+> **Version 1.4.0 : les règles changent au bloc 10 000**, voir [Dès le bloc 10 000](#dès-le-bloc-10-000).
+
 Ce que tout nœud doit vérifier pour rester sur la même chaîne. À jour le 24/12/2026
 (version 1.2.0). En cas de doute, le code fait foi. **La difficulté change au bloc 2100** : LWMA
 avant, ASERT et secours ensuite. **Le rythme et la récompense changent au bloc 23 000.** Raisons : [DIFFICULTY_ALGORITHM.md](DIFFICULTY_ALGORITHM.md).
@@ -64,7 +66,17 @@ hauteur `h` et d'heure `t` :
 
 La cible est arrondie au format compact après chaque étape.
 
-### Dès le bloc 23 000
+### Dès le bloc 10 000
+
+- Récompense : `25 BXL div 2^(h div 2 102 400)`. Total : un peu moins de 105 370 000 BXL.
+- La limite de l'étape 4 devient `1a01ad7d` (difficulté 10 000 044). Elle borne aussi les étapes 1 à 3 : ni le secours ni
+  la hausse limitée à 20 % ne passent en dessous.
+- Dès le bloc 10 001, l'étape 1 part du parent et non plus du bloc 2099 :
+  `retard = heure du bloc h - 1 - heure du bloc h - 2 - 60`, appliqué à la cible du bloc `h - 1`. Avec une ancre fixe, le
+  retard pris au minimum s'ajouterait sans fin et la difficulté ne remonterait plus.
+- Un bloc définitif a aussi 6 blocs au-dessus de lui (règle locale, pas du consensus).
+
+### Dès le bloc 23 000 (annulé)
 
 Mêmes étapes, avec d'autres valeurs. L'ancre est le bloc 22 999, avec la cible que l'étape 1 donnait au bloc 23 000,
 divisée par 420 (division entière, au format compact) :

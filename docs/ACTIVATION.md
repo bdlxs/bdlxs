@@ -2,6 +2,10 @@
 
 > **Version 1.3.0 : le rythme lent du bloc 23 000 est annulé.** Ce qui le décrit ci-dessous ne s'applique pas au réseau principal.
 
+> **Version 1.4.0, décidée par le propriétaire le 27/12/2026** : `hard` = bloc 10 000 (vers le 29 décembre 2026), 25 BXL
+> par bloc et difficulté 10 millions au moins. Tous les nœuds, pools et portefeuilles doivent être en 1.4.0 avant ce
+> bloc. Essayé en tests et en simulation, pas sur le réseau de test.
+
 **Décidée par le propriétaire le 24/12/2026**, avant la fin des essais et sans relecture humaine. Le réseau ne
 comptait alors que ses deux nœuds.
 

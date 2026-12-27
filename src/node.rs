@@ -411,6 +411,46 @@ mod tests {
     }
 
     #[test]
+    fn a_node_crosses_the_minimum_difficulty_height_and_reopens() {
+        use crate::chainstate::{add_block, testutil::block_after};
+        let dir = temp_dir("hard");
+        params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(100)));
+        params::TEST_HARD.with(|c| c.set(Some((110, 0x2000_ffff))));
+        {
+            let mut n = open_node(&dir).unwrap();
+            let mut tip = n.tree.active_tip();
+            for h in 1..=115 {
+                let b = block_after(&n, &tip, vec![], 1, 600);
+                assert_eq!(b.header.bits == 0x2000_ffff, h >= 110, "bloc {h}");
+                let paid: i64 = b.txs[0].outputs.iter().map(|o| o.value).sum();
+                assert_eq!(
+                    paid,
+                    if h < 110 { 50 } else { 25 } * params::COIN,
+                    "bloc {h}"
+                );
+                tip = b.header.hash();
+                add_block(&mut n, b).unwrap();
+            }
+            assert_eq!(n.utxo.height(), 115);
+            // Un bloc qui prend encore 50 pièces est refusé.
+            let mut b = block_after(&n, &tip, vec![], 1, 600);
+            b.txs[0].outputs[0].value = 50 * params::COIN;
+            b.header.merkle_root = b.compute_merkle_root().0;
+            while !b.header.check_pow() {
+                b.header.nonce += 1;
+            }
+            assert!(add_block(&mut n, b).is_err());
+            assert_eq!(n.utxo.height(), 115);
+        }
+        assert!(open_node(&dir).is_ok());
+        // Les mêmes données sous les anciennes règles sont refusées.
+        params::TEST_HARD.with(|c| c.set(None));
+        let err = open_node(&dir).err().expect("données refusées");
+        assert!(err.contains("bloc 110"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn history_check_covers_dates_and_every_height() {
         use crate::chainstate::{add_block, testutil::block_after};
         let dir = temp_dir("r2hist");

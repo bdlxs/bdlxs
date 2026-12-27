@@ -818,7 +818,7 @@ pub(crate) mod testutil {
         let height = n.tree.height_of(parent).unwrap() + 1;
         let mut hist = BranchHistory::new(&n.tree, *parent);
         let bits = crate::consensus::required_bits(&mut hist, height - 1, p.time + dt);
-        let mut all = vec![coinbase(height, 50 * params::COIN, tag)];
+        let mut all = vec![coinbase(height, params::block_subsidy(height), tag)];
         all.extend(txs);
         let mut b = Block {
             header: BlockHeader {

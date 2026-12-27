@@ -38,14 +38,15 @@ vos clés. Une page web est moins sûre qu'un programme installé : pour de peti
 
 ## Règles de la monnaie
 
-Le rythme lent prévu au bloc 23 000 est **annulé** (version 1.3.0). Passez en 1.3.0 avant ce bloc.
+**Les règles changent au bloc 10 000** (vers le 29 décembre 2026) : passez en 1.4.0 avant ce bloc.
 
 | | |
 |---|---|
-| Temps de bloc visé | 60 secondes |
-| Récompense | 50 BXL, divisée par deux tous les 4 ans environ |
+| Temps de bloc visé | 60 secondes ; plus long à la difficulté minimale |
+| Récompense | 50 BXL, puis 25 BXL dès le bloc 10 000 ; divisée par deux tous les 2 102 400 blocs |
+| Difficulté minimale dès le bloc 10 000 | 10 millions |
 | Récompense utilisable après | 100 blocs |
-| Bloc définitif | après 2 h |
+| Bloc définitif | après 2 h, et 6 blocs au-dessus dès le bloc 10 000 |
 | Difficulté (ASERT) | demi-vie 1 h, secours après 20 min |
 
 - **PoW** : sha256d sur l'en-tête de 80 octets, comme Bitcoin. Pas d'autre algorithme.
@@ -57,7 +58,7 @@ Le rythme lent prévu au bloc 23 000 est **annulé** (version 1.3.0). Passez en 
 - **Version des blocs** : les 3 bits de tête valent `001` (`version & 0xE0000000 ==
   0x20000000`) ; les bits 13 à 28 sont libres pour le version rolling (le BM1370 mine à
   pleine vitesse). Aucun déploiement versionbits.
-- **Récompense** : divisée par deux tous les 4 ans environ, 8 décimales. Offre totale ≈ 210,24 millions de BXL. Aucun pré-minage ; la sortie du genesis
+- **Récompense** : 25 BXL dès le bloc 10 000, divisée par deux tous les 2 102 400 blocs, 8 décimales. Offre totale ≈ 105,37 millions de BXL. Aucun pré-minage ; la sortie du genesis
   est un `OP_RETURN`, impossible à dépenser.
 - **Soft forks** : BIP34, BIP65, BIP66, BIP68/112/113 et segwit v0 actifs dès le genesis.
 - **Horodatage dès le bloc 2100** : après le bloc précédent, au plus 2 minutes dans le futur. Avant : après

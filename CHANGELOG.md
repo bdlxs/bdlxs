@@ -2,6 +2,17 @@
 
 [Français](CHANGELOG.fr.md)
 
+## 1.4.0
+
+**Required update, before block 10,000 (around 29 December 2026).** The coin rules change at that block. Nodes, pools
+and wallets with an older version will stop following the network there.
+
+- 25 BXL per block instead of 50. Later halvings keep their heights: 12.5 BXL at block 2,102,400. Maximum supply: just
+  under 105,370,000 BXL.
+- Difficulty of at least 10 million, even in the fallback. Above that it follows the miners and aims at one block a
+  minute. At the minimum, blocks are slower: about 10 minutes with 70 TH/s, 12 hours with 1 TH/s.
+- Final blocks: 2 h and 6 blocks on top.
+
 ## 1.3.0
 
 - The switch to one block every 7 hours (planned at block 23,000) is **cancelled**: one block a minute and 50 BXL remain the rule. **Upgrade before block 23,000**, or your node will end up on a separate chain.

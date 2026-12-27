@@ -56,6 +56,9 @@ pub struct ChainParams {
     pub asert_height: Option<u32>,
     /// Premier bloc au rythme `SLOW` (après `asert_height`) ; `None` : jamais.
     pub slow_height: Option<u32>,
+    /// Bloc dès lequel la récompense est divisée par deux, et cible la plus facile admise à partir
+    /// de lui (compact) ; `None` : jamais.
+    pub hard: Option<(u32, u32)>,
     /// Délai (secondes) après lequel un bloc devient définitif ; `None` : jamais.
     pub max_split: Option<u32>,
 }
@@ -83,6 +86,9 @@ static MAIN: ChainParams = ChainParams {
     asert_height: Some(2_100),
     // Choisi par le propriétaire le 24/12/2026. Ne plus changer la hauteur une fois publiée.
     slow_height: None, // rythme lent annulé en 1.3.0
+    // Choisi par le propriétaire le 27/12/2026 : 25 BXL et difficulté 10 000 000 au moins. Ne plus
+    // changer la hauteur une fois publiée.
+    hard: Some((10_000, 0x1a01_ad7d)),
     max_split: Some(7_200),
 };
 
@@ -110,6 +116,7 @@ static TESTNET: ChainParams = ChainParams {
     genesis_hash: "0000e3187bbdd124de237ec6120fa7c10eaa595485662027180366b73083f2fa",
     asert_height: Some(300),
     slow_height: None,
+    hard: None,
     max_split: Some(7_200),
 };
 
@@ -134,6 +141,7 @@ static REGTEST: ChainParams = ChainParams {
     genesis_hash: "25e5a5f0eceb1de561f1423a51aec14807fbc54fb6d9521ac2ad6729c2290ce8",
     asert_height: None,
     slow_height: None,
+    hard: None,
     max_split: Some(7_200),
 };
 
@@ -209,10 +217,20 @@ pub fn set_slow_height(height: u32) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Bloc du passage à 25 pièces et cible la plus facile dès ce bloc (voir `ChainParams::hard`).
+pub fn hard() -> Option<(u32, u32)> {
+    #[cfg(test)]
+    if let Some(h) = TEST_HARD.with(|c| c.get()) {
+        return Some(h);
+    }
+    chain().hard
+}
+
 /// Rythme visé pour le bloc `height`.
 pub fn pace(height: u32) -> &'static Pace {
     match slow_height() {
         Some(s) if height >= s => &SLOW,
+        _ if hard().is_some_and(|(h, _)| height >= h) => &HARD,
         _ => &FAST,
     }
 }
@@ -239,6 +257,7 @@ thread_local! {
     /// Activation propre à un test (chaque test a son fil).
     pub static TEST_ASERT_HEIGHT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     pub static TEST_SLOW_HEIGHT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    pub static TEST_HARD: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
 }
 
 // --- Monnaie ----------------------------------------------------------------------------------
@@ -276,6 +295,13 @@ pub static FAST: Pace = Pace {
     rescue_step: 600,
     final_depth: 0,
     maturity: COINBASE_MATURITY,
+};
+
+/// `FAST` avec une difficulté minimale (voir `ChainParams::hard`) : les blocs peuvent se faire
+/// attendre des heures si les mineurs partent, d'où les blocs exigés au-dessus d'un bloc définitif.
+pub static HARD: Pace = Pace {
+    final_depth: 6,
+    ..FAST
 };
 
 /// Un bloc toutes les 7 heures. Demi-vie de 2 jours, comme Bitcoin Cash : avec des durées
@@ -317,7 +343,12 @@ pub fn coinbase_maturity(height: u32) -> u32 {
 
 /// Récompense de base du bloc `height`, hors frais.
 pub fn block_subsidy(height: u32) -> i64 {
-    subsidy(height, slow_height())
+    match hard() {
+        Some((h, _)) if height >= h => (25 * COIN)
+            .checked_shr(height / HALVING_INTERVAL)
+            .unwrap_or(0),
+        _ => subsidy(height, slow_height()),
+    }
 }
 
 /// Au rythme lent, un bloc crée ce que les `SLOWDOWN` blocs d'une minute qu'il remplace auraient
@@ -333,7 +364,12 @@ fn subsidy(height: u32, slow: Option<u32>) -> i64 {
 
 /// Pièces créées au plus jusqu'au bloc `tip` ; celles du genesis sont impossibles à dépenser.
 pub fn supply(tip: u32) -> i64 {
-    supply_with(tip, slow_height())
+    match hard() {
+        Some((h, _)) if tip >= h => {
+            issued(1, h as u64 - 1, 50 * COIN) + issued(h as u64, tip as u64, 25 * COIN)
+        }
+        _ => supply_with(tip, slow_height()),
+    }
 }
 
 fn supply_with(tip: u32, slow: Option<u32>) -> i64 {
@@ -342,13 +378,19 @@ fn supply_with(tip: u32, slow: Option<u32>) -> i64 {
         Some(s) if tip >= s => s as u64 - 1 + (tip - s + 1) as u64 * SLOWDOWN as u64,
         _ => tip as u64,
     };
-    let (mut height, mut total) = (1, 0);
+    issued(1, last, 50 * COIN)
+}
+
+/// Pièces créées par les blocs d'une minute `height` à `last`, à `start` par bloc avant la première
+/// moitié.
+fn issued(mut height: u64, last: u64, start: i64) -> i64 {
+    let mut total = 0;
     for era in 0..64 {
         let end = last.min((era + 1) * HALVING_INTERVAL as u64 - 1);
         if height > end {
             break;
         }
-        total += (end - height + 1) as i64 * ((50 * COIN) >> era);
+        total += (end - height + 1) as i64 * (start >> era);
         height = end + 1;
     }
     total
@@ -458,7 +500,9 @@ mod tests {
         let m = params_for(Network::Main);
         assert_eq!((m.asert_height, m.max_split), (Some(2_100), Some(7_200)));
         assert_eq!(m.slow_height, None);
+        assert_eq!(m.hard, Some((10_000, 0x1a01_ad7d)));
         let t = params_for(Network::Testnet);
+        assert_eq!(t.hard, None);
         assert_eq!((t.asert_height, t.max_split), (Some(300), Some(7_200)));
     }
 
@@ -479,15 +523,54 @@ mod tests {
 }
 
 #[cfg(test)]
-mod no_slow_pace_tests {
+mod hard_tests {
+    use super::*;
+
     #[test]
-    fn mainnet_keeps_its_rules_after_block_23000() {
-        for h in [22_999, 23_000, 23_001, 100_000] {
-            assert_eq!(
-                super::block_subsidy(h),
-                super::block_subsidy(1),
-                "récompense au bloc {h}"
-            );
+    fn minimum_difficulty_is_ten_million() {
+        let (_, bits) = params_for(Network::Main).hard.expect("prévu");
+        let t = |c: u32| (c & 0x00ff_ffff) as f64 * 256f64.powi((c >> 24) as i32 - 3);
+        let d = t(0x1d00_ffff) / t(bits);
+        assert!((10_000_000.0..10_001_000.0).contains(&d), "{d}");
+    }
+
+    #[test]
+    fn reward_is_halved_from_its_height() {
+        assert_eq!(block_subsidy(10_000), 50 * COIN);
+        TEST_HARD.with(|c| c.set(Some((10_000, 0x1f00_ffff))));
+        assert_eq!(block_subsidy(9_999), 50 * COIN);
+        assert_eq!(block_subsidy(10_000), 25 * COIN);
+        assert_eq!(block_subsidy(HALVING_INTERVAL - 1), 25 * COIN);
+        assert_eq!(block_subsidy(HALVING_INTERVAL), 25 * COIN / 2);
+        assert_eq!(block_subsidy(u32::MAX), 0);
+    }
+
+    #[test]
+    fn supply_is_the_sum_of_the_rewards() {
+        TEST_HARD.with(|c| c.set(Some((10_000, 0x1f00_ffff))));
+        let mut sum = 0;
+        for h in 1..=HALVING_INTERVAL + 10 {
+            sum += block_subsidy(h);
+            if [
+                9_999,
+                10_000,
+                10_001,
+                HALVING_INTERVAL - 1,
+                HALVING_INTERVAL + 10,
+            ]
+            .contains(&h)
+            {
+                assert_eq!(supply(h), sum, "bloc {h}");
+            }
         }
+    }
+
+    #[test]
+    fn a_final_block_needs_blocks_above_it() {
+        TEST_HARD.with(|c| c.set(Some((10_000, 0x1f00_ffff))));
+        assert_eq!(pace(9_999), &FAST);
+        assert_eq!(pace(10_000).final_depth, 6);
+        assert_eq!(pace(10_000).spacing, FAST.spacing);
+        assert_eq!(coinbase_maturity(10_000), COINBASE_MATURITY);
     }
 }

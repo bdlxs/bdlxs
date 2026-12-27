@@ -65,6 +65,18 @@ pub fn find_slow_anchor<H: HeaderHistory>(
     })
 }
 
+/// Ancre avec une difficulté minimale : le grand-parent, et la cible du parent. L'horaire repart à
+/// chaque bloc. Avec une ancre fixe, le retard pris au minimum s'ajouterait sans fin, et la
+/// difficulté ne remonterait qu'une fois tout ce retard rattrapé.
+fn parent_anchor<H: HeaderHistory>(history: &mut H, prev_height: u32) -> Option<Anchor> {
+    let height = prev_height.checked_sub(1)?;
+    Some(Anchor {
+        height,
+        time: history.header_at(height)?.time,
+        bits: history.header_at(prev_height)?.bits,
+    })
+}
+
 /// Cible `bits`, `times` fois plus dure.
 fn harder(bits: u32, times: u32) -> u32 {
     let t = U256::from_compact(bits).div_u64(times as u64);
@@ -145,16 +157,18 @@ pub fn required_bits_until<H: HeaderHistory>(
     prev_height: u32,
     time: u32,
 ) -> (u32, u32, u32) {
-    let limit = params::chain().pow_limit_bits;
+    let hard = params::hard().filter(|(h, _)| prev_height + 1 >= *h);
+    let limit = hard.map_or(params::chain().pow_limit_bits, |(_, bits)| bits);
     let Some(activation) = params::asert_height().filter(|a| prev_height + 1 >= *a) else {
         return (next_bits(history, prev_height), 0, u32::MAX);
     };
     let height = prev_height + 1;
     let slow = params::slow_height().filter(|s| height >= *s);
     let pace = params::pace(height);
-    let anchor = match slow {
-        Some(s) => history.slow_anchor(activation, s),
-        None => history.asert_anchor(activation),
+    let anchor = match (slow, hard) {
+        (Some(s), _) => history.slow_anchor(activation, s),
+        (None, Some((h, _))) if height > h => parent_anchor(history, prev_height),
+        _ => history.asert_anchor(activation),
     };
     let Some((anchor, prev)) = anchor.zip(history.header_at(prev_height)) else {
         // En-tête illisible : cible nulle, qu'aucun bloc n'atteint (voir `UNREADABLE`).
@@ -762,6 +776,54 @@ mod tests {
             assert_ne!(required_bits(&mut hist, h, to + 1), bits);
             assert_ne!(required_bits(&mut hist, h, from - 1), bits);
         }
+    }
+
+    /// Ajoute `n` blocs, un toutes les `dt` secondes, avec les bits exigés ; rend les derniers.
+    fn extend(hist: &mut VecHistory, n: u32, dt: u32) -> u32 {
+        for _ in 0..n {
+            let p = *hist.0.last().unwrap();
+            let time = p.time + dt;
+            let bits = required_bits(hist, hist.height(), time);
+            hist.0.push(BlockHeader { time, bits, ..p });
+        }
+        hist.0.last().unwrap().bits
+    }
+
+    const MINIMUM: u32 = 0x1d00_ffff;
+
+    #[test]
+    fn minimum_difficulty_applies_from_its_height_even_in_a_rescue() {
+        params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(101)));
+        params::TEST_HARD.with(|c| c.set(Some((151, MINIMUM))));
+        let mut hist = history(149, TARGET_SPACING, 0x1e00_ffff);
+        let before = extend(&mut hist, 1, 60);
+        assert!(target(before) > target(MINIMUM).mul_u64(200), "bloc 150");
+        // Le saut est immédiat, sans être freiné par la hausse limitée à 20 %.
+        assert_eq!(extend(&mut hist, 1, 60), MINIMUM, "bloc 151");
+        let t = hist.0.last().unwrap().time;
+        for after in [1, 60, 1_300, 7_200, 1_000_000] {
+            let h = hist.height();
+            assert_eq!(required_bits(&mut hist, h, t + after), MINIMUM, "{after}");
+        }
+    }
+
+    #[test]
+    fn difficulty_rises_again_right_after_a_long_time_at_the_minimum() {
+        params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(101)));
+        params::TEST_HARD.with(|c| c.set(Some((151, MINIMUM))));
+        let mut hist = history(150, TARGET_SPACING, 0x1e00_ffff);
+        // 200 blocs de 10 minutes : 30 h de retard sur un bloc par minute.
+        assert_eq!(extend(&mut hist, 200, 600), MINIMUM);
+        // 60 blocs instantanés valent une heure d'avance, donc une difficulté doublée.
+        let up = target(extend(&mut hist, 60, 1));
+        assert!(up < target(MINIMUM).mul_u64(100).div_u64(190), "monte");
+        assert!(up > target(MINIMUM).mul_u64(100).div_u64(210), "sans excès");
+        // À l'heure, elle tient (le premier bloc suit encore un bloc instantané) ; en retard, elle
+        // redescend jusqu'au minimum.
+        let up = target(extend(&mut hist, 1, 60));
+        let held = target(extend(&mut hist, 60, 60));
+        assert!(held <= up && held > up.mul_u64(99).div_u64(100));
+        assert_eq!(extend(&mut hist, 20, 600), MINIMUM);
     }
 
     #[test]

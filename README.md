@@ -41,14 +41,15 @@ The command-line program speaks English; set `BDLXS_LANG=fr` for French. Comment
 
 ## Coin rules
 
-The slow pace once planned at block 23,000 is **cancelled** (version 1.3.0). Update to 1.3.0 before that block.
+**The rules change at block 10,000** (around 29 December 2026): update to 1.4.0 before that block.
 
 | | |
 |---|---|
-| Target block time | 60 seconds |
-| Reward | 50 BXL, halved about every 4 years |
+| Target block time | 60 seconds; longer at the minimum difficulty |
+| Reward | 50 BXL, then 25 BXL from block 10,000; halved every 2,102,400 blocks |
+| Minimum difficulty from block 10,000 | 10 million |
 | Reward spendable after | 100 blocks |
-| Final block | after 2 h |
+| Final block | after 2 h, and 6 blocks on top from block 10,000 |
 | Difficulty (ASERT) | 1 h half-life, fallback after 20 minutes |
 
 - **PoW**: sha256d over the 80-byte header, like Bitcoin. No other algorithm.
@@ -59,7 +60,7 @@ The slow pace once planned at block 23,000 is **cancelled** (version 1.3.0). Upd
   (`0x1d00ffff`).
 - **Block version**: the top 3 bits are `001` (`version & 0xE0000000 == 0x20000000`); bits 13 to 28 are free for
   version rolling (the BM1370 mines at full speed). No versionbits deployment.
-- **Reward**: halved about every 4 years, 8 decimals. Total supply ≈ 210.24 million BXL. No premine; the genesis output is an `OP_RETURN` and cannot be spent.
+- **Reward**: 25 BXL from block 10,000, halved every 2,102,400 blocks, 8 decimals. Total supply ≈ 105.37 million BXL. No premine; the genesis output is an `OP_RETURN` and cannot be spent.
 - **Soft forks**: BIP34, BIP65, BIP66, BIP68/112/113 and segwit v0 active from genesis.
 - **Timestamps from block 2100**: after the previous block, at most 2 minutes in the future. Before: after the median
   of the last 11 blocks, at most 10 minutes in the future.

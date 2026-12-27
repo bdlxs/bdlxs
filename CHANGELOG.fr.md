@@ -2,6 +2,17 @@
 
 [English](CHANGELOG.md)
 
+## 1.4.0
+
+**Mise à jour obligatoire avant le bloc 10 000 (vers le 29 décembre 2026).** Les règles de la monnaie changent à ce
+bloc. Les nœuds, pools et portefeuilles plus anciens cesseront d'y suivre le réseau.
+
+- 25 BXL par bloc au lieu de 50. Les moitiés suivantes gardent leurs hauteurs : 12,5 BXL au bloc 2 102 400. Maximum :
+  un peu moins de 105 370 000 BXL.
+- Difficulté de 10 millions au moins, secours compris. Au-dessus, elle suit les mineurs et vise un bloc par minute. Au
+  minimum, les blocs sont plus lents : environ 10 minutes avec 70 TH/s, 12 heures avec 1 TH/s.
+- Blocs définitifs : 2 h et 6 blocs au-dessus.
+
 ## 1.3.0
 
 - Le passage à un bloc toutes les 7 heures (prévu au bloc 23 000) est **annulé** : un bloc par minute et 50 BXL restent la règle. **Mettez à jour avant le bloc 23 000**, sinon votre nœud se retrouvera sur une chaîne séparée.
