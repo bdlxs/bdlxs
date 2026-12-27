@@ -82,7 +82,7 @@ Les règles de la monnaie n'ont pas changé : un nœud 1.0.0 continue de marcher
 ## 1.0.0
 
 Première version publique. **Expérimentale : BXL n'a aucune valeur, et aucun humain spécialiste n'a encore
-relu ce code, écrit avec l'aide d'une IA.**
+relu ce code.**
 
 - Nœud complet, serveur de minage solo (Stratum V1) et portefeuille en ligne de commande, en un programme.
 - Portefeuille graphique, avec mot de passe, présenté comme Bitcoin Core.

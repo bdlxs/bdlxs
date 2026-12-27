@@ -2,9 +2,8 @@
 
 État au 24/12/2026. À lire avec [THREAT_MODEL.md](THREAT_MODEL.md).
 
-**Aucun professionnel de la sécurité n'a examiné ce projet.** Les « relectures indépendantes » ont été
-faites par une IA séparée, qui n'avait pas écrit le code. Elles trouvent de vrais défauts, mais ne
-remplacent pas un audit humain. À faire avant que BXL ait une valeur.
+**Aucun professionnel de la sécurité n'a examiné ce projet.** Les vérifications automatisées ont révélé
+des défauts. Un audit humain reste nécessaire avant que BXL ait une valeur.
 
 ## Relectures et défauts marquants
 

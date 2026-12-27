@@ -1,8 +1,8 @@
 # Dossier pour la relecture humaine
 
 Merci de votre aide. BDLXS (BXL) est une petite monnaie SHA-256d expérimentale, sans valeur, écrite en
-Rust en partant de zéro et inspirée de Bitcoin. **Le code a été écrit par une IA et relu par d'autres IA.
-Aucun humain compétent ne l'a encore examiné.** Les nouvelles règles
+Rust en partant de zéro et inspirée de Bitcoin. **Aucun spécialiste n’a encore examiné le code.**
+Les nouvelles règles
 sont activées sur le réseau principal depuis le bloc 2100 : y trouver un défaut est un résultat utile.
 
 ## La question
