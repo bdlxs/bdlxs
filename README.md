@@ -8,9 +8,9 @@ in a single program (`monnaie`), plus a desktop wallet.
 [Website](https://bdl-pool.com) · [Whitepaper](https://bdl-pool.com/whitepaper) · [X](https://x.com/bdlxscoin) · [contact@bdl-pool.com](mailto:contact@bdl-pool.com) ·
 [Français](README.fr.md)
 
-> **Experimental.** BXL is worth nothing and nothing guarantees it ever will be. The code was written with the help of
-> an AI, and no human expert has reviewed it yet. The network is tiny: anyone renting enough hashrate can reverse
-> recent payments (51% attack). Do not put money into it.
+> BXL is worth nothing and nothing guarantees it ever will be. Do not put money into it.
+> The code was written with the help of AI. See the [threat model](docs/THREAT_MODEL.md)
+> and [security analysis](docs/SECURITY_ANALYSIS.md) for network risks.
 
 > **Origin**: genesis mined on 22 December 2026 at 12:19 Paris time. The creator mined alone until the network opened.
 > No coins were created before the genesis: a block's coinbase cannot exceed the reward plus the fees.

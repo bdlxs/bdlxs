@@ -8,9 +8,9 @@
 Une petite monnaie SHA-256d, que l'on peut miner chez soi avec un Bitaxe. Nœud, serveur Stratum solo et
 portefeuille en ligne de commande en Rust, dans un seul programme (`monnaie`).
 
-> **Expérimental.** BXL n'a aucune valeur et rien ne garantit qu'il en ait un jour. Le code a été écrit avec
-> l'aide d'une IA et aucun humain spécialiste ne l'a encore relu. Le réseau est minuscule : quelqu'un qui loue
-> assez de puissance peut annuler des paiements récents (attaque à 51 %). N'y mettez pas d'argent.
+> BXL n'a aucune valeur et rien ne garantit qu'il en ait un jour. N'y mettez pas d'argent.
+> Le code a été écrit avec l'aide d'une IA. Les risques pour le réseau sont décrits dans le
+> [modèle de menace](docs/THREAT_MODEL.md) et l’[analyse de sécurité](docs/SECURITY_ANALYSIS.md).
 
 > **Origine** : genesis miné le 22 décembre 2026 à 12 h 19 (heure de Paris). Le créateur a miné seul jusqu'à
 > l'ouverture du réseau. Aucune pièce n'a été créée avant le genesis : la coinbase de chaque
