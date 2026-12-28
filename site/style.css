@@ -73,6 +73,9 @@ textarea{background:none;color:inherit;font:inherit;border:1px solid var(--muted
 .coins a{border:1px solid var(--line);border-radius:8px;padding:.4rem 1rem;font-weight:600;text-decoration:none}
 .coins a:hover{border-color:var(--accent)}
 .coins a[aria-current]{background:var(--ink);border-color:var(--ink);color:var(--base)}
+.modes{margin-top:1.8rem}
+.modes .state{min-width:0}
+.modes td:last-child{white-space:normal;min-width:14rem}
 #coin-mine{margin-top:1.2rem}
 #coin-progress{--fill:var(--accent);max-width:66ch}
 

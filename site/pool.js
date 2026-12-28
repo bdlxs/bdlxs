@@ -131,6 +131,8 @@ async function loadStatus() {
   ];
   showFacts("facts", facts);
   showFacts("poolfacts", pool);
+  solo = { scheme: "SOLO", state: "open", workers: s.pool.miners, hashrate: s.pool.hashrate, blocks_found: s.pool.found };
+  showBxlModes();
   $("change").hidden = n.height >= 23_000;
   $("undone").hidden = !n.undone;
   if (n.undone) {
@@ -165,6 +167,7 @@ function showRhythm(list, id = "rhythm") {
 // Le tableau de bord des autres monnaies : ouvertes, ou en cours de synchronisation.
 let coin = "BXL";
 let others = null;
+let solo = null;
 const coinTab = (code) => $("coins").querySelector(`[data-coin="${code}"]`);
 
 // Au-delà du milliard, un nombre entier ne se lit plus.
@@ -213,6 +216,7 @@ function showCoin() {
   facts.push([t("Temps moyen d'un bloc", "Average block time"), duration(c.spacing)]);
   if (open) facts.push([t("Récompense, hors frais", "Reward, without fees"), `${number(c.network.block_reward, 8)} ${coin}`]);
   showFacts("coin-facts", facts);
+  showModes("coin-modes", modes[coin] ?? []);
   $("coin-pool").hidden = $("coin-mine").hidden = !open;
   if (!open) return;
   showFacts("coin-poolfacts", [
@@ -224,13 +228,40 @@ function showCoin() {
   $("coin-link").href = `#miner/${coin === "NMC" ? "BTC_NMC" : coin}`;
 }
 
+// Un bloc va au mineur qui l'a trouvé, ou se partage entre tous.
+let modes = {};
+function showModes(id, list) {
+  const who = {
+    SOLO: t("Celui qui trouve le bloc", "Whoever finds the block"),
+    PPLNS: t("Tous, selon leurs derniers calculs", "Everyone, by their latest shares"),
+    PROP: t("Tous, selon leurs calculs depuis le bloc précédent", "Everyone, by their shares since the last block"),
+  };
+  $(id).replaceChildren(...list.map((m) => {
+    const open = m.state === "open";
+    return row([
+      m.scheme === "SOLO" ? "Solo" : m.scheme,
+      el("span", open ? t("Ouvert", "Open") : t("Bientôt", "Coming soon"), { class: open ? "ready state" : "muted" }),
+      open ? number(m.workers) : "–", open ? rate(m.hashrate) : "–", open ? number(m.blocks_found) : "–",
+      who[m.scheme],
+    ]);
+  }));
+  $(id).closest(".modes").hidden = !list.length;
+}
+function showBxlModes() {
+  showModes("modes", solo ? [solo, ...(modes.BXL ?? [])] : []);
+}
+
 async function loadCoins() {
   try {
-    others = (await api("coins")).coins;
+    const answer = await api("coins");
+    others = answer.coins;
+    modes = answer.modes ?? {};
   } catch {
     others = [];
+    modes = {};
   }
   showCoin();
+  showBxlModes();
 }
 
 function showBlocks(list, append) {
