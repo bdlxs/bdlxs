@@ -11,6 +11,7 @@ pub mod address;
 pub mod block;
 pub mod chainstate;
 pub mod consensus;
+pub mod cpu_pool;
 pub mod explorer;
 pub mod finality;
 pub mod genesis;

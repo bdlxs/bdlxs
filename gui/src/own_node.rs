@@ -127,6 +127,7 @@ pub fn start(config: &Config, view: &Arc<Mutex<View>>) -> Result<(), String> {
         max_inbound: node::DEFAULT_MAX_INBOUND,
         rpc_listen: config.rpc_addr.clone(),
         stratum: None,
+        cpu_stratum: None,
     };
     let (view, pool) = (Arc::clone(view), Settings::load(&config.datadir).pool);
     std::thread::Builder::new()

@@ -278,7 +278,9 @@ fn randomx_bits_until<H: HeaderHistory>(
     let (first, limit) = params::cpu()
         .filter(|(h, _)| prev_height + 1 >= *h)
         .ok_or("bad-algo")?;
-    let floor = prev_height.saturating_sub(params::CPU_WINDOW).max(first - 1);
+    let floor = prev_height
+        .saturating_sub(params::CPU_WINDOW)
+        .max(first - 1);
     // Bloc RandomX le plus haut au-dessus de `floor`, jusqu'à `top` compris
     let mut find = |top: u32| -> Result<Option<(u32, BlockHeader)>, &'static str> {
         for height in (floor + 1..=top).rev() {
@@ -400,7 +402,9 @@ pub fn check_header_contextual<H: HeaderHistory>(
     }
     // En dernier : ce calcul est lent, et un faux en-tête ne coûte rien à fabriquer.
     if algo == Algo::RandomX {
-        let seed = history.seed(randomx::seed_height(height)).ok_or(UNREADABLE)?;
+        let seed = history
+            .seed(randomx::seed_height(height))
+            .ok_or(UNREADABLE)?;
         if !randomx::check(header, &seed)? {
             return Err("high-hash");
         }
@@ -957,8 +961,17 @@ mod tests {
         let p = *hist.0.last().unwrap();
         let time = p.time + dt;
         let bits = required_bits_of(hist, hist.height(), time, algo).unwrap().0;
-        let version = if algo == Algo::RandomX { RX } else { 0x2000_0000 };
-        hist.0.push(BlockHeader { version, time, bits, ..p });
+        let version = if algo == Algo::RandomX {
+            RX
+        } else {
+            0x2000_0000
+        };
+        hist.0.push(BlockHeader {
+            version,
+            time,
+            bits,
+            ..p
+        });
         *hist.0.last().unwrap()
     }
 
@@ -971,7 +984,10 @@ mod tests {
         let mut mixed = VecHistory(today.0.clone());
         with_randomx(mixed.height() + 1);
         // Les mêmes blocs SHA-256d, aux mêmes heures, avec et sans blocs RandomX entre eux
-        for (i, dt) in [3, 40, 70, 9, 1_300, 2_000, 61, 5, 5, 300].into_iter().enumerate() {
+        for (i, dt) in [3, 40, 70, 9, 1_300, 2_000, 61, 5, 5, 300]
+            .into_iter()
+            .enumerate()
+        {
             params::TEST_CPU.with(|c| c.set(None));
             let want = extend(&mut today, 1, dt);
             with_randomx(211);
@@ -988,12 +1004,25 @@ mod tests {
     fn algorithms_start_at_their_height() {
         with_randomx(100);
         let sha = Some(Algo::Sha256d);
-        assert_eq!([0x2000_0000, RX, 0x2000_0100].map(|v| algo(99, v)), [sha; 3]);
-        let after = [0x2000_0000, 0x3fff_e000, RX, 0x3fff_e200, 0x2000_0100, 0x2000_0300];
+        assert_eq!(
+            [0x2000_0000, RX, 0x2000_0100].map(|v| algo(99, v)),
+            [sha; 3]
+        );
+        let after = [
+            0x2000_0000,
+            0x3fff_e000,
+            RX,
+            0x3fff_e200,
+            0x2000_0100,
+            0x2000_0300,
+        ];
         let rx = Some(Algo::RandomX);
         assert_eq!(after.map(|v| algo(100, v)), [sha, sha, rx, rx, None, None]);
         let mut hist = history(98, TARGET_SPACING, 0x207f_ffff);
-        assert_eq!(required_bits_of(&mut hist, 98, T0, Algo::RandomX), Err("bad-algo"));
+        assert_eq!(
+            required_bits_of(&mut hist, 98, T0, Algo::RandomX),
+            Err("bad-algo")
+        );
     }
 
     #[test]
@@ -1051,7 +1080,11 @@ mod tests {
         with_randomx(21);
         let start = |dt: u32| {
             let mut hist = history(20, TARGET_SPACING, 0x207f_ffff);
-            assert_eq!(add(&mut hist, Algo::RandomX, 60).bits, RX_LIMIT, "le premier");
+            assert_eq!(
+                add(&mut hist, Algo::RandomX, 60).bits,
+                RX_LIMIT,
+                "le premier"
+            );
             add(&mut hist, Algo::Sha256d, 500);
             // Difficulté bien au-dessus du minimum
             for _ in 0..30 {
@@ -1063,12 +1096,16 @@ mod tests {
             (hist, target(hard))
         };
         let next = |hist: &mut VecHistory| target(add(hist, Algo::RandomX, 1).bits);
-        let near = |a: U256, b: U256| a > b.mul_u64(99).div_u64(100) && a < b.mul_u64(101).div_u64(100);
+        let near =
+            |a: U256, b: U256| a > b.mul_u64(99).div_u64(100) && a < b.mul_u64(101).div_u64(100);
         let (mut hist, hard) = start(60);
         assert!(hard < target(RX_LIMIT).div_u64(4), "{hard:?}");
         assert!(near(next(&mut hist), hard), "une minute : rien ne change");
         let (mut hist, hard) = start(660);
-        assert!(near(next(&mut hist), hard.mul_u64(2)), "dix minutes de trop : deux fois plus facile");
+        assert!(
+            near(next(&mut hist), hard.mul_u64(2)),
+            "dix minutes de trop : deux fois plus facile"
+        );
         // Le temps passé à attendre un bloc SHA-256d ne compte pas, plusieurs blocs SHA-256d si
         let (mut hist, _) = start(60);
         add(&mut hist, Algo::Sha256d, 300);

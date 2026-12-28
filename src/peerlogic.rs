@@ -632,7 +632,9 @@ impl Protocol {
                     break;
                 }
                 Err(HeaderReject::Unverified) => {
-                    eprintln!("bloc RandomX impossible à vérifier : il faut 256 Mio de mémoire libre");
+                    eprintln!(
+                        "bloc RandomX impossible à vérifier : il faut 256 Mio de mémoire libre"
+                    );
                     break;
                 }
             }
@@ -1787,12 +1789,25 @@ mod tests {
         let seed = g();
         assert_eq!(node.lock().unwrap().tree.best_tip(), seed);
         for height in 1..=n {
-            let version = if height >= 4 && height % 2 == 0 { 0x2000_0200 } else { 0x2000_0000 };
+            let version = if height >= 4 && height % 2 == 0 {
+                0x2000_0200
+            } else {
+                0x2000_0000
+            };
             let time = BlockHeader::genesis().time + height * 60;
             let mut hist = crate::headertree::BranchHistory::new(&tree, tip);
             let kind = algo(height, version).unwrap();
-            let bits = required_bits_of(&mut hist, height - 1, time, kind).unwrap().0;
-            let mut h = BlockHeader { version, prev_block: tip, merkle_root: [1; 32], time, bits, nonce: 0 };
+            let bits = required_bits_of(&mut hist, height - 1, time, kind)
+                .unwrap()
+                .0;
+            let mut h = BlockHeader {
+                version,
+                prev_block: tip,
+                merkle_root: [1; 32],
+                time,
+                bits,
+                nonce: 0,
+            };
             let good = |h: &BlockHeader| match kind {
                 Algo::Sha256d => h.check_pow(),
                 Algo::RandomX => crate::randomx::check(h, &seed).unwrap() != lie,
@@ -1835,7 +1850,8 @@ mod tests {
         let hs = alternate(&a.node, 40, false);
         prove(&a.node, &hs);
         let before = crate::randomx::COUNT.with(|c| c.get());
-        a.proto.on_message(&a.node, 1, NetMsg::Headers(hs.clone()), t);
+        a.proto
+            .on_message(&a.node, 1, NetMsg::Headers(hs.clone()), t);
         assert_eq!(a.node.lock().unwrap().tree.best_tip(), hs[39].hash());
         assert_eq!(crate::randomx::COUNT.with(|c| c.get()), before);
     }

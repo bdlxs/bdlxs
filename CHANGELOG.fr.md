@@ -4,6 +4,9 @@
 
 ## Prochaine version
 
+- Blocs RandomX, pour les processeurs ordinaires, **en regtest seulement** : rien ne change sur le réseau principal.
+  `--randomx-height N` les permet, `--cpu-stratum IP:PORT` ouvre une porte solo pour XMRig. Compiler demande maintenant
+  CMake et un compilateur C++.
 - Le nœud public de départ est maintenant `node.bdl-pool.com:29650`. L'ancienne adresse, `pool.bdl-pool.com:53933`, ne
   répond plus : avec la 1.4.0, lancez un nœud avec `--peer node.bdl-pool.com:29650`. La fenêtre du portefeuille la
   connaît déjà.

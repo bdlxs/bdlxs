@@ -1071,7 +1071,7 @@ impl HeaderProbe {
         if self.count % CHECK_EVERY == 0 {
             self.checkpoints.push(self.tip);
         }
-        if self.height % randomx::EPOCH == 0 {
+        if self.height.is_multiple_of(randomx::EPOCH) {
             self.seeds.push_back((self.height, self.tip));
             if self.seeds.len() > 2 {
                 self.seeds.pop_front();
@@ -1742,7 +1742,12 @@ mod tests {
             let time = from.time + 60;
             let height = probe.height;
             let bits = crate::consensus::required_bits(&mut probe, height, time);
-            let mut h = BlockHeader { prev_block: probe.tip, time, bits, ..from };
+            let mut h = BlockHeader {
+                prev_block: probe.tip,
+                time,
+                bits,
+                ..from
+            };
             while !h.check_pow() {
                 h.nonce += 1;
             }
@@ -1751,7 +1756,11 @@ mod tests {
         }
         for height in [0, 2_048] {
             let want = tree.ancestor(&probe.tip, height);
-            assert_eq!((probe.seed(height), want.is_some()), (want, true), "{height}");
+            assert_eq!(
+                (probe.seed(height), want.is_some()),
+                (want, true),
+                "{height}"
+            );
         }
         // Une sonde lancée plus loin les connaît aussi
         let mut later = tree.probe(&probe.tip).unwrap();

@@ -4,6 +4,8 @@
 
 ## Next version
 
+- RandomX blocks, for ordinary processors, **on regtest only**: nothing changes on the main network. `--randomx-height N`
+  allows them, `--cpu-stratum IP:PORT` opens a solo port for XMRig. Building now needs CMake and a C++ compiler.
 - The public starting node is now `node.bdl-pool.com:29650`. The old address, `pool.bdl-pool.com:53933`, no longer
   answers: with 1.4.0, start a node with `--peer node.bdl-pool.com:29650`. The desktop wallet already knows it.
 

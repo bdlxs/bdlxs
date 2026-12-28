@@ -89,6 +89,8 @@ To reproduce it: `monnaie --mine-genesis --main --time 1797938362 --message "<me
 
 ## Build
 
+CMake and a C++ compiler are needed for RandomX.
+
 ```sh
 cargo build --release
 cargo test --release

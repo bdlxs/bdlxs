@@ -541,8 +541,12 @@ fn generate(
     Ok(hashes)
 }
 
-/// Bloc complet (nonce à trouver) payant `script`.
-fn block_from_template(tpl: &BlockTemplate, script: &[u8]) -> Block {
+/// Transaction de minage payant `script` ; `tag` : ce que le mineur ajoute à la hauteur.
+pub(crate) fn coinbase_from_template(
+    tpl: &BlockTemplate,
+    script: &[u8],
+    tag: &[u8],
+) -> Transaction {
     let mut outputs = vec![TxOut {
         value: tpl.coinbasevalue,
         script_pubkey: script.to_vec(),
@@ -556,8 +560,8 @@ fn block_from_template(tpl: &BlockTemplate, script: &[u8]) -> Block {
         witnesses = vec![vec![vec![0u8; 32]]];
     }
     let mut script_sig = crate::block::encode_bip34_height(tpl.height);
-    script_sig.extend_from_slice(b"\x08generate");
-    let coinbase = Transaction {
+    script_sig.extend_from_slice(tag);
+    Transaction {
         version: 1,
         inputs: vec![TxIn {
             prevout: OutPoint {
@@ -570,7 +574,12 @@ fn block_from_template(tpl: &BlockTemplate, script: &[u8]) -> Block {
         outputs,
         witnesses,
         lock_time: 0,
-    };
+    }
+}
+
+/// Bloc complet (nonce à trouver) payant `script`.
+fn block_from_template(tpl: &BlockTemplate, script: &[u8]) -> Block {
+    let coinbase = coinbase_from_template(tpl, script, b"\x08generate");
     let mut txs = vec![coinbase];
     txs.extend(tpl.transactions.iter().map(|t| t.tx.clone()));
     let mut block = Block {
@@ -725,7 +734,12 @@ pub(crate) fn dispatch_rpc(
             }
             let addr = params_val[1].as_str().ok_or("adresse attendue")?;
             let script = crate::address::script_from_address(addr)?;
-            Ok(json!(generate(node, count, &script, algo_param(&params_val[2])?)?))
+            Ok(json!(generate(
+                node,
+                count,
+                &script,
+                algo_param(&params_val[2])?
+            )?))
         }
         "getmempoolinfo" => {
             let n = node.lock().unwrap();

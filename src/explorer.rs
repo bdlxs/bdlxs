@@ -1,7 +1,7 @@
 //! Réponses du RPC pour l'explorateur de blocs : chaîne active seulement.
 
-use crate::consensus::{algo, Algo};
 use crate::block::Block;
+use crate::consensus::{algo, Algo};
 use crate::header::{hex_to_internal, internal_to_hex};
 use crate::mining::LocalNode;
 use crate::pool::network_difficulty;

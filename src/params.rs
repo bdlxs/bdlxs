@@ -579,12 +579,17 @@ mod hard_tests {
     fn randomx_waits_for_its_height() {
         for n in [Network::Main, Network::Testnet, Network::Regtest] {
             let p = params_for(n);
-            assert!(p.cpu.is_none_or(|(h, _)| h > p.hard.map_or(3, |(hard, _)| hard + 1)));
+            assert!(p
+                .cpu
+                .is_none_or(|(h, _)| h > p.hard.map_or(3, |(hard, _)| hard + 1)));
         }
         assert_eq!(params_for(Network::Main).cpu, None);
         assert_eq!(pace(20_000).final_depth, 0);
         TEST_CPU.with(|c| c.set(Some((20_000, 0x1f08_0000))));
-        assert_eq!((pace(19_999).final_depth, pace(20_000).final_depth), (0, 12));
+        assert_eq!(
+            (pace(19_999).final_depth, pace(20_000).final_depth),
+            (0, 12)
+        );
         assert_eq!(coinbase_maturity(20_000), COINBASE_MATURITY);
     }
 

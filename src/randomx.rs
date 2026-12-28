@@ -45,7 +45,12 @@ pub fn meets(mut hash: Hash256, target: &[u8; 32]) -> bool {
 pub fn check(h: &BlockHeader, seed: &Hash256) -> Result<bool, &'static str> {
     static GOOD: Mutex<Option<HashSet<(Hash256, Hash256)>>> = Mutex::new(None);
     let key = (h.hash(), *seed);
-    if GOOD.lock().unwrap().as_ref().is_some_and(|g| g.contains(&key)) {
+    if GOOD
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|g| g.contains(&key))
+    {
         return Ok(true);
     }
     let Some(target) = compact_to_target(h.bits) else {
@@ -106,7 +111,7 @@ mod native {
         let mut engine = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
         if engine.as_ref().is_none_or(|e| e.seed != *seed) {
             *engine = None; // rendre la mémoire avant d'en reprendre
-            // Le système peut interdire le JIT : sans lui, dix fois plus lent mais juste.
+                            // Le système peut interdire le JIT : sans lui, dix fois plus lent mais juste.
             let vm = machine(RandomXFlag::get_recommended_flags(), seed)
                 .or_else(|| machine(RandomXFlag::FLAG_DEFAULT, seed))
                 .ok_or(UNAVAILABLE)?;
@@ -136,7 +141,10 @@ mod tests {
     fn matches_the_reference() {
         use randomx_rs::RandomXFlag;
         let want = "639183aae1bf4c9a35884cb46b09cad9175f04efd7684e7262a0ac1c2f0b4e3f";
-        for flags in [RandomXFlag::get_recommended_flags(), RandomXFlag::FLAG_DEFAULT] {
+        for flags in [
+            RandomXFlag::get_recommended_flags(),
+            RandomXFlag::FLAG_DEFAULT,
+        ] {
             let vm = native::machine(flags, b"test key 000").unwrap();
             let got = vm.calculate_hash(b"This is a test").unwrap();
             assert_eq!(crate::mining::to_hex(&got), want);
@@ -149,13 +157,19 @@ mod tests {
         assert_eq!(&b[..7], b"BXLRX01");
         assert_eq!(b[39..43], [1, 2, 3, 4]);
         assert_eq!((&a[..39], &a[43..]), (&b[..39], &[0u8; 33][..]));
-        let other = BlockHeader { time: 4, ..header(0) };
+        let other = BlockHeader {
+            time: 4,
+            ..header(0)
+        };
         assert_ne!(input(&other)[7..39], a[7..39]);
     }
 
     #[test]
     fn seeds_change_64_blocks_late() {
-        assert_eq!([0, 65, 2112, 2113, 4160, 4161].map(seed_height), [0, 0, 0, 2048, 2048, 4096]);
+        assert_eq!(
+            [0, 65, 2112, 2113, 4160, 4161].map(seed_height),
+            [0, 0, 0, 2048, 2048, 4096]
+        );
     }
 
     #[test]
@@ -164,7 +178,13 @@ mod tests {
         // Un nonce juste avec la première graine et faux avec la seconde
         let h = (0..200)
             .map(header)
-            .find(|h| check(h, &one).unwrap() && !meets(hash(&two, &input(h)).unwrap(), &compact_to_target(h.bits).unwrap()))
+            .find(|h| {
+                check(h, &one).unwrap()
+                    && !meets(
+                        hash(&two, &input(h)).unwrap(),
+                        &compact_to_target(h.bits).unwrap(),
+                    )
+            })
             .unwrap();
         assert_eq!((check(&h, &two), check(&h, &one)), (Ok(false), Ok(true)));
     }

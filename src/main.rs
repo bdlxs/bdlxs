@@ -12,6 +12,8 @@ struct NodeArgs {
     listen: Option<String>,
     /// Mineurs venus par un relais (`--stratum-relay`).
     stratum_relay: Option<String>,
+    /// Mineurs par processeur, en RandomX (`--cpu-stratum`).
+    cpu_stratum: Option<String>,
     /// Écoute P2P (`--listen`).
     p2p_listen: Option<String>,
     /// Écoute pour un relais (`--relay-listen`).
@@ -33,6 +35,7 @@ impl Default for NodeArgs {
         NodeArgs {
             listen: None,
             stratum_relay: None,
+            cpu_stratum: None,
             p2p_listen: None,
             relay_listen: None,
             only_peers: false,
@@ -80,6 +83,13 @@ fn run_node(a: NodeArgs) {
             std::process::exit(1);
         }
     }
+    if let Some(l) = &a.cpu_stratum {
+        address("--cpu-stratum", l);
+        if params::cpu().is_none() {
+            eprintln!("--cpu-stratum : pas encore de blocs RandomX sur ce réseau");
+            std::process::exit(1);
+        }
+    }
     let stratum = a.listen.clone().map(|listen| {
         let payout_script = a
             .payout
@@ -123,6 +133,7 @@ fn run_node(a: NodeArgs) {
             .rpc_listen
             .unwrap_or_else(|| format!("127.0.0.1:{}", params::chain().rpc_port)),
         stratum,
+        cpu_stratum: a.cpu_stratum,
     };
     if let Err(e) = node::run(cfg) {
         eprintln!("nœud : {e}");
@@ -132,7 +143,7 @@ fn run_node(a: NodeArgs) {
 
 fn usage() -> ! {
     eprintln!(
-        "usage : monnaie --node [--testnet | --regtest [--asert-height N [--slow-height N]] [--max-split SECONDES]] [--datadir DOSSIER] [--rpc-listen 127.0.0.1:PORT] \
+        "usage : monnaie --node [--testnet | --regtest [--asert-height N [--slow-height N]] [--randomx-height N [--cpu-stratum IP:PORT]] [--max-split SECONDES]] [--datadir DOSSIER] [--rpc-listen 127.0.0.1:PORT] \
          [--stratum IP:PORT --stratum-relay 127.0.0.1:PORT --payout ADRESSE --diff N --min-diff N]\n\
          \x20              [--listen IP:PORT] [--max-inbound N] [--peer IP:PORT]... [--only-peers] [--relay-listen 127.0.0.1:PORT] [--trusted-block HAUTEUR:HASH]\n\
          \x20       monnaie --mine-genesis --main|--testnet|--regtest --time UNIX --message TEXTE\n\
@@ -329,6 +340,7 @@ fn main() {
             }
             "--datadir" => a.datadir = val("--datadir"),
             "--rpc-listen" => a.rpc_listen = Some(val("--rpc-listen")),
+            "--cpu-stratum" => a.cpu_stratum = Some(val("--cpu-stratum")),
             "--stratum" => a.listen = Some(val("--stratum")),
             "--stratum-relay" => a.stratum_relay = Some(val("--stratum-relay")),
             "--payout" => a.payout = Some(val("--payout")),

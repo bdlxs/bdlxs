@@ -76,6 +76,28 @@ La cible est arrondie au format compact après chaque étape.
   retard pris au minimum s'ajouterait sans fin et la difficulté ne remonterait plus.
 - Un bloc définitif a aussi 6 blocs au-dessus de lui (règle locale, pas du consensus).
 
+### Blocs RandomX (hauteur `R` pas encore choisie)
+
+**Rien sur le réseau principal ni sur le réseau de test** tant que `R` n'est pas publiée. En regtest : `--randomx-height R`.
+
+Dès le bloc `R`, les bits 8 à 11 de la version disent l'algorithme : `0` pour SHA-256d, `0x0200` pour RandomX, toute autre
+valeur est refusée (`bad-algo`). Un bloc sans ces bits suit les règles d'avant, sans changement.
+
+- **Jamais deux de suite** : le parent d'un bloc RandomX est un bloc SHA-256d (`randomx-twice`).
+- **Preuve** : `rx/0` de 76 octets, au plus la cible, lu en petit-boutiste (`high-hash`). Ces octets sont `BXLRX01`, puis le
+  SHA-256d de l'en-tête avec un nonce nul (32 octets), le nonce (4 octets, petit-boutiste), et 33 zéros. L'identifiant du
+  bloc reste le SHA-256d de son en-tête.
+- **Graine** du bloc `h` : l'identifiant du bloc `2048 × ((h - 65) div 2048)` de la même branche, le genesis avant le bloc
+  2113. Elle change donc 65 blocs après chaque multiple de 2048.
+- **Difficulté SHA-256d** : calculée sur les seuls blocs SHA-256d, comme si les blocs RandomX n'existaient pas.
+- **Difficulté RandomX** : un tour commence au bloc SHA-256d qui suit un bloc RandomX, et vise une minute. Avec le dernier
+  bloc RandomX : `retard = son heure - début de son tour - 60`, `cible = sa cible × 2^(retard / 600)`, au plus 20 % plus dur,
+  puis le secours de l'étape 3, compté depuis le début du tour en cours. Jamais plus facile que `1f080000` (8 192 calculs).
+  Sans bloc RandomX dans les 60 derniers blocs : cette limite.
+- **Travail** : `2^256 / (cible + 1)` pour les deux. Un bloc RandomX ne pèse presque rien : SHA-256d seul départage les
+  branches.
+- Récompense et maturité inchangées. Un bloc définitif a 12 blocs au-dessus de lui au lieu de 6 (règle locale).
+
 ### Dès le bloc 23 000 (annulé)
 
 Mêmes étapes, avec d'autres valeurs. L'ancre est le bloc 22 999, avec la cible que l'étape 1 donnait au bloc 23 000,

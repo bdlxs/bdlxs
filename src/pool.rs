@@ -394,6 +394,11 @@ pub struct Outbox {
 pub type SharedWriter = Arc<Outbox>;
 
 impl Outbox {
+    /// Coupe ce mineur.
+    pub(crate) fn close(&self) {
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+
     pub fn start(stream: TcpStream) -> std::io::Result<SharedWriter> {
         let (queue, messages) = std::sync::mpsc::sync_channel::<Vec<u8>>(MAX_QUEUED);
         let mut out = stream.try_clone()?;
@@ -432,7 +437,7 @@ fn write_before(s: &mut TcpStream, mut data: &[u8], deadline: Instant) -> std::i
 
 /// Ligne suivante, entière avant `deadline` ; `None` à la fin de la connexion ou si elle est trop
 /// longue.
-fn read_line_before(
+pub(crate) fn read_line_before(
     r: &mut BufReader<TcpStream>,
     deadline: Option<Instant>,
 ) -> std::io::Result<Option<String>> {
@@ -950,7 +955,7 @@ impl PoolState {
 
 /// Point de départ des extranonces : au hasard, sinon deux serveurs payant la même adresse
 /// donneraient le même travail à leurs mineurs.
-fn random_u32() -> u32 {
+pub(crate) fn random_u32() -> u32 {
     use std::hash::{BuildHasher, Hasher, RandomState};
     RandomState::new().build_hasher().finish() as u32
 }
@@ -967,7 +972,7 @@ fn negotiate_version_mask(options: &Value) -> u32 {
 }
 
 /// Met le message dans la file du mineur, sans attendre. File pleine : il ne lit plus, il est coupé.
-fn send_json(w: &SharedWriter, v: &Value) -> std::io::Result<()> {
+pub(crate) fn send_json(w: &SharedWriter, v: &Value) -> std::io::Result<()> {
     let mut line = v.to_string();
     line.push('\n');
     w.queue.try_send(line.into_bytes()).map_err(|_| {
@@ -978,12 +983,12 @@ fn send_json(w: &SharedWriter, v: &Value) -> std::io::Result<()> {
 
 /// Connexions ouvertes par machine ; chaque place est rendue quand son `Slot` disparaît.
 #[derive(Clone, Default)]
-struct Slots(Arc<Mutex<HashMap<IpAddr, usize>>>);
+pub(crate) struct Slots(Arc<Mutex<HashMap<IpAddr, usize>>>);
 
-struct Slot(Slots, IpAddr);
+pub(crate) struct Slot(Slots, IpAddr);
 
 impl Slots {
-    fn take(&self, ip: IpAddr, max_here: usize) -> Option<Slot> {
+    pub(crate) fn take(&self, ip: IpAddr, max_here: usize) -> Option<Slot> {
         let mut open = self.0.lock().unwrap();
         let here = open.get(&ip).copied().unwrap_or(0);
         if here >= max_here || open.values().sum::<usize>() >= MAX_CLIENTS {

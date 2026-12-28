@@ -91,6 +91,8 @@ Le programme en ligne de commande parle anglais. Pour le français : `BDLXS_LANG
 
 ## Compiler
 
+RandomX demande CMake et un compilateur C++.
+
 ```sh
 cargo build --release
 cargo test --release

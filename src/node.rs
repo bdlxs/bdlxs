@@ -33,6 +33,8 @@ pub struct NodeConfig {
     /// Adresse du serveur RPC (garder 127.0.0.1 : il n'y a pas d'authentification).
     pub rpc_listen: String,
     pub stratum: Option<PoolConfig>,
+    /// Porte de minage des processeurs (`--cpu-stratum IP:PORT`).
+    pub cpu_stratum: Option<String>,
 }
 
 pub fn open_node(dir: &Path) -> Result<LocalNode, String> {
@@ -252,6 +254,11 @@ pub fn run_with(cfg: NodeConfig, ready: impl FnOnce(&Arc<Mutex<LocalNode>>)) -> 
     if let Some(pool_cfg) = cfg.stratum {
         if let Err(e) = start_pool(&node, pool_cfg) {
             eprintln!("{e}");
+        }
+    }
+    if let Some(addr) = &cfg.cpu_stratum {
+        if let Err(e) = crate::cpu_pool::start(&node, addr) {
+            eprintln!("minage par processeur {addr} : {e}");
         }
     }
     ready(&node);
