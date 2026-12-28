@@ -148,7 +148,7 @@ def main():
         ours, trick = tip("a"), tip("c")
         stop("c")
         start("c", R, "--peer", f"127.0.0.1:{procs['a'][3]}")
-        wait("c relié", lambda: ask("c", "getconnectioncount") == 1)
+        wait("c relié", lambda: ask("c", "getconnectioncount") >= 1)
         time.sleep(5)
         assert (tip("a"), tip("c")) == (ours, trick), "un bloc RandomX a départagé deux branches"
         ask("a", "generate", 1, home)
