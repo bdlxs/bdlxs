@@ -2,6 +2,11 @@
 
 [English](CHANGELOG.md)
 
+## Prochaine version
+
+- Chaque porte de minage a sa propre commission de 2 %, facultative : `BDL_CPU_FEE_ADDRESS` pour les processeurs,
+  `BDL_POOL_FEE_ADDRESS` pour SHA-256d.
+
 ## 1.5.0
 
 **Mise à jour obligatoire avant le bloc 11 000.** Les nœuds, pools et portefeuilles plus anciens cesseront d'y suivre le

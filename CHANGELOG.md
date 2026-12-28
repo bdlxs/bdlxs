@@ -2,6 +2,10 @@
 
 [Français](CHANGELOG.fr.md)
 
+## Next version
+
+- Each mining port has its own optional 2% fee: `BDL_CPU_FEE_ADDRESS` for processors, `BDL_POOL_FEE_ADDRESS` for SHA-256d.
+
 ## 1.5.0
 
 **Required update, before block 11,000.** Nodes, pools and wallets with an older version will stop following the network

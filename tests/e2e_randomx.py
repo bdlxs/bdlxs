@@ -24,7 +24,8 @@ def main():
         log = open(d + ".log", "a")
         p = subprocess.Popen([BIN, "--node", "--regtest", "--randomx-height", str(height),
                               "--datadir", d, "--rpc-listen", f"127.0.0.1:{ports[2]}",
-                              "--listen", f"127.0.0.1:{ports[3]}", *more], stderr=log)
+                              "--listen", f"127.0.0.1:{ports[3]}", *more], stderr=log,
+                             env={**os.environ, "BDL_CPU_FEE_ADDRESS": home})
         procs[name] = (p, log, ports[2], ports[3])
         return p
 
@@ -68,7 +69,7 @@ def main():
             return
         raise SystemExit(f"accepté à tort : {call}")
 
-    miner = None
+    miner, home = None, None
     try:
         cpu = free_port()
         w = [BIN, "wallet"]
@@ -116,6 +117,12 @@ def main():
             wait(f"le bloc du mineur, tour {turn}", lambda: height("a") == h + 1, 90)
             raw = ask("a", "getrawblock", h + 1)
             assert p2wpkh_script(addr).hex() in raw, "bloc payé à un autre"
+            if XMRIG:
+                # 2 % de commission sur les blocs des processeurs, le reste au mineur
+                reward = ask("a", "getblock", str(h + 1))["reward"]
+                for to, value in ((home, reward // 50), (addr, reward - reward // 50)):
+                    out = value.to_bytes(8, "little").hex() + "16" + p2wpkh_script(to).hex()
+                    assert out in raw, f"{value} attendu pour {to}"
             wait("ce bloc chez b", lambda: tip("b") == tip("a"))
             print(f"tour {turn + 1} : bloc {h + 1} trouvé en {time.time() - began:.1f} s, payé au mineur")
             ask("a", "generate", 1, home)
