@@ -89,21 +89,24 @@ function showMining() {
     : t(`ADRESSE_${coin}`, `${coin}_ADDRESS`);
   const prefix = { BCH: "bitcoincash:", XEC: "ecash:" }[coin] || "";
   $("worker-example").textContent = ready ? prefix + address + t(".salon", ".garage") : "";
+  // Une seule adresse pour tout, sauf le solo BXL : le mot de passe dit quoi miner.
+  const usual = scheme === "SOLO" && ["BXL", "BTC", "BTC_NMC"].includes(coin);
+  $("worker-password").textContent = usual ? "x" : `c=${coin},m=${scheme}`;
   $("solo-fee").textContent = ready ? number(server.fee) + " %" : "";
   if (scheme !== "SOLO") {
     const share = scheme === "PPLNS"
       ? t("selon les derniers calculs de chacun, sur une durée d'environ deux blocs", "by everyone's latest shares, over about two blocks of work")
       : t("selon les calculs de chacun depuis le bloc précédent", "by everyone's shares since the previous block");
     $("mining-help").textContent = t(
-      `Dès que la pool trouve un bloc, ${100 - server.fee} % de la récompense est partagée entre les mineurs, ${share}. Le bloc paie directement votre adresse ${coin}. Un bloc ne peut payer qu'une vingtaine de mineurs : ${scheme === "PPLNS" ? "les plus petites parts peuvent ne pas être payées" : "les autres gardent leurs calculs pour le bloc suivant"}.`,
-      `When the pool finds a block, ${100 - server.fee}% of the reward is split between miners, ${share}. The block pays your ${coin} address directly. A block can only pay about twenty miners: ${scheme === "PPLNS" ? "the smallest shares may go unpaid" : "the others keep their shares for the next block"}.`,
+      `Recopiez bien le mot de passe : c'est lui qui choisit la monnaie et le mode. Dès que la pool trouve un bloc, ${100 - server.fee} % de la récompense est partagée entre les mineurs, ${share}. Le bloc paie directement votre adresse ${coin}. Un bloc ne peut payer qu'une vingtaine de mineurs : ${scheme === "PPLNS" ? "les plus petites parts peuvent ne pas être payées" : "les autres gardent leurs calculs pour le bloc suivant"}.`,
+      `Copy the password exactly: it picks the coin and the mode. When the pool finds a block, ${100 - server.fee}% of the reward is split between miners, ${share}. The block pays your ${coin} address directly. A block can only pay about twenty miners: ${scheme === "PPLNS" ? "the smallest shares may go unpaid" : "the others keep their shares for the next block"}.`,
     );
     return;
   }
   if (coin === "XEC" && ready) {
     $("mining-help").textContent = t(
-      "Utilisez une adresse ecash: complète. Les 2 % sont prélevés sur la part du mineur après les paiements obligatoires du réseau.",
-      "Use a full ecash: address. The 2% fee applies to the miner’s portion after mandatory network payments.",
+      "Utilisez une adresse ecash: complète. Les 2 % sont prélevés sur la part du mineur après les paiements obligatoires du réseau. Recopiez bien le mot de passe : c'est lui qui choisit la monnaie.",
+      "Use a full ecash: address. The 2% fee applies to the miner’s portion after mandatory network payments. Copy the password exactly: it picks the coin.",
     );
     return;
   }
@@ -115,8 +118,8 @@ function showMining() {
     return;
   }
   $("mining-help").textContent = ready ? t(
-    `Réglez votre mineur sur ce serveur avec votre adresse ${coin}. Si vous trouvez un bloc, vous recevez ${100 - server.fee} % de la récompense en ${coin}, directement dans votre portefeuille.`,
-    `Set this server and your ${coin} address on your miner. If you find a block, you receive ${100 - server.fee}% of its reward in ${coin} directly in your wallet.`,
+    `Réglez votre mineur sur ce serveur avec votre adresse ${coin}. Si vous trouvez un bloc, vous recevez ${100 - server.fee} % de la récompense en ${coin}, directement dans votre portefeuille.${usual ? "" : " Recopiez bien le mot de passe : c'est lui qui choisit la monnaie."}`,
+    `Set this server and your ${coin} address on your miner. If you find a block, you receive ${100 - server.fee}% of its reward in ${coin} directly in your wallet.${usual ? "" : " Copy the password exactly: it picks the coin."}`,
   ) : "";
 }
 $("mining-coin").addEventListener("change", showMining);
