@@ -157,3 +157,6 @@ section.part{padding-block:clamp(2.5rem,5vw,4rem)}
 .top nav a[aria-current]{color:var(--accent)}
 section.part{border-bottom:0}
 :is(#mode-choice,#link-choice){margin-top:1.2rem}
+/* Le swap règle lui-même sa hauteur. */
+#swap h2{margin-bottom:1.2rem}
+#swap-app{display:block;width:100%;height:44rem;border:0;color-scheme:inherit}

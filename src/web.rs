@@ -590,7 +590,7 @@ fn serve(site: &Site, s: &mut TcpStream) -> io::Result<()> {
         "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\
          Cache-Control: {}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\
          Strict-Transport-Security: max-age=31536000\r\n\
-         Content-Security-Policy: default-src 'none'; img-src 'self'; script-src 'self'{}; \
+         Content-Security-Policy: default-src 'none'; img-src 'self'; script-src 'self'{}; frame-src 'self'; \
          connect-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; \
          frame-ancestors 'none'\r\n{}\r\n",
         r.status,
