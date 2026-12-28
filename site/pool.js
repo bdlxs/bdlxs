@@ -83,10 +83,15 @@ function showMining() {
   const ready = Boolean(server?.stratum);
   $("mining-config").hidden = !ready;
   $("bxl-wallet").hidden = !ready || !(cpu || coin === "BXL");
+  // La porte commune reconnaît TLS toute seule ; le solo BXL et les processeurs passent ailleurs.
+  const choice = ready && !cpu && server.stratum.endsWith(":22045");
+  const tls = choice && $("mining-link").value === "ssl";
+  $("link-choice").hidden = !choice;
+  $("tls-help").hidden = !tls;
   $("mining-status").textContent = ready
     ? `${names[scheme]} · ${cpu ? "RandomX" : "SHA-256d"}`
     : t(`Minage ${label} indisponible pour le moment.`, `${label} mining is currently unavailable.`);
-  $("stratum").textContent = ready ? "stratum+tcp://" + server.stratum : "";
+  $("stratum").textContent = ready ? (tls ? "stratum+ssl://" : "stratum+tcp://") + server.stratum : "";
   const address = merged
     ? t("ADRESSE_BTC+ADRESSE_NMC", "BTC_ADDRESS+NMC_ADDRESS")
     : t(`ADRESSE_${label}`, `${label}_ADDRESS`);
@@ -139,6 +144,7 @@ function showMining() {
 }
 $("mining-coin").addEventListener("change", showMining);
 $("mining-mode").addEventListener("change", showMining);
+$("mining-link").addEventListener("change", showMining);
 
 const showFacts = (id, list) => $(id).replaceChildren(...list.map(([k, v]) => el("div", [el("dt", k), el("dd", v)])));
 
