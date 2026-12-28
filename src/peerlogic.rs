@@ -645,7 +645,7 @@ impl Protocol {
             p.unconnecting = 0;
             p.last_known = Some(last);
             let better = match p.best_known {
-                Some(b) => n.tree.work(&last) > n.tree.work(&b),
+                Some(b) => n.tree.beats(&last, &b),
                 None => true,
             };
             if better {
@@ -783,8 +783,9 @@ impl Protocol {
         let mut n = node.lock().unwrap();
         // Bloc jamais demandé, sur une branche plus faible que la nôtre : avec le secours, il a pu
         // ne presque rien coûter. Si sa branche devient la meilleure, il sera demandé.
-        let work = n.tree.work(&b.header.prev_block);
-        let work = work.map(|w| w.add(crate::headertree::block_work(b.header.bits)));
+        let parent = &b.header.prev_block;
+        let work = n.tree.work(parent).zip(n.tree.height_of(parent));
+        let work = work.map(|(w, h)| w.add(crate::headertree::header_work(h + 1, &b.header)));
         // De même sur une branche refusée.
         let useless = work.is_some_and(|w| Some(w) < n.tree.work(&n.tree.active_tip()))
             || (work.is_some() && n.tree.is_refused(&b.header.prev_block));

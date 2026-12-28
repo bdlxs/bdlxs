@@ -407,7 +407,7 @@ pub fn activate_best_chain(node: &mut LocalNode) -> Result<TipChange, BlockRejec
         if fork_h == active_h {
             true // simple suite de notre chaîne
         } else if node.tree.may_follow(&old_tip) {
-            node.tree.work(last) > node.tree.work(&old_tip)
+            node.tree.beats(last, &old_tip)
         } else {
             // Changement interrompu : revenir au bloc définitif dès qu'il est là, travail ou non.
             node.tree.is_allowed(last)
@@ -429,12 +429,12 @@ pub fn activate_best_chain(node: &mut LocalNode) -> Result<TipChange, BlockRejec
 /// dépasse la chaîne active ; `None` sinon.
 fn activate_available_branch(node: &mut LocalNode) -> Result<Option<TipChange>, BlockReject> {
     let old_tip = node.tree.active_tip();
-    let mut work = node.tree.work(&old_tip);
+    let mut best = old_tip;
     let mut found = None;
     for tip in node.side_blocks.map.keys() {
-        if node.tree.work(tip) > work && node.tree.may_follow(tip) {
+        if node.tree.beats(tip, &best) && node.tree.may_follow(tip) {
             if let Some(branch) = available_branch(node, tip) {
-                work = node.tree.work(tip);
+                best = *tip;
                 found = Some(branch);
             }
         }
@@ -475,13 +475,11 @@ fn available_branch(node: &LocalNode, tip: &Hash256) -> Option<(u32, Vec<Hash256
 /// s'ils ne suffisent pas à dépasser la chaîne active, rien n'est demandé.
 pub fn missing_on_branch(node: &LocalNode, tip: &Hash256, max: usize) -> Vec<Hash256> {
     let tree = &node.tree;
-    let active_work = tree.work(&tree.active_tip());
+    let active = tree.active_tip();
     let Some(height) = tree.height_of(tip) else {
         return vec![];
     };
-    if tree.best_hash_at(height) == Some(*tip)
-        || tree.work(tip) <= active_work
-        || !tree.may_follow(tip)
+    if tree.best_hash_at(height) == Some(*tip) || !tree.beats(tip, &active) || !tree.may_follow(tip)
     {
         return vec![];
     }
@@ -491,7 +489,7 @@ pub fn missing_on_branch(node: &LocalNode, tip: &Hash256, max: usize) -> Vec<Has
     let Some(mut cur) = tree.ancestor(tip, height.min(fork + MAX_SIDE_BLOCKS as u32)) else {
         return vec![];
     };
-    if tree.work(&cur) <= active_work {
+    if !tree.beats(&cur, &active) {
         return vec![];
     }
     let mut path = Vec::new();

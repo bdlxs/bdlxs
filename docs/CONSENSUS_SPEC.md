@@ -96,8 +96,8 @@ valeur est refusée (`bad-algo`). Un bloc sans ces bits suit les règles d'avant
   bloc RandomX : `retard = son heure - début de son tour - 60`, `cible = sa cible × 2^(retard / 600)`, au plus 20 % plus dur,
   puis le secours de l'étape 3, compté depuis le début du tour en cours. Jamais plus facile que `1f080000` (8 192 calculs).
   Sans bloc RandomX dans les 60 derniers blocs : cette limite.
-- **Travail** : `2^256 / (cible + 1)` pour les deux. Un bloc RandomX ne pèse presque rien : SHA-256d seul départage les
-  branches.
+- **Travail** : aucun pour un bloc RandomX. SHA-256d seul départage les branches ; un bloc RandomX prolonge seulement la
+  chaîne que le nœud suit déjà, le premier reçu l'emporte.
 - Récompense et maturité inchangées. Un bloc définitif a 12 blocs au-dessus de lui au lieu de 6 (règle locale).
 
 ### Dès le bloc 23 000 (annulé)
@@ -130,7 +130,7 @@ divisée par 420 (division entière, au format compact) :
 
 ## Choix de la chaîne
 
-La chaîne valide qui a le plus de travail, soit la somme des `2^256 / (cible + 1)`. À égalité, la
+La chaîne valide qui a le plus de travail, soit la somme des `2^256 / (cible + 1)` de ses blocs SHA-256d. À égalité, la
 première reçue. Aucun point de contrôle, aucune clé d'administrateur.
 
 Exception locale : un bloc que le nœud a depuis 2 h, avec d'autres nœuds connectés, devient définitif. Dès le bloc

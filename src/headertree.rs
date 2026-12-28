@@ -5,7 +5,9 @@ use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::time::{Duration, Instant};
 
-use crate::consensus::{check_header_contextual, find_anchor, find_slow_anchor, Anchor};
+use crate::consensus::{
+    algo, check_header_contextual, find_anchor, find_slow_anchor, Algo, Anchor,
+};
 use crate::header::{BlockHeader, Hash256};
 use crate::params;
 use crate::pow::{HeaderHistory, U256};
@@ -50,6 +52,15 @@ pub enum HeaderReject {
     TimeTooNew,
     /// Preuve RandomX impossible à calculer ici, faute de mémoire.
     Unverified,
+}
+
+/// Travail compté pour choisir une branche. Aucun pour RandomX : ces blocs ne coûtent presque rien,
+/// et départageraient deux blocs SHA-256d concurrents en faveur de celui qui en ajoute un.
+pub fn header_work(height: u32, h: &BlockHeader) -> U256 {
+    match algo(height, h.version) {
+        Some(Algo::RandomX) => U256::ZERO,
+        _ => block_work(h.bits),
+    }
 }
 
 /// Les deux feuilles les plus faibles (hash, travail cumulé), la plus faible d'abord.
@@ -167,7 +178,7 @@ impl HeaderTree {
                     format!("en-tête {height} mal chaîné"),
                 ));
             }
-            tip = tree.insert(header, block_work(header.bits));
+            tip = tree.insert(header, header_work(height, &header));
             tree.active.push(tip);
         }
         Ok(tree)
@@ -200,7 +211,7 @@ impl HeaderTree {
             .push(hash);
         if self.last_final == Some(hash) {
             self.choose_best(); // il manquait (voir `restore_final`)
-        } else if work > self.entries[&self.best].work {
+        } else if work > self.entries[&self.best].work || header.prev_block == self.best {
             if !self.may_follow(&hash) {
                 self.warn_refused(height);
                 return hash;
@@ -214,6 +225,32 @@ impl HeaderTree {
             }
         }
         hash
+    }
+
+    /// Bloc sans travail propre (RandomX) : il prolonge son parent, sans le rendre plus lourd.
+    fn is_extra(&self, e: &Entry) -> bool {
+        let parent = self.entries.get(&e.header.prev_block);
+        parent.is_some_and(|p| p.work == e.work)
+    }
+
+    /// `a` doit remplacer `b` : plus de travail, ou `b` suivi d'un bloc RandomX.
+    pub fn beats(&self, a: &Hash256, b: &Hash256) -> bool {
+        let (Some(x), Some(y)) = (self.entries.get(a), self.entries.get(b)) else {
+            return false;
+        };
+        x.work > y.work || x.work == y.work && x.header.prev_block == *b
+    }
+
+    /// `tip`, ou le premier bloc RandomX connu qui le suit.
+    fn extended(&self, tip: Hash256) -> Hash256 {
+        let extra = self.children.get(&tip).into_iter().flatten().filter(|h| {
+            let e = &self.entries[*h];
+            !e.invalid && self.is_extra(e) && self.may_follow(h)
+        });
+        extra
+            .min_by_key(|h| self.entries[*h].seq)
+            .copied()
+            .unwrap_or(tip)
     }
 
     pub fn final_block(&self) -> Option<Hash256> {
@@ -458,9 +495,11 @@ impl HeaderTree {
         self.chosen == Some(*hash) || self.grants.values().any(|g| g.next == *hash)
     }
 
-    /// Travail qui compte pour garder une feuille : aucun si sa branche est refusée.
+    /// Travail qui compte pour garder une feuille : aucun si sa branche est refusée, ou pour un bloc
+    /// RandomX, facile à produire.
     fn worth(&self, hash: &Hash256, work: U256) -> U256 {
-        if self.is_refused(hash) {
+        let extra = self.entries.get(hash).is_some_and(|e| self.is_extra(e));
+        if extra || self.is_refused(hash) {
             U256::ZERO
         } else {
             work
@@ -617,7 +656,8 @@ impl HeaderTree {
             return Err(HeaderReject::ParentInvalid);
         }
         let height = parent.height + 1;
-        let work = parent.work.add(block_work(h.bits));
+        let own_work = header_work(height, &h);
+        let work = parent.work.add(own_work);
         let mut hist = BranchHistory::new(self, h.prev_block);
         check_header_contextual(&h, height, &mut hist, now).map_err(|e| match e {
             "time-too-new" => HeaderReject::TimeTooNew,
@@ -626,8 +666,10 @@ impl HeaderTree {
         })?;
         let worth = if first {
             U256([u64::MAX; 4])
+        } else if own_work == U256::ZERO || self.is_refused(&h.prev_block) {
+            U256::ZERO
         } else {
-            self.worth(&h.prev_block, work)
+            work
         };
         if !granted
             && h.prev_block != self.best
@@ -636,7 +678,7 @@ impl HeaderTree {
         {
             return Err(HeaderReject::TooManySideHeaders);
         }
-        self.insert(h, block_work(h.bits));
+        self.insert(h, own_work);
         Ok(Accepted::New)
     }
 
@@ -819,12 +861,12 @@ impl HeaderTree {
         for (h, e) in &self.entries {
             let b = &self.entries[&best];
             let first = best != active && e.work == b.work && e.seq < b.seq;
-            if !e.invalid && (e.work > b.work || first) && self.may_follow(h) {
+            if !e.invalid && (e.work > b.work || first) && !self.is_extra(e) && self.may_follow(h) {
                 best = *h;
             }
         }
-        self.best = best;
-        follow(&self.entries, &mut self.best_chain, best);
+        self.best = self.extended(best);
+        follow(&self.entries, &mut self.best_chain, self.best);
     }
 
     /// Déclare `tip` (connu) pointe de la chaîne active.
@@ -834,11 +876,12 @@ impl HeaderTree {
             self.weakest = None;
             // À travail égal, la chaîne connectée l'emporte sur des en-têtes sans blocs.
             if *tip != self.best
+                && !self.beats(&self.best, tip)
                 && self.entries[tip].work == self.entries[&self.best].work
                 && self.may_follow(tip)
             {
-                self.best = *tip;
-                follow(&self.entries, &mut self.best_chain, *tip);
+                self.best = self.extended(*tip);
+                follow(&self.entries, &mut self.best_chain, self.best);
             }
         }
     }
@@ -1065,7 +1108,7 @@ impl HeaderProbe {
             e => HeaderReject::Invalid(e),
         })?;
         self.height += 1;
-        self.work = self.work.add(block_work(h.bits));
+        self.work = self.work.add(header_work(self.height, h));
         self.tip = h.hash();
         self.count += 1;
         if self.count % CHECK_EVERY == 0 {
@@ -1716,7 +1759,11 @@ mod tests {
         let mut tree = HeaderTree::new_genesis();
         let mut tip = g();
         for i in 0..23 {
-            let work = block_work(if i % 2 == 0 { 0x1f7f_ffff } else { 0x207f_ffff });
+            let work = if i % 2 == 0 {
+                block_work(0x1f7f_ffff)
+            } else {
+                U256::ZERO
+            };
             let h = child(&tree, &tip, 60, 1);
             tip = tree.insert_unchecked(h, work);
         }
@@ -1728,6 +1775,70 @@ mod tests {
             tip = tree.insert_unchecked(h, block_work(0x1f7f_ffff));
             assert_eq!(tree.best_tip() == tip, i == 12, "{i}");
         }
+    }
+
+    /// Bloc RandomX au-dessus de `parent`.
+    fn cpu_child(tree: &HeaderTree, parent: &Hash256, tag: u8) -> BlockHeader {
+        let p = *tree.get(parent).unwrap();
+        let height = tree.height_of(parent).unwrap() + 1;
+        let time = p.time + 60;
+        let mut hist = BranchHistory::new(tree, *parent);
+        let bits = crate::consensus::required_bits_of(&mut hist, height - 1, time, Algo::RandomX);
+        let mut h = BlockHeader {
+            version: 0x2000_0200,
+            prev_block: *parent,
+            merkle_root: [tag; 32],
+            time,
+            bits: bits.unwrap().0,
+            nonce: 0,
+        };
+        while randomx::check(&h, &g()) != Ok(true) {
+            h.nonce += 1;
+        }
+        h
+    }
+
+    #[test]
+    fn a_randomx_block_never_settles_a_tie() {
+        params::TEST_CPU.with(|c| c.set(Some((3, 0x207f_ffff))));
+        let mut tree = HeaderTree::new_genesis();
+        let base = extend(&mut tree, g(), 3, 1)[2];
+        tree.set_active_tip(&base);
+        let add = |t: &mut HeaderTree, h: BlockHeader| {
+            t.accept_header_from(7, h, NOW).unwrap();
+            h.hash()
+        };
+        let ours = child(&tree, &base, 60, 1);
+        let ours = add(&mut tree, ours);
+        tree.set_active_tip(&ours);
+        // Un concurrent caché, publié avec un bloc RandomX : il ne passe pas devant.
+        let theirs = child(&tree, &base, 60, 2);
+        let theirs = add(&mut tree, theirs);
+        let h = cpu_child(&tree, &theirs, 2);
+        let trick = add(&mut tree, h);
+        assert_eq!(tree.best_tip(), ours);
+        assert_eq!(tree.work(&trick), tree.work(&ours));
+        assert!(!tree.beats(&trick, &ours) && tree.beats(&trick, &theirs));
+        // Le nôtre se prolonge normalement ; un second bloc RandomX au même endroit n'y change rien.
+        let h = cpu_child(&tree, &ours, 1);
+        let extra = add(&mut tree, h);
+        assert_eq!(tree.best_tip(), extra);
+        let h = cpu_child(&tree, &ours, 3);
+        let other = add(&mut tree, h);
+        assert_eq!(tree.best_tip(), extra);
+        // Se dire encore sur le parent (connexion bloc par bloc) ne fait pas oublier la suite.
+        tree.set_active_tip(&ours);
+        assert_eq!(tree.best_tip(), extra);
+        tree.choose_best();
+        assert_eq!(tree.best_tip(), extra);
+        // Bloc refusé : l'autre bloc RandomX prend sa place.
+        tree.mark_invalid(&extra);
+        assert_eq!(tree.best_tip(), other);
+        tree.set_active_tip(&other);
+        // Seul un bloc SHA-256d de plus change la chaîne.
+        let more = child(&tree, &trick, 60, 2);
+        let more = add(&mut tree, more);
+        assert_eq!(tree.best_tip(), more);
     }
 
     #[test]

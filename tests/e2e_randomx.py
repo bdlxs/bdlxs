@@ -138,6 +138,22 @@ def main():
         stats = ask("c", "getnetworkstats")
         print(f"nœud neuf à jour : {height('c')} blocs en {took:.1f} s, "
               f"{stats['randomx']['blocks']} blocs RandomX, {memory('c')} Mio")
+        # Deux blocs SHA-256d concurrents : un bloc RandomX en plus ne fait pas gagner le sien
+        stop("c")
+        start("c")
+        wait("c seul", lambda: ask("c", "getblocktemplate"))
+        ask("a", "generate", 1, home)
+        ask("c", "generate", 1, addr)
+        ask("c", "generate", 1, addr, "randomx")
+        ours, trick = tip("a"), tip("c")
+        stop("c")
+        start("c", R, "--peer", f"127.0.0.1:{procs['a'][3]}")
+        wait("c relié", lambda: ask("c", "getconnectioncount") == 1)
+        time.sleep(5)
+        assert (tip("a"), tip("c")) == (ours, trick), "un bloc RandomX a départagé deux branches"
+        ask("a", "generate", 1, home)
+        wait("la branche qui a un bloc SHA-256d de plus", lambda: tip("c") == tip("a"))
+        print("bloc caché puis publié avec un bloc RandomX : sans effet, SHA-256d seul décide")
         # Redémarrage : même chaîne ; avec une autre règle, le nœud refuse de partir
         last = tip("c")
         stop("c")
