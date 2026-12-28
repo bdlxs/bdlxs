@@ -411,6 +411,7 @@ impl Question {
         match path.split_once('/') {
             None if path == "status" => Some(Question::Status),
             None if path == "miningboard" => Some(Question::MiningBoard),
+            Some(("miningboard", "BXL")) => Some(Question::MiningBoard),
             None if path == "blocks" => Some(Question::Blocks(None)),
             Some(("blocks", from)) => Some(Question::Blocks(Some(from.parse().ok()?))),
             // Une seule écriture par bloc : « 007 » ou des majuscules ne font pas une autre question.
@@ -873,6 +874,7 @@ mod tests {
         );
         let board = body(&get("/api/v1/miningboard"));
         assert_eq!(board["coin"], "BXL");
+        assert_eq!(body(&get("/api/v1/miningboard/BXL"))["coin"], "BXL");
         assert_eq!(board["pool"]["miners"], 0);
         assert_eq!(board["network"]["height"], 30);
         assert_eq!(board["network"]["block_reward"], 50.0);
