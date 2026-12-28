@@ -41,6 +41,7 @@ const WALLET_SCRIPT: &str = include_str!("../site/wallet.js");
 /// Fabriqué depuis `web-wallet` par `site/outils/portefeuille.sh`.
 const WALLET_CODE: &[u8] = include_bytes!("../site/wallet.wasm");
 const NEWS: &str = include_str!("../site/announcement.html");
+const COIN: &str = include_str!("../site/coin.html");
 const LEGAL: &str = include_str!("../site/legal.html");
 /// Fabriqué depuis `whitepaper.html` par `site/outils/pdf.sh`.
 const PDF: &[u8] = include_bytes!("../site/whitepaper.pdf");
@@ -51,6 +52,7 @@ const BADGE: &str = include_str!("../site/miningboard.svg");
 const STATS_LOGO: &[u8] = include_bytes!("../site/coinminerstats.png");
 const STYLE: &str = include_str!("../site/style.css");
 const UI: &str = include_str!("../site/ui.js");
+const COIN_SCRIPT: &str = include_str!("../site/coin.js");
 const SCRIPT: &str = include_str!("../site/pool.js");
 const LOGO: &[u8] = include_bytes!("../site/bdlxs.png");
 
@@ -60,6 +62,7 @@ static PAGE_HTML: LazyLock<String> = LazyLock::new(|| stamped(HTML));
 static PAPER_HTML: LazyLock<String> = LazyLock::new(|| stamped(PAPER));
 static WALLET_HTML: LazyLock<String> = LazyLock::new(|| stamped(WALLET));
 static LEGAL_HTML: LazyLock<String> = LazyLock::new(|| stamped(LEGAL));
+static COIN_HTML: LazyLock<String> = LazyLock::new(|| stamped(COIN));
 static NEWS_HTML: LazyLock<String> = LazyLock::new(|| stamped(NEWS));
 
 /// Chaque page a aussi son adresse sous `/bdlxs`.
@@ -68,6 +71,7 @@ fn page(path: &str) -> Option<&'static str> {
         "" | "/" => Some(PAGE_HTML.as_str()),
         "/whitepaper" => Some(PAPER_HTML.as_str()),
         "/wallet" => Some(WALLET_HTML.as_str()),
+        "/coin" => Some(COIN_HTML.as_str()),
         "/legal" => Some(LEGAL_HTML.as_str()),
         "/announcement" => Some(NEWS_HTML.as_str()),
         _ => None,
@@ -75,7 +79,8 @@ fn page(path: &str) -> Option<&'static str> {
 }
 
 fn stamped(html: &str) -> String {
-    let files: [(&str, &[u8]); 5] = [
+    let files: [(&str, &[u8]); 6] = [
+        ("/coin.js", COIN_SCRIPT.as_bytes()),
         ("/style.css", STYLE.as_bytes()),
         ("/ui.js", UI.as_bytes()),
         ("/pool.js", SCRIPT.as_bytes()),
@@ -229,6 +234,7 @@ impl Site {
             "/style.css" => return reply("200 OK", "text/css; charset=utf-8", STYLE),
             "/ui.js" => return reply("200 OK", "text/javascript; charset=utf-8", UI),
             "/pool.js" => return reply("200 OK", "text/javascript; charset=utf-8", SCRIPT),
+            "/coin.js" => return reply("200 OK", "text/javascript; charset=utf-8", COIN_SCRIPT),
             "/wallet.js" => {
                 return reply("200 OK", "text/javascript; charset=utf-8", WALLET_SCRIPT)
             }
@@ -250,11 +256,10 @@ impl Site {
         // L'accueil passe toujours : ses deux réponses servent à tous pendant `FRESH`.
         if !matches!(
             question,
-            Question::Status | Question::MiningBoard | Question::Blocks(None)
-        ) {
-            if !allowed(&mut asked, visitor, MAX_ASKED_EACH, MAX_ASKED) {
-                return busy();
-            }
+            Question::Status | Question::MiningBoard | Question::Supply(_) | Question::Blocks(None)
+        ) && !allowed(&mut asked, visitor, MAX_ASKED_EACH, MAX_ASKED)
+        {
+            return busy();
         }
         let r = self.ask(&question);
         let mut cache = self.cache.lock().unwrap();
@@ -376,6 +381,15 @@ impl Site {
                 }
             }
             Question::MiningBoard => answer(self.miningboard(), "nœud indisponible"),
+            Question::Supply(kind) => match self.rpc.call("getsupply", json!([])) {
+                Ok(s) => reply("200 OK", "application/json", supply(&s, *kind).to_string()),
+                // Jamais un ancien chiffre ni un chiffre calculé à la place du vrai.
+                Err(_) => reply(
+                    "503 Service Unavailable",
+                    "application/json",
+                    json!({ "error": crate::lang::tr("nœud indisponible") }).to_string(),
+                ),
+            },
             Question::Blocks(from) => answer(
                 self.rpc.call("getblocks", json!([from, PAGE])),
                 "blocs inconnus",
@@ -394,6 +408,8 @@ enum Question {
     Status,
     /// Les chiffres de la pool au format de MiningBoard (`miningboard-pool-v1`).
     MiningBoard,
+    /// Pièces existantes : tout, ou un seul chiffre au format de CoinGecko (`{"result":"…"}`).
+    Supply(Option<&'static str>),
     /// Page de blocs, à partir de cette hauteur en descendant.
     Blocks(Option<u32>),
     /// Hauteur ou empreinte.
@@ -413,6 +429,11 @@ impl Question {
             None if path == "miningboard" => Some(Question::MiningBoard),
             Some(("miningboard", "BXL")) => Some(Question::MiningBoard),
             None if path == "blocks" => Some(Question::Blocks(None)),
+            None if path == "supply" => Some(Question::Supply(None)),
+            Some(("supply", kind)) => ["total", "circulating", "max"]
+                .into_iter()
+                .find(|k| *k == kind)
+                .map(|k| Question::Supply(Some(k))),
             Some(("blocks", from)) => Some(Question::Blocks(Some(from.parse().ok()?))),
             // Une seule écriture par bloc : « 007 » ou des majuscules ne font pas une autre question.
             Some(("block", b)) if b.len() == 64 && b.bytes().all(|c| c.is_ascii_hexdigit()) => {
@@ -422,6 +443,29 @@ impl Question {
             Some(("miner", a)) => Some(Question::Miner(word(a, 90)?)),
             _ => None,
         }
+    }
+}
+
+/// Montant en BXL, décimales comprises : du texte, pour ne rien arrondir.
+fn decimal(atoms: i64) -> String {
+    let coin = crate::params::COIN;
+    format!("{}.{:08}", atoms / coin, atoms % coin)
+}
+
+/// Personne n'a de pièces bloquées par le protocole : tout ce qui existe circule, y compris les
+/// pièces du créateur et les récompenses qui attendent encore d'être dépensables.
+fn supply(s: &Value, kind: Option<&str>) -> Value {
+    let amount = |name: &str| decimal(s[name].as_i64().unwrap_or(0));
+    match kind {
+        Some("max") => json!({ "result": amount("max") }),
+        Some(_) => json!({ "result": amount("total") }),
+        None => json!({
+            "coin": "BXL", "decimals": 8,
+            "height": s["height"], "block_hash": s["hash"], "updated_at": iso(s["time"].as_u64().unwrap_or(0)),
+            "total_supply": amount("total"), "circulating_supply": amount("total"),
+            "max_supply": amount("max"), "scheduled_supply": amount("scheduled"),
+            "utxos": s["utxos"],
+        }),
     }
 }
 
@@ -660,6 +704,8 @@ mod tests {
         let q = |p: &str| Question::parse(p);
         assert_eq!(q("/api/v1/status"), Some(Question::Status));
         assert_eq!(q("/api/v1/blocks/12"), Some(Question::Blocks(Some(12))));
+        assert_eq!(q("/api/v1/supply"), Some(Question::Supply(None)));
+        assert_eq!(q("/api/v1/supply/max"), Some(Question::Supply(Some("max"))));
         assert_eq!(q("/api/v1/block/7"), Some(Question::Block("7".into())));
         assert_eq!(q("/api/v1/block/007"), q("/api/v1/block/7"));
         let hash = "AB".repeat(32);
@@ -674,6 +720,8 @@ mod tests {
             "/api/v1/blocks/-1",
             "/wallet.json",
             "/api/v1/status/x",
+            "/api/v1/supply/",
+            "/api/v1/supply/autre",
         ] {
             assert_eq!(q(bad), None, "{bad}");
         }
@@ -799,6 +847,7 @@ mod tests {
             + &get("/whitepaper")
             + &get("/announcement")
             + &get("/legal")
+            + &get("/coin")
             + &get("/style.css");
         let ends = [".js", ".wasm", ".css", ".png", ".svg", ".woff2"];
         let parts = asked.split(['"', '(', ')']);
@@ -881,6 +930,24 @@ mod tests {
         assert_eq!(board["network"]["block_reward"], 50.0);
         assert_eq!(board["stratum"][0]["url"], "stratum+tcp://pool.example:1");
         assert!(board["pool"].get("last_block_at").is_none());
+        // Les pièces qui existent vraiment, comptées une à une dans le nœud.
+        let supply = body(&get("/api/v1/supply"));
+        assert_eq!(supply["height"], 30);
+        assert_eq!(supply["utxos"], 30);
+        assert_eq!(supply["scheduled_supply"], "1500.00000000");
+        let max = decimal(crate::params::supply(u32::MAX));
+        for (path, value) in [
+            ("total", "1500.00000000"),
+            ("circulating", "1500.00000000"),
+            ("max", &max),
+        ] {
+            let r = get(&format!("/api/v1/supply/{path}"));
+            assert!(r.starts_with("HTTP/1.1 200") && r.contains("application/json"));
+            assert!(r.contains("Access-Control-Allow-Origin: *"));
+            assert_eq!(body(&r), json!({ "result": value }), "{path}");
+            assert_eq!(supply[format!("{path}_supply")], value);
+        }
+        assert!(get("/coin").contains("BDLGLUA"));
         let list = body(&get("/api/v1/blocks"));
         assert_eq!(list.as_array().unwrap().len(), PAGE as usize);
         assert_eq!(list[0]["height"], 30);

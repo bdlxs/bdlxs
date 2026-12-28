@@ -702,6 +702,7 @@ pub(crate) fn dispatch_rpc(
         "getblocks" => crate::explorer::blocks(node, params_val),
         "getrawblock" => crate::explorer::raw_block(&mut node.lock().unwrap(), params_val),
         "getblock" => crate::explorer::block(&mut node.lock().unwrap(), params_val),
+        "getsupply" => crate::explorer::supply(&mut node.lock().unwrap()),
         "getnetworkstats" => crate::explorer::network(&mut node.lock().unwrap()),
         // Sans adresse : totaux. Avec : appareils de cette adresse.
         "getpoolstats" => {

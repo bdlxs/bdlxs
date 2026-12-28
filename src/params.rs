@@ -615,6 +615,12 @@ mod hard_tests {
     }
 
     #[test]
+    fn the_maximum_supply_is_the_published_one() {
+        TEST_HARD.with(|c| c.set(params_for(Network::Main).hard));
+        assert_eq!(supply(u32::MAX), 10_536_994_976_873_600);
+    }
+
+    #[test]
     fn supply_is_the_sum_of_the_rewards() {
         TEST_HARD.with(|c| c.set(Some((10_000, 0x1f00_ffff))));
         let mut sum = 0;

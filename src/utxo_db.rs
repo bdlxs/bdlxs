@@ -103,6 +103,8 @@ pub struct UtxoDb {
     height: u32,
     tip: Hash256,
     verify_from: u32,
+    /// Dernier résultat de `total`, avec le bloc où il a été compté.
+    counted: Option<(Hash256, u64, i64)>,
     /// Injection d'erreur pour les tests : si Some, flush échoue avant commit avec cette erreur.
     #[cfg(test)]
     fail_before_commit: Option<io::Error>,
@@ -190,6 +192,7 @@ impl UtxoDb {
             height,
             tip,
             verify_from,
+            counted: None,
             #[cfg(test)]
             fail_before_commit: None,
             #[cfg(test)]
@@ -386,6 +389,31 @@ impl UtxoDb {
             }
         }
         Ok(out)
+    }
+
+    /// Nombre et valeur de toutes les pièces non dépensées, comptées une à une.
+    pub fn total(&mut self) -> io::Result<(u64, i64)> {
+        if let Some((tip, count, value)) = self.counted {
+            if tip == self.tip {
+                return Ok((count, value));
+            }
+        }
+        self.flush()?;
+        let rtx = self
+            .db
+            .begin_read()
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        let utxo = rtx
+            .open_table(UTXO_TABLE)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        let (mut count, mut value) = (0, 0);
+        for item in utxo.iter().map_err(|e| io::Error::other(e.to_string()))? {
+            let (_, v) = item.map_err(|e| io::Error::other(e.to_string()))?;
+            count += 1;
+            value += Coin::decode(&mut Reader::new(v.value()))?.value;
+        }
+        self.counted = Some((self.tip, count, value));
+        Ok((count, value))
     }
 
     /// Hash déterministe de l'ensemble UTXO (ordre lexicographique des clés `txid||vout`).
@@ -618,10 +646,7 @@ mod tests {
         assert_eq!(db.dirty_len(), 1);
 
         // Premier flush : injection d'erreur avant commit
-        db.set_fail_before_commit(io::Error::new(
-            io::ErrorKind::Other,
-            "injected flush failure",
-        ));
+        db.set_fail_before_commit(io::Error::other("injected flush failure"));
         let err = db.flush().unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Other);
         assert!(err.to_string().contains("injected flush failure"));

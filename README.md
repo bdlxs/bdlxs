@@ -5,7 +5,7 @@
 A small SHA-256d coin you can mine at home with a Bitaxe. Node, solo Stratum server and command-line wallet in Rust,
 in a single program (`monnaie`), plus a desktop wallet.
 
-[Website](https://bdl-pool.com) · [Whitepaper](https://bdl-pool.com/whitepaper) · [X](https://x.com/bdlxscoin) · [contact@bdl-pool.com](mailto:contact@bdl-pool.com) ·
+[Website](https://bdl-pool.com) · [About](https://bdl-pool.com/coin) · [Whitepaper](https://bdl-pool.com/whitepaper) · [X](https://x.com/bdlxscoin) · [contact@bdl-pool.com](mailto:contact@bdl-pool.com) ·
 [Français](README.fr.md)
 
 > BXL is worth nothing and nothing guarantees it ever will be. Do not put money into it.
@@ -53,7 +53,7 @@ too from block 10,100**, with RandomX: update to 1.5.1 before that one.
 | Final block | after 2 h, and 6 blocks on top from block 10,000 |
 | Difficulty (ASERT) | 1 h half-life, fallback after 20 minutes |
 
-- **PoW**: sha256d over the 80-byte header, like Bitcoin. No other algorithm.
+- **PoW**: sha256d over the 80-byte header, like Bitcoin; plus RandomX from block 10,100.
 - **Difficulty from block 2100**: ASERT, with a fallback when no block arrives; see the [exact rules](docs/CONSENSUS_SPEC.md).
 - **Final blocks**: a final block can no longer be erased by a chain published late.
 - **Difficulty up to block 2099**: LWMA-1 adjusted every block, 60-block window, solve times capped at 6 × 60 s.

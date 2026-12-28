@@ -135,7 +135,7 @@ pub fn network(n: &mut LocalNode) -> Result<Value, String> {
         "chain": crate::params::chain().network.name(),
         "height": tip, "hash": internal_to_hex(&last.hash()), "time": last.time,
         "difficulty": network_difficulty(sha_bits), "hashrate": work, "spacing": spacing,
-        "reward": crate::params::block_subsidy(tip + 1), "supply": crate::params::supply(tip),
+        "reward": crate::params::block_subsidy(tip + 1), "supply": n.utxo.total().map_err(|e| e.to_string())?.1,
         "maturity": crate::params::coinbase_maturity(tip + 1),
         "block_time": crate::params::pace(tip + 1).spacing,
         "waiting_txs": n.mempool.len(),
@@ -153,6 +153,20 @@ pub fn network(n: &mut LocalNode) -> Result<Value, String> {
     Ok(out)
 }
 
+/// `getsupply` : pièces qui existent vraiment, lues dans l'ensemble des pièces non dépensées. Une
+/// récompense non réclamée ou une pièce détruite n'y est pas ; `scheduled` est ce que les règles
+/// permettaient de créer jusqu'ici, `max` ce qu'elles permettront en tout.
+pub fn supply(n: &mut LocalNode) -> Result<Value, String> {
+    let tip = n.utxo.height();
+    let last = header_at(&mut n.headers, tip)?;
+    let (utxos, total) = n.utxo.total().map_err(|e| e.to_string())?;
+    Ok(json!({
+        "height": tip, "hash": internal_to_hex(&last.hash()), "time": last.time,
+        "utxos": utxos, "total": total,
+        "scheduled": crate::params::supply(tip), "max": crate::params::supply(u32::MAX),
+    }))
+}
+
 /// Retourne un bloc actif complet avec ses témoins SegWit.
 pub fn raw_block(n: &mut LocalNode, params: &Value) -> Result<Value, String> {
     let h = params[0].as_u64().ok_or("hauteur invalide")?;
@@ -162,4 +176,48 @@ pub fn raw_block(n: &mut LocalNode, params: &Value) -> Result<Value, String> {
     let block = block_at(n, height)?;
 
     Ok(json!(crate::mining::to_hex(&block.serialize(true))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chainstate::{add_block, testutil::*};
+    use crate::params::COIN;
+    use crate::tx::TxOut;
+
+    #[test]
+    fn supply_counts_only_the_coins_that_exist() {
+        let dir = temp_dir("supply");
+        let mut n = crate::node::open_node(&dir).unwrap();
+        assert_eq!(supply(&mut n).unwrap()["total"], 0); // la pièce du genesis est perdue
+        let tip = *grow(&mut n, g(), 3, 1).last().unwrap();
+        assert_eq!(supply(&mut n).unwrap()["total"], 150 * COIN);
+        // Un mineur réclame 40 BXL sur 50, et en détruit 15.
+        let mut b = block_on(&n, &tip, vec![], 1);
+        b.txs[0].outputs[0].value = 25 * COIN;
+        b.txs[0].outputs.push(TxOut {
+            value: 15 * COIN,
+            script_pubkey: vec![0x6a],
+        });
+        b.header.merkle_root = b.compute_merkle_root().0;
+        while !b.header.check_pow() {
+            b.header.nonce += 1;
+        }
+        let hash = b.header.hash();
+        add_block(&mut n, b).unwrap();
+        let s = supply(&mut n).unwrap();
+        assert_eq!(s["height"], 4);
+        assert_eq!(s["hash"], internal_to_hex(&hash));
+        assert_eq!(s["utxos"], 4);
+        assert_eq!(s["total"], 175 * COIN);
+        assert_eq!(s["scheduled"], 200 * COIN);
+        // Une branche plus longue l'emporte : le compte suit la chaîne.
+        grow(&mut n, tip, 2, 2);
+        let s = supply(&mut n).unwrap();
+        assert_eq!(
+            (s["height"].as_u64(), s["total"].as_i64()),
+            (Some(5), Some(250 * COIN))
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
 }

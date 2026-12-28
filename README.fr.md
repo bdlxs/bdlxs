@@ -50,7 +50,7 @@ peuvent miner aussi dès le bloc 10 100**, avec RandomX : passez en 1.5.1 avant 
 | Bloc définitif | après 2 h, et 6 blocs au-dessus dès le bloc 10 000 |
 | Difficulté (ASERT) | demi-vie 1 h, secours après 20 min |
 
-- **PoW** : sha256d sur l'en-tête de 80 octets, comme Bitcoin. Pas d'autre algorithme.
+- **PoW** : sha256d sur l'en-tête de 80 octets, comme Bitcoin ; RandomX en plus dès le bloc 10 100.
 - **Difficulté dès le bloc 2100** : ASERT, avec un secours quand aucun bloc ne vient ; voir les [règles exactes](docs/CONSENSUS_SPEC.md).
 - **Blocs définitifs** : un bloc définitif ne peut plus être effacé par une chaîne publiée tard.
 - **Difficulté jusqu'au bloc 2099** : LWMA-1 réajustée à chaque bloc, fenêtre de 60 blocs, temps de résolution

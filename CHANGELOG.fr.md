@@ -2,6 +2,15 @@
 
 [English](CHANGELOG.md)
 
+## À venir
+
+- `getsupply` : les pièces qui existent vraiment, comptées dans les sorties non dépensées. Le site les publie sur
+  `/api/v1/supply`, `/api/v1/supply/total`, `/api/v1/supply/circulating` et `/api/v1/supply/max`.
+- `getnetworkstats` : `supply` donne désormais ce compte réel, et non plus les récompenses prévues.
+- Site : une page sur la monnaie, à l'adresse `/coin`.
+
+Les règles de la monnaie ne changent pas.
+
 ## 1.5.1
 
 **Mise à jour obligatoire avant le bloc 10 100 (vers le 1er janvier 2027).** RandomX commence au bloc 10 100 au lieu du
