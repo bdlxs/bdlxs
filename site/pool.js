@@ -120,6 +120,11 @@ function showMining() {
     return;
   }
   if (cpu && ready) {
+    const early = tip < 10_999;
+    if (early) $("mining-status").textContent = t(
+      `Solo · RandomX. Le minage commence au bloc 11 000 ; nous en sommes au bloc ${number(tip)}.`,
+      `Solo · RandomX. Mining starts at block 11,000; we are at block ${number(tip)}.`,
+    );
     $("mining-help").textContent = t(
       `Pour un ordinateur, avec XMRig : xmrig -a rx/0 -o ${server.stratum} -u ADRESSE_BXL.pc -p x. Si vous trouvez un bloc, vous recevez ${100 - server.fee} % de sa récompense. Il n'y a jamais deux blocs RandomX de suite : après chacun, XMRig affiche une déconnexion et attend le bloc SHA-256d suivant, parfois près d'une heure. C'est normal.`,
       `For a computer, with XMRig: xmrig -a rx/0 -o ${server.stratum} -u BXL_ADDRESS.pc -p x. If you find a block, you receive ${100 - server.fee}% of its reward. There are never two RandomX blocks in a row: after each one, XMRig shows a disconnection and waits for the next SHA-256d block, sometimes for almost an hour. This is normal.`,

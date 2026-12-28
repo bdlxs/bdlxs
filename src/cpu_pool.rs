@@ -386,7 +386,14 @@ pub fn start(node: &Arc<Mutex<LocalNode>>, cfg: CpuPoolConfig) -> std::io::Resul
             let Ok(peer) = stream.peer_addr() else {
                 continue;
             };
-            let slot = each.take(peer.ip().to_canonical(), MAX_PER_IP);
+            let ip = peer.ip().to_canonical();
+            // Derrière un relais, tous les mineurs ont l'adresse de cette machine.
+            let here = if ip.is_loopback() {
+                MAX_MINERS
+            } else {
+                MAX_PER_IP
+            };
+            let slot = each.take(ip, here);
             let slots = slot.zip(all.take(Ipv4Addr::UNSPECIFIED.into(), MAX_MINERS));
             let Some(slots) = slots else { continue };
             let pool = Arc::clone(&pool);
@@ -446,8 +453,10 @@ fn serve(
                 let job = loop {
                     let mut p = pool.lock().unwrap();
                     let job = p.login(id, &full, script.clone(), Arc::clone(writer));
+                    // Pas encore de RandomX : inutile de faire attendre.
+                    let early = p.work.is_none() && p.idle == "bad-algo";
                     drop(p);
-                    if job.is_some() || asked.elapsed() >= TURN_WAIT {
+                    if job.is_some() || early || asked.elapsed() >= TURN_WAIT {
                         break job;
                     }
                     std::thread::sleep(Duration::from_millis(250));
@@ -670,6 +679,25 @@ mod tests {
             assert!(randomx::meets(edge, &block) && top(&edge) < share_target(difficulty, bits));
         }
         assert_eq!(share_target(1 << 20, 0x1c00_ffff), u64::MAX / (1 << 20));
+    }
+
+    #[test]
+    fn too_early_is_said_at_once() {
+        let (node, mut p) = pool("early");
+        params::TEST_CPU.with(|c| c.set(Some((50, 0x207f_ffff))));
+        assert_eq!(p.poll(), Err("bad-algo".into()));
+        let p = Mutex::new(p);
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut far = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let login = json!({ "id": 1, "method": "login", "params": { "login": address() } });
+        far.write_all(format!("{login}\n").as_bytes()).unwrap();
+        let near = l.accept().unwrap().0;
+        let writer = Outbox::start(near.try_clone().unwrap()).unwrap();
+        serve(near, &writer, &p, 1).unwrap();
+        let mut line = String::new();
+        BufReader::new(far).read_line(&mut line).unwrap();
+        assert!(line.contains("has not started yet"), "{line}");
+        drop(node);
     }
 
     #[test]
