@@ -3,15 +3,16 @@
 //! réseau ne se fait verrou du nœud tenu.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{self, BufReader, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::addrbook::{group, host, is_local, is_relayed, relayed, AddrBook, BanList};
+use crate::header::Hash256;
 use crate::message::{read_message_max, MAX_PAYLOAD};
 use crate::mining::LocalNode;
 use crate::p2p::{write_net, NetMsg};
@@ -78,6 +79,57 @@ struct Conn {
     queued: Arc<AtomicUsize>,
     /// Pour couper la connexion depuis un autre thread.
     stream: TcpStream,
+    /// Heure de connexion (Unix).
+    connected: u32,
+    meter: Arc<Meter>,
+}
+
+/// Mesures d'une connexion, pour le RPC.
+#[derive(Default)]
+struct Meter {
+    received: AtomicU64,
+    sent: AtomicU64,
+    greeting: OnceLock<Greeting>,
+    best_known: Mutex<Option<Hash256>>,
+}
+
+/// Ce que le pair a dit de lui en arrivant : rien n'est vérifié.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Greeting {
+    pub version: i32,
+    pub agent: String,
+    pub height: i32,
+}
+
+/// Un pair connecté, pour le RPC.
+pub struct PeerDetails {
+    pub id: PeerId,
+    pub addr: SocketAddr,
+    pub inbound: bool,
+    /// Heure Unix.
+    pub connected: u32,
+    pub received: u64,
+    pub sent: u64,
+    pub greeting: Option<Greeting>,
+    /// Meilleur en-tête qu'il nous a montré.
+    pub best_known: Option<Hash256>,
+}
+
+/// Le nom vient d'un inconnu et finit souvent dans un terminal : lettres et ponctuation simple.
+fn plain(agent: &str) -> String {
+    let safe = |c: &char| c.is_ascii_alphanumeric() || " .,;-_/:?@()".contains(*c);
+    agent.chars().filter(safe).collect()
+}
+
+/// Lecture qui compte ses octets.
+struct Counted<'a>(TcpStream, &'a AtomicU64);
+
+impl Read for Counted<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.read(buf)?;
+        self.1.fetch_add(n as u64, Ordering::Relaxed);
+        Ok(n)
+    }
 }
 
 type Conns = Arc<Mutex<HashMap<PeerId, Conn>>>;
@@ -95,6 +147,26 @@ impl PeerView {
         ids.into_iter()
             .map(|id| (conns[id].addr, conns[id].inbound))
             .collect()
+    }
+
+    /// Les mêmes, avec leurs mesures.
+    pub fn details(&self) -> Vec<PeerDetails> {
+        let conns = self.0.lock().unwrap();
+        let mut out: Vec<PeerDetails> = conns
+            .iter()
+            .map(|(id, c)| PeerDetails {
+                id: *id,
+                addr: c.addr,
+                inbound: c.inbound,
+                connected: c.connected,
+                received: c.meter.received.load(Ordering::Relaxed),
+                sent: c.meter.sent.load(Ordering::Relaxed),
+                greeting: c.meter.greeting.get().cloned(),
+                best_known: *c.meter.best_known.lock().unwrap(),
+            })
+            .collect();
+        out.sort_unstable_by_key(|p| p.id);
+        out
     }
 
     pub fn count(&self) -> usize {
@@ -475,6 +547,7 @@ impl Shared {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = sync_channel(MAX_QUEUE);
         let queued = Arc::new(AtomicUsize::new(0));
+        let meter = Arc::new(Meter::default());
         self.conns.lock().unwrap().insert(
             id,
             Conn {
@@ -483,9 +556,11 @@ impl Shared {
                 tx,
                 queued: Arc::clone(&queued),
                 stream,
+                connected: crate::consensus::now(),
+                meter: Arc::clone(&meter),
             },
         );
-        let started = self.start_threads(id, addr, inbound, queued, rx, reader, writer);
+        let started = self.start_threads(id, addr, inbound, queued, meter, rx, reader, writer);
         if started.is_err() {
             // Sans thread de lecture, personne d'autre ne libérerait la place.
             self.forget(id);
@@ -500,14 +575,15 @@ impl Shared {
         addr: SocketAddr,
         inbound: bool,
         queued: Arc<AtomicUsize>,
+        meter: Arc<Meter>,
         rx: Receiver<Vec<u8>>,
         reader: TcpStream,
         writer: TcpStream,
     ) -> io::Result<()> {
-        let meter = Arc::clone(&queued);
+        let (waiting, sent) = (Arc::clone(&queued), Arc::clone(&meter));
         std::thread::Builder::new()
             .name(format!("p2p-ecr-{id}"))
-            .spawn(move || write_loop(rx, writer, meter))?;
+            .spawn(move || write_loop(rx, writer, waiting, sent))?;
         {
             let mut proto = self.proto.lock().unwrap();
             let acts = proto.on_connected(&self.node, id, addr, inbound, Instant::now());
@@ -521,7 +597,7 @@ impl Shared {
         let sh = Arc::clone(self);
         std::thread::Builder::new()
             .name(format!("p2p-lec-{id}"))
-            .spawn(move || sh.read_loop(id, reader))?;
+            .spawn(move || sh.read_loop(id, reader, meter))?;
         Ok(())
     }
 
@@ -543,8 +619,8 @@ impl Shared {
             .on_connect_failed(a, Instant::now());
     }
 
-    fn read_loop(self: Arc<Self>, id: PeerId, stream: TcpStream) {
-        let mut r = BufReader::new(stream);
+    fn read_loop(self: Arc<Self>, id: PeerId, stream: TcpStream, meter: Arc<Meter>) {
+        let mut r = BufReader::new(Counted(stream, &meter.received));
         let magic = crate::params::chain().magic;
         let (mut version, mut verack) = (false, false);
         loop {
@@ -562,13 +638,21 @@ impl Shared {
             };
             match read.map(|(command, payload)| NetMsg::decode(&command, &payload)) {
                 Ok(Ok(msg)) => {
-                    version |= matches!(msg, NetMsg::Version(_));
+                    if let NetMsg::Version(v) = &msg {
+                        version = true;
+                        meter.greeting.get_or_init(|| Greeting {
+                            version: v.version,
+                            agent: plain(&v.user_agent),
+                            height: v.start_height,
+                        });
+                    }
                     verack |= matches!(msg, NetMsg::Verack);
                     if let NetMsg::Headers(hs) = &msg {
                         crate::peerlogic::prove(&self.node, hs);
                     }
                     let mut proto = self.proto.lock().unwrap();
                     let acts = proto.on_message(&self.node, id, msg, Instant::now());
+                    *meter.best_known.lock().unwrap() = proto.best_known(id);
                     self.execute(&proto, acts);
                 }
                 Ok(Err(m)) => {
@@ -685,7 +769,12 @@ impl Shared {
     }
 }
 
-fn write_loop(rx: Receiver<Vec<u8>>, stream: TcpStream, queued: Arc<AtomicUsize>) {
+fn write_loop(
+    rx: Receiver<Vec<u8>>,
+    stream: TcpStream,
+    queued: Arc<AtomicUsize>,
+    meter: Arc<Meter>,
+) {
     let mut w = &stream;
     while let Ok(frame) = rx.recv() {
         let ok = w.write_all(&frame).is_ok();
@@ -693,6 +782,7 @@ fn write_loop(rx: Receiver<Vec<u8>>, stream: TcpStream, queued: Arc<AtomicUsize>
         if !ok {
             break;
         }
+        meter.sent.fetch_add(frame.len() as u64, Ordering::Relaxed);
     }
     let _ = stream.shutdown(Shutdown::Both);
 }
@@ -792,8 +882,41 @@ mod tests {
         assert_eq!(ha.peers(), vec![(hb.local_addr().unwrap(), false)]);
         assert_eq!(hb.peer_count(), 1);
         assert!(hb.peers()[0].1, "pair entrant chez B");
+        let ask = |t: &TestNode| {
+            crate::mining::dispatch_rpc("getpeerinfo", &serde_json::json!([]), &t.node).unwrap()[0]
+                .take()
+        };
+        let (seen, back) = (ask(&a), ask(&b));
+        assert_eq!(seen["subver"], crate::p2p::USER_AGENT);
+        assert_eq!(seen["version"], PROTOCOL_VERSION);
+        assert_eq!(
+            (&seen["startingheight"], &back["startingheight"]),
+            (&30.into(), &0.into())
+        );
+        assert_eq!(
+            (&seen["synced_headers"], &seen["synced_blocks"]),
+            (&30.into(), &30.into())
+        );
+        assert_eq!(
+            (&seen["inbound"], &back["inbound"]),
+            (&false.into(), &true.into())
+        );
+        let now = crate::consensus::now() as u64;
+        assert!((now - 20..=now).contains(&seen["conntime"].as_u64().unwrap()));
+        // 30 blocs sont passés de B vers A ; ce que l'un a reçu, l'autre l'a envoyé.
+        assert!(seen["bytesrecv"].as_u64().unwrap() > 30 * 200, "{seen}");
+        wait_until("mêmes octets", Duration::from_secs(5), || {
+            let (x, y) = (ask(&a), ask(&b));
+            x["bytesrecv"] == y["bytessent"] && y["bytesrecv"] == x["bytessent"]
+        });
         ha.stop();
         hb.stop();
+    }
+
+    #[test]
+    fn peer_names_are_safe_to_print() {
+        assert_eq!(plain("/BDLXS:1.5.1/ (x_y)"), "/BDLXS:1.5.1/ (x_y)");
+        assert_eq!(plain("/a\x1b[31m\n\"é<b>/"), "/a31mb/");
     }
 
     /// Un DNS détourné ne doit donner ni confiance, ni nœud « de la maison ».

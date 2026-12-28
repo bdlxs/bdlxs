@@ -86,6 +86,8 @@ pub struct LocalNode {
     pub sync_watch: Option<(Hash256, Instant)>,
     /// Pairs connectés, pour le RPC ; `None` sans réseau.
     pub peer_view: Option<crate::net::PeerView>,
+    /// Démarrage du nœud.
+    pub started: Instant,
     /// Exigé par les commandes RPC sensibles, refusées sans lui (voir `rpcauth`).
     pub rpc_password: Option<String>,
     /// Statistiques du serveur de minage, pour le RPC.
@@ -730,14 +732,29 @@ pub(crate) fn dispatch_rpc(
         }
         "getpeerinfo" => {
             let view = node.lock().unwrap().peer_view.clone();
-            let peers = view.map(|v| v.peers()).unwrap_or_default();
-            Ok(Value::Array(
-                peers
-                    .into_iter()
-                    .map(|(addr, inbound)| json!({ "addr": addr.to_string(), "inbound": inbound }))
-                    .collect(),
-            ))
+            let peers = view.map(|v| v.details()).unwrap_or_default();
+            // Mêmes noms que Bitcoin Core, pour ses outils. Hauteur inconnue : -1, comme lui.
+            let n = node.lock().unwrap();
+            let height = |h: Option<u32>| h.map_or(-1, i64::from);
+            let show = |p: crate::net::PeerDetails| {
+                let best = p.best_known;
+                json!({
+                    "id": p.id,
+                    "addr": p.addr.to_string(),
+                    "inbound": p.inbound,
+                    "conntime": p.connected,
+                    "bytesrecv": p.received,
+                    "bytessent": p.sent,
+                    "version": p.greeting.as_ref().map_or(0, |g| g.version),
+                    "subver": p.greeting.as_ref().map_or("", |g| &g.agent),
+                    "startingheight": p.greeting.as_ref().map_or(-1, |g| g.height),
+                    "synced_headers": height(best.and_then(|h| n.tree.height_of(&h))),
+                    "synced_blocks": height(best.and_then(|h| n.tree.common_with_active(&h))),
+                })
+            };
+            Ok(Value::Array(peers.into_iter().map(show).collect()))
         }
+        "uptime" => Ok(json!(node.lock().unwrap().started.elapsed().as_secs())),
         "generate" => {
             generate_allowed(params::chain().network)?;
             let count = params_val[0].as_u64().ok_or("nombre de blocs attendu")?;

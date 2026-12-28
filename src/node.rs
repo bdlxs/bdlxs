@@ -94,6 +94,7 @@ pub fn open_node(dir: &Path) -> Result<LocalNode, String> {
         retry_wait: None,
         sync_watch: None,
         peer_view: None,
+        started: std::time::Instant::now(),
         rpc_password: None,
         pool_stats: None,
         cpu_stats: None,
@@ -656,6 +657,9 @@ mod tests {
             dispatch_rpc("getpeerinfo", &json!([]), &node).unwrap(),
             json!([])
         );
+        node.lock().unwrap().started -= std::time::Duration::from_secs(90);
+        let uptime = dispatch_rpc("uptime", &json!([]), &node).unwrap();
+        assert!((90..100).contains(&uptime.as_u64().unwrap()), "{uptime}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

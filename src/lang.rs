@@ -759,6 +759,7 @@ mod tests {
             "Wrong result",
             "RandomX mining has not started yet",
             "Server busy",
+            " .,;-_/:?@()",
             "CPU turn is over, waiting for the next SHA-256d block",
             "cb parse: {e}",
             "unknown method",

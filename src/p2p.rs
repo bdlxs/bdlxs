@@ -16,7 +16,7 @@ pub const MAX_ADDR: usize = 1_000;
 /// Taille maximale d'un locator (comme Bitcoin Core).
 pub const MAX_LOCATOR: usize = 101;
 pub const PROTOCOL_VERSION: i32 = 70016;
-pub const USER_AGENT: &str = "/BDLXS:0.2.0/";
+pub const USER_AGENT: &str = concat!("/BDLXS:", env!("CARGO_PKG_VERSION"), "/");
 /// NODE_NETWORK | NODE_WITNESS : blocs complets, avec témoins.
 pub const SERVICES: u64 = 1 | 8;
 const MAX_USER_AGENT: usize = 256;

@@ -287,6 +287,11 @@ impl Protocol {
         }
     }
 
+    /// Meilleur en-tête que ce pair nous a montré.
+    pub fn best_known(&self, id: PeerId) -> Option<Hash256> {
+        self.peers.get(&id)?.best_known
+    }
+
     /// Nonce de nos messages `version` (détection de connexion à soi-même).
     pub fn nonce(&self) -> u64 {
         self.nonce
