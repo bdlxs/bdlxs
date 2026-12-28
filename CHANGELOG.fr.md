@@ -2,6 +2,11 @@
 
 [English](CHANGELOG.md)
 
+## Prochaine version
+
+- Explorateur : une page par transaction, et `gettransaction TXID`.
+- Site : un onglet Swap.
+
 ## 1.5.2
 
 Mise à jour facultative : les règles de la monnaie ne changent pas. La 1.5.1 suit toujours le réseau.

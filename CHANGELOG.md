@@ -2,6 +2,11 @@
 
 [Français](CHANGELOG.fr.md)
 
+## Next version
+
+- Explorer: a page for each transaction, and `gettransaction TXID`.
+- Website: a Swap tab.
+
 ## 1.5.2
 
 Optional update: the rules of the coin do not change. 1.5.1 keeps following the network.
