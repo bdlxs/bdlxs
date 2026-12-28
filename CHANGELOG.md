@@ -2,6 +2,11 @@
 
 [Français](CHANGELOG.fr.md)
 
+## Next version
+
+- The public starting node is now `node.bdl-pool.com:29650`. The old address, `pool.bdl-pool.com:53933`, no longer
+  answers: with 1.4.0, start a node with `--peer node.bdl-pool.com:29650`. The desktop wallet already knows it.
+
 ## 1.4.0
 
 **Required update, before block 10,000 (around 29 December 2026).** The coin rules change at that block. Nodes, pools

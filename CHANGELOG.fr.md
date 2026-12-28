@@ -2,6 +2,12 @@
 
 [English](CHANGELOG.md)
 
+## Prochaine version
+
+- Le nœud public de départ est maintenant `node.bdl-pool.com:29650`. L'ancienne adresse, `pool.bdl-pool.com:53933`, ne
+  répond plus : avec la 1.4.0, lancez un nœud avec `--peer node.bdl-pool.com:29650`. La fenêtre du portefeuille la
+  connaît déjà.
+
 ## 1.4.0
 
 **Mise à jour obligatoire avant le bloc 10 000 (vers le 29 décembre 2026).** Les règles de la monnaie changent à ce

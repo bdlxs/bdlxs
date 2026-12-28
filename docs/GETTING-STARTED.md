@@ -42,8 +42,8 @@ In **Receive**, create an address and copy it. In your miner (a Bitaxe, for exam
 
 | | |
 |---|---|
-| Server | `pool.bdl-pool.com` |
-| Port | `53933` |
+| Server | `mine.bdl-pool.com` |
+| Port | `36757` |
 | Username | `YOUR_BXL_ADDRESS.bitaxe` |
 | Password | `x` |
 
@@ -59,7 +59,7 @@ To help the network more, leave a node running all the time and let others reach
 `bdlxs-node-linux.tar.gz` on the release page (`bdlxs-node-windows.exe` for Windows), does this without a window:
 
 ```sh
-./monnaie --node --listen 0.0.0.0:39735 --peer pool.bdl-pool.com:53933
+./monnaie --node --listen 0.0.0.0:39735 --peer node.bdl-pool.com:29650
 ```
 
 Then forward TCP port **39735** in your router to that computer. **Never forward port 39736**: it controls the node.
