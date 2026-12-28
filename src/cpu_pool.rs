@@ -28,6 +28,13 @@ use std::time::{Duration, Instant};
 /// Vérifier une part prend 20 ms : peu de mineurs, et peu de parts chacun.
 const MAX_MINERS: usize = 64;
 const MAX_PER_IP: usize = 5;
+/// Mineurs venus par un relais, tous vus à l'adresse de cette machine. Les autres gardent des places.
+const MAX_RELAYED: usize = 48;
+/// Sans part acceptée depuis ce délai, un mineur laisse sa place : être connecté ne suffit pas.
+const IDLE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 600 });
+/// Messages au plus par période ; au-delà, le mineur est coupé.
+const MAX_MESSAGES: u32 = 200;
+const MESSAGE_PERIOD: Duration = Duration::from_secs(10);
 /// Calculs par part : au départ, et au moins.
 const START_DIFFICULTY: u64 = 10_000;
 const MIN_DIFFICULTY: u64 = 1_000;
@@ -389,7 +396,7 @@ pub fn start(node: &Arc<Mutex<LocalNode>>, cfg: CpuPoolConfig) -> std::io::Resul
             let ip = peer.ip().to_canonical();
             // Derrière un relais, tous les mineurs ont l'adresse de cette machine.
             let here = if ip.is_loopback() {
-                MAX_MINERS
+                MAX_RELAYED
             } else {
                 MAX_PER_IP
             };
@@ -422,11 +429,19 @@ fn serve(
     let mut reader = BufReader::new(stream);
     let start = Instant::now();
     let mut logged = false;
+    let mut leave_at = start + LOGIN_TIMEOUT;
+    let (mut period, mut messages) = (start, 0);
     loop {
-        let deadline = (!logged).then(|| start + LOGIN_TIMEOUT);
-        let Some(line) = read_line_before(&mut reader, deadline)? else {
+        let Some(line) = read_line_before(&mut reader, Some(leave_at))? else {
             return Ok(());
         };
+        if period.elapsed() >= MESSAGE_PERIOD {
+            (period, messages) = (Instant::now(), 0);
+        }
+        messages += 1;
+        if messages > MAX_MESSAGES {
+            return Ok(());
+        }
         let Ok(req) = serde_json::from_str::<Value>(line.trim()) else {
             return Ok(());
         };
@@ -469,6 +484,7 @@ fn serve(
                     }));
                 };
                 logged = true;
+                leave_at = Instant::now() + IDLE;
                 reply(Ok(
                     json!({ "id": id.to_string(), "job": job, "status": "OK",
                     "extensions": ["algo", "keepalive"] }),
@@ -492,6 +508,7 @@ fn serve(
                     );
                 match done {
                     Ok(claim) => {
+                        leave_at = Instant::now() + IDLE;
                         let found = pool.lock().unwrap().accept(id, &claim);
                         if let Some((block, height, name)) = found {
                             let sent = pool.lock().unwrap().source.submit_block(&block);
@@ -698,6 +715,42 @@ mod tests {
         BufReader::new(far).read_line(&mut line).unwrap();
         assert!(line.contains("has not started yet"), "{line}");
         drop(node);
+    }
+
+    #[test]
+    fn a_place_is_for_those_who_mine() {
+        let (_node, mut p) = pool("idle");
+        p.poll().unwrap();
+        let p = Mutex::new(p);
+        let connect = || {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let far = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            let near = l.accept().unwrap().0;
+            (far, Outbox::start(near.try_clone().unwrap()).unwrap(), near)
+        };
+        let login = json!({ "id": 1, "method": "login", "params": { "login": address() } });
+        let alive = json!({ "id": 2, "method": "keepalived", "params": {} });
+        // Dire qu'on est là ne suffit pas à garder sa place.
+        let (mut far, writer, near) = connect();
+        far.write_all(format!("{login}\n").as_bytes()).unwrap();
+        let line = format!("{alive}\n");
+        let talk = std::thread::spawn(move || {
+            for _ in 0..30 {
+                std::thread::sleep(Duration::from_millis(100));
+                let _ = far.write_all(line.as_bytes());
+            }
+        });
+        let began = Instant::now();
+        assert!(serve(near, &writer, &p, 1).is_err());
+        assert!(began.elapsed() < Duration::from_millis(2_500));
+        talk.join().unwrap();
+        // Ni en envoyer sans fin.
+        let (mut far, writer, near) = connect();
+        let flood = format!("{login}\n") + &format!("{alive}\n").repeat(400);
+        far.write_all(flood.as_bytes()).unwrap();
+        let began = Instant::now();
+        let _ = serve(near, &writer, &p, 2);
+        assert!(began.elapsed() < Duration::from_millis(900));
     }
 
     #[test]
