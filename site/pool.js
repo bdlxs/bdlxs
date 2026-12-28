@@ -41,8 +41,9 @@ const line = (name, value) => el("tr", [el("th", name, { scope: "row" }), el("td
 const wide = (table) => el("div", table, { class: "wide" });
 
 // Où en est la récompense d'un bloc : elle se dépense après `maturity` blocs, ou jamais s'il est orphelin.
-function stateBar(height, orphan = false) {
-  const done = Math.max(0, Math.min(maturity, tip - height + 1));
+const stateBar = (height, orphan = false) => progressBar(tip - height + 1, maturity, orphan);
+function progressBar(confirmations, maturity, orphan) {
+  const done = Math.max(0, Math.min(maturity, confirmations));
   const ready = done >= maturity;
   const kind = orphan ? "orphan" : ready ? "ready" : "growing";
   const text = orphan ? t("Orphelin", "Orphaned") : ready ? t("Mature", "Mature") : `Maturation ${done}/${maturity}`;
@@ -403,6 +404,61 @@ async function showMiner(address) {
   return parts;
 }
 
+// Ce que les pools partagées ont payé à une adresse, et ce qu'elles lui doivent dans le prochain bloc.
+let rewardsOf = "";
+async function loadRewards() {
+  const address = rewardsOf;
+  if (!address) return $("rewards").replaceChildren();
+  let parts;
+  try {
+    const r = await fetch(`api/v1/rewards/${encodeURIComponent(address)}`);
+    if (r.status === 404) throw new Error(t("Cette adresse n'est pas reconnue. Vérifiez-la, sans le nom de la machine.", "This address is not recognised. Check it, without the machine name."));
+    if (!r.ok) throw new Error(t("La pool est occupée. Réessayez dans une minute.", "The pool is busy. Try again in a minute."));
+    parts = showRewards(await r.json());
+  } catch (e) {
+    parts = [el("p", e instanceof TypeError ? t("La pool ne répond pas.", "The pool is not responding.") : e.message)];
+  }
+  // Une autre adresse a pu être demandée entre-temps.
+  if (address === rewardsOf) $("rewards").replaceChildren(...parts);
+}
+
+function showRewards({ pools, unavailable }) {
+  const parts = pools.flatMap((p) => {
+    const money = (v) => `${number(v, 8)} ${p.coin}`;
+    const facts = el("dl", [
+      [t("Reçu, utilisable", "Received, spendable"), money(p.paid)],
+      [t("Reçu, en maturation", "Received, maturing"), money(p.growing)],
+      [t("Votre part du prochain bloc", "Your part of the next block"), `${number(p.share * 100, 2)} %`],
+      [t("Si la pool trouvait un bloc maintenant", "If the pool found a block now"), money(p.next_payment)],
+      [t("Machines connectées", "Connected machines"), number(p.workers)],
+      [t("Puissance, environ", "Hashrate, roughly"), rate(p.hashrate)],
+    ].map(([k, v]) => el("div", [el("dt", k), el("dd", v)])), { class: "facts" });
+    const out = [el("h3", `${p.coin} · ${p.scheme}`), facts];
+    if (!p.payments.length) {
+      out.push(el("p", t("Pas encore de paiement : il faut que la pool trouve un bloc dans ce mode.", "No payment yet: the pool has to find a block in this mode."), { class: "muted" }));
+      return out;
+    }
+    const head = t(["Bloc", "Heure", "Montant", "État"], ["Block", "Time", "Amount", "Status"]);
+    out.push(wide(el("table", [
+      el("thead", el("tr", head.map((h) => el("th", h, { scope: "col" })))),
+      el("tbody", p.payments.map((b) => row([
+        p.coin === "BXL" && b.state !== "lost" ? blockLink(b.height) : el("span", number(b.height), { title: b.hash }),
+        when(b.time),
+        money(b.amount),
+        progressBar(b.confirmations, p.mature, b.state === "lost"),
+      ]))),
+    ])));
+    if (p.count > p.payments.length) out.push(el("p", t(`Les ${p.payments.length} derniers paiements sur ${number(p.count)}.`, `Last ${p.payments.length} payments of ${number(p.count)}.`), { class: "muted" }));
+    return out;
+  });
+  if (!pools.length && !unavailable.length) {
+    parts.push(el("p", t("Cette adresse n'a rien miné en PPLNS ou en PROP. En solo, vos blocs sont dans « Blocs ».", "This address has not mined in PPLNS or PROP. For solo mining, see “Blocks”.")));
+  }
+  if (unavailable.length) parts.push(el("p", t(`Ne répond pas pour le moment : ${unavailable.join(", ")}.`, `Not responding at the moment: ${unavailable.join(", ")}.`), { class: "muted" }));
+  if (pools.length) parts.push(el("p", t("Chaque bloc paie directement votre adresse. La pool ne garde pas votre argent.", "Each block pays your address directly. The pool never holds your money."), { class: "muted" }));
+  return parts;
+}
+
 let turn = 0;
 let shown = null;
 async function route() {
@@ -427,6 +483,12 @@ async function route() {
       $("mining-coin").value = id;
       showMining();
     }
+    rewardsOf = view === "recompenses" ? id || "" : "";
+    if (view === "recompenses") {
+      if (id) $("rewards-address").value = id;
+      $("rewards").replaceChildren(...(id ? [el("p", t("Chargement…", "Loading…"))] : []));
+      loadRewards();
+    }
     // Changer de monnaie ne fait pas remonter en haut de la page.
     if (view === "reseau" && id && shown === null) $("reseau").scrollIntoView();
     else if (view !== "reseau" || shown !== view) scrollTo(0, 0);
@@ -449,6 +511,7 @@ async function route() {
 
 async function refresh() {
   loadCoins();
+  if (rewardsOf) loadRewards();
   try {
     await loadStatus();
     const latest = await api("blocks");
@@ -467,6 +530,11 @@ $("search").addEventListener("submit", (e) => {
   if (!w) return;
   const isBlock = /^\d+$/.test(w) || /^[0-9a-f]{64}$/i.test(w);
   location.hash = `${isBlock ? "bloc" : "mineur"}/${encodeURIComponent(w)}`;
+});
+$("rewards-search").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const address = $("rewards-address").value.trim().split(".")[0];
+  if (address) location.hash = `recompenses/${encodeURIComponent(address)}`;
 });
 $("older").addEventListener("click", async () => {
   if (!oldest) return;
