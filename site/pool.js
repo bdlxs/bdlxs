@@ -67,12 +67,21 @@ function showMining() {
   const coin = $("mining-coin").value;
   const merged = coin === "BTC_NMC";
   const label = merged ? "BTC + NMC" : coin;
-  const server = servers[coin];
+  const names = { SOLO: "Solo", PPLNS: "PPLNS", PROP: "PROP" };
+  const schemes = Object.keys(names).filter((m) => servers[m === "SOLO" ? coin : `${coin}_${m}`]?.stratum);
+  const scheme = schemes.includes($("mining-mode").value) ? $("mining-mode").value : schemes[0] ?? "SOLO";
+  // Refaire la liste refermerait le menu ouvert.
+  if ([...$("mining-mode").options].map((o) => o.value).join() !== schemes.join()) {
+    $("mining-mode").replaceChildren(...schemes.map((m) => el("option", names[m], { value: m })));
+    $("mining-mode").value = scheme;
+  }
+  $("mode-choice").hidden = schemes.length < 2;
+  const server = servers[scheme === "SOLO" ? coin : `${coin}_${scheme}`];
   const ready = Boolean(server?.stratum);
   $("mining-config").hidden = !ready;
   $("bxl-wallet").hidden = !ready || coin !== "BXL";
   $("mining-status").textContent = ready
-    ? t("Solo · SHA-256d", "Solo · SHA-256d")
+    ? `${names[scheme]} · SHA-256d`
     : t(`Minage ${label} indisponible pour le moment.`, `${label} mining is currently unavailable.`);
   $("stratum").textContent = ready ? "stratum+tcp://" + server.stratum : "";
   const address = merged
@@ -81,6 +90,16 @@ function showMining() {
   const prefix = { BCH: "bitcoincash:", XEC: "ecash:" }[coin] || "";
   $("worker-example").textContent = ready ? prefix + address + t(".salon", ".garage") : "";
   $("solo-fee").textContent = ready ? number(server.fee) + " %" : "";
+  if (scheme !== "SOLO") {
+    const share = scheme === "PPLNS"
+      ? t("selon les derniers calculs de chacun, sur une durée d'environ deux blocs", "by everyone's latest shares, over about two blocks of work")
+      : t("selon les calculs de chacun depuis le bloc précédent", "by everyone's shares since the previous block");
+    $("mining-help").textContent = t(
+      `Dès que la pool trouve un bloc, ${100 - server.fee} % de la récompense est partagée entre les mineurs, ${share}. Le bloc paie directement votre adresse ${coin}. Un bloc ne peut payer qu'une vingtaine de mineurs : ${scheme === "PPLNS" ? "les plus petites parts peuvent ne pas être payées" : "les autres gardent leurs calculs pour le bloc suivant"}.`,
+      `When the pool finds a block, ${100 - server.fee}% of the reward is split between miners, ${share}. The block pays your ${coin} address directly. A block can only pay about twenty miners: ${scheme === "PPLNS" ? "the smallest shares may go unpaid" : "the others keep their shares for the next block"}.`,
+    );
+    return;
+  }
   if (coin === "XEC" && ready) {
     $("mining-help").textContent = t(
       "Utilisez une adresse ecash: complète. Les 2 % sont prélevés sur la part du mineur après les paiements obligatoires du réseau.",
@@ -101,6 +120,7 @@ function showMining() {
   ) : "";
 }
 $("mining-coin").addEventListener("change", showMining);
+$("mining-mode").addEventListener("change", showMining);
 
 const showFacts = (id, list) => $(id).replaceChildren(...list.map(([k, v]) => el("div", [el("dt", k), el("dd", v)])));
 

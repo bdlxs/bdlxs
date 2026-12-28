@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>BDLXS, a small coin to mine at home</title>
-<meta name="description" content="BDLXS (BXL): wallet, solo mining, network status and block explorer.">
+<meta name="description" content="BDLXS (BXL): wallet, mining pool, network status and block explorer.">
 <link rel="icon" href="/bdlxs.png">
 <link rel="preload" href="/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
@@ -86,12 +86,16 @@
 <option value="PPC">Peercoin · PPC</option>
 <option value="LCC">Litecoin Cash · LCC</option>
 </select>
+<div id="mode-choice" hidden>
+<label for="mining-mode"><span lang="fr">Mode de paiement</span><span lang="en">Payout mode</span></label>
+<select id="mining-mode"></select>
+</div>
 <p id="mining-status" role="status"></p>
 <dl class="keys" id="mining-config" hidden>
 <div><dt><span lang="fr">Serveur</span><span lang="en">Server</span></dt><dd id="stratum"></dd></div>
 <div><dt><span lang="fr">Utilisateur</span><span lang="en">Username</span></dt><dd id="worker-example"></dd></div>
 <div><dt><span lang="fr">Mot de passe</span><span lang="en">Password</span></dt><dd>x</dd></div>
-<div><dt><span lang="fr">Commission solo</span><span lang="en">Solo pool fee</span></dt><dd id="solo-fee"></dd></div>
+<div><dt><span lang="fr">Commission</span><span lang="en">Pool fee</span></dt><dd id="solo-fee"></dd></div>
 </dl>
 <p id="mining-help"></p>
 <p id="bxl-wallet"><span lang="fr">Créez une adresse BXL dans le <a href="#telecharger">portefeuille</a>.</span><span lang="en">Create a BXL address in the <a href="#telecharger">wallet</a>.</span></p>

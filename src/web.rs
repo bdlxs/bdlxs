@@ -589,7 +589,17 @@ fn serve(site: &Site, s: &mut TcpStream) -> io::Result<()> {
 /// Node RPC addresses and credentials never enter the response.
 fn mining_servers() -> Value {
     let mut servers = json!({});
-    for symbol in ["BTC", "BTC_NMC", "BCH", "XEC", "DGB", "PPC", "LCC"] {
+    for symbol in [
+        "BXL_PPLNS",
+        "BXL_PROP",
+        "BTC",
+        "BTC_NMC",
+        "BCH",
+        "XEC",
+        "DGB",
+        "PPC",
+        "LCC",
+    ] {
         let Ok(endpoint) = std::env::var(format!("BDL_{symbol}_STRATUM")) else {
             continue;
         };

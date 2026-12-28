@@ -97,7 +97,7 @@ def main():
         fee = 2 if "--fee" in sys.argv else 0
         if fee:
             env["BDL_POOL_FEE_ADDRESS"] = house
-        web_env = dict(env, BDL_BTC_STRATUM="btc.example:3334",
+        web_env = dict(env, BDL_BXL_PPLNS_STRATUM="shared.example:3341", BDL_BTC_STRATUM="btc.example:3334",
                        BDL_BTC_NMC_STRATUM="merged.example:3338",
                        BDL_PPC_STRATUM="invalid@host:3335", BDL_LCC_STRATUM="host:0")
         procs.append(subprocess.Popen([*node, "--stratum-relay", f"127.0.0.1:{public}"], env=env,
@@ -127,6 +127,7 @@ def main():
         b = api("block/35")
         assert s["fee"] == fee
         assert s["mining_servers"] == {
+            "BXL_PPLNS": {"stratum": "shared.example:3341", "fee": 2},
             "BTC": {"stratum": "btc.example:3334", "fee": 2},
             "BTC_NMC": {"stratum": "merged.example:3338", "fee": 2},
         }
