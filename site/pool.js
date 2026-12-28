@@ -18,7 +18,7 @@ const when = (t) => new Date(t * 1000).toLocaleString(locale());
 const short = (s) => (s.length > 24 ? `${s.slice(0, 12)}…${s.slice(-8)}` : s);
 
 function rate(h) {
-  const units = ["H/s", "kH/s", "MH/s", "GH/s", "TH/s", "PH/s", "EH/s"];
+  const units = ["H/s", "kH/s", "MH/s", "GH/s", "TH/s", "PH/s", "EH/s", "ZH/s"];
   let i = 0;
   while (h >= 1000 && i < units.length - 1) {
     h /= 1000;
@@ -102,6 +102,8 @@ function showMining() {
 }
 $("mining-coin").addEventListener("change", showMining);
 
+const showFacts = (id, list) => $(id).replaceChildren(...list.map(([k, v]) => el("div", [el("dt", k), el("dd", v)])));
+
 async function loadStatus() {
   let s;
   try {
@@ -127,9 +129,8 @@ async function loadStatus() {
     [t("Mineurs connectés", "Connected miners"), number(s.pool.miners)],
     [t("Puissance, environ", "Hashrate, roughly"), rate(s.pool.hashrate)],
   ];
-  const show = (id, list) => $(id).replaceChildren(...list.map(([k, v]) => el("div", [el("dt", k), el("dd", v)])));
-  show("facts", facts);
-  show("poolfacts", pool);
+  showFacts("facts", facts);
+  showFacts("poolfacts", pool);
   $("change").hidden = n.height >= 23_000;
   $("undone").hidden = !n.undone;
   if (n.undone) {
@@ -145,17 +146,91 @@ async function loadStatus() {
 }
 
 // Une barre par bloc, haute comme le temps écoulé depuis le précédent (le plus long : pleine hauteur).
-function showRhythm(list) {
+function showRhythm(list, id = "rhythm") {
   const times = list.slice(0, -1).map((b, i) => Math.max(0, b.time - list[i + 1].time));
   const longest = Math.max(1, ...times);
   const bars = times.map((took, i) => {
     const b = list[i];
     const text = t(`Bloc ${number(b.height)} : ${duration(took)}`, `Block ${number(b.height)}: ${duration(took)}`);
-    const bar = el("a", [], { href: `#bloc/${b.height}`, title: text, "aria-label": text });
+    // Seuls les blocs BXL ont leur page ici.
+    const bar = id === "rhythm"
+      ? el("a", [], { href: `#bloc/${b.height}`, title: text, "aria-label": text })
+      : el("span", [], { title: text, role: "img", "aria-label": text });
     bar.style.setProperty("--h", `${(took / longest) * 100}%`);
     return bar;
   });
-  $("rhythm").replaceChildren(...bars.reverse());
+  $(id).replaceChildren(...bars.reverse());
+}
+
+// Le tableau de bord des autres monnaies : ouvertes, ou en cours de synchronisation.
+let coin = "BXL";
+let others = null;
+const coinTab = (code) => $("coins").querySelector(`[data-coin="${code}"]`);
+
+// Au-delà du milliard, un nombre entier ne se lit plus.
+function large(n) {
+  if (n < 1e9) return number(n, n < 100 ? 2 : 0);
+  const [size, unit] = n < 1e12 ? [1e9, t("milliards", "billion")] : [1e12, t("billions", "trillion")];
+  return `${number(n / size, 2)} ${unit}`;
+}
+
+function showCoin() {
+  $("board-bxl").hidden = coin !== "BXL";
+  $("board-coin").hidden = coin === "BXL";
+  for (const a of $("coins").children) a.toggleAttribute("aria-current", a.dataset.coin === coin);
+  if (coin === "BXL") return;
+  const name = coinTab(coin).title;
+  $("coin-name").textContent = `${name} (${coin})`;
+  const c = others?.find((o) => o.coin === coin);
+  const live = c?.state === "open" || c?.state === "ready";
+  $("coin-figures").hidden = !live;
+  $("coin-progress").hidden = c?.state !== "syncing";
+  if (!live) {
+    const percent = c?.state === "syncing" ? number(Math.floor(c.progress * 1000) / 10, 1) : "";
+    if (c?.state === "syncing") $("coin-progress").style.setProperty("--w", `${c.progress * 100}%`);
+    $("coin-state").textContent = {
+      syncing: t(
+        `Bientôt sur la pool. Le nœud ${name} se synchronise : ${percent} %, bloc ${number(c?.height ?? 0)}.`,
+        `Coming soon to the pool. The ${name} node is syncing: ${percent}%, block ${number(c?.height ?? 0)}.`,
+      ),
+      waiting: t(
+        `Bientôt sur la pool. Le nœud ${name} se synchronisera après les monnaies précédentes.`,
+        `Coming soon to the pool. The ${name} node will sync after the coins before it.`,
+      ),
+      down: t(`Le nœud ${name} ne répond pas pour le moment.`, `The ${name} node is not responding at the moment.`),
+    }[c?.state] ?? (others ? t("Chiffres indisponibles pour le moment.", "Figures are unavailable at the moment.") : t("Chargement…", "Loading…"));
+    return;
+  }
+  const open = c.state === "open";
+  $("coin-state").textContent = `${t("Dernier bloc :", "Last block:")} ${when(c.blocks[0].time)}`
+    + (open ? "" : t(". Nœud synchronisé, minage bientôt ouvert.", ". Node synced, mining opens soon."));
+  showRhythm(c.blocks, "coin-rhythm");
+  const facts = [[t("Bloc actuel", "Current block"), number(c.height)]];
+  if (open) {
+    facts.push([t("Difficulté", "Difficulty"), large(c.network.difficulty)]);
+    if (c.network.hashrate) facts.push([t("Puissance du réseau, environ", "Network hashrate, roughly"), rate(c.network.hashrate)]);
+  }
+  facts.push([t("Temps moyen d'un bloc", "Average block time"), duration(c.spacing)]);
+  if (open) facts.push([t("Récompense, hors frais", "Reward, without fees"), `${number(c.network.block_reward, 8)} ${coin}`]);
+  showFacts("coin-facts", facts);
+  $("coin-pool").hidden = $("coin-mine").hidden = !open;
+  if (!open) return;
+  showFacts("coin-poolfacts", [
+    [t("Mineurs connectés", "Connected miners"), number(c.pool.workers)],
+    [t("Puissance, environ", "Hashrate, roughly"), rate(c.pool.hashrate)],
+    [t("Blocs trouvés", "Blocks found"), number(c.pool.blocks_found)],
+  ]);
+  $("coin-link").textContent = t(`Miner ${name}`, `Mine ${name}`);
+  $("coin-link").href = `#miner/${coin === "NMC" ? "BTC_NMC" : coin}`;
+}
+
+async function loadCoins() {
+  try {
+    others = (await api("coins")).coins;
+  } catch {
+    others = [];
+  }
+  showCoin();
 }
 
 function showBlocks(list, append) {
@@ -241,6 +316,7 @@ async function showMiner(address) {
 }
 
 let turn = 0;
+let shown = null;
 async function route() {
   const mine = ++turn;
   const [kind, id] = decodeURIComponent(location.hash.slice(1)).split("/");
@@ -255,9 +331,21 @@ async function route() {
     for (const p of parts) p.hidden = p.id !== view;
     document.body.classList.toggle("reading", view !== "reseau");
     for (const a of document.querySelectorAll(".top nav a")) a.toggleAttribute("aria-current", a.getAttribute("href") === `#${view}`);
-    scrollTo(0, 0);
+    if (view === "reseau") {
+      coin = /^[A-Z]{3}$/.test(id) && coinTab(id) ? id : "BXL";
+      showCoin();
+    }
+    if (view === "miner" && [...$("mining-coin").options].some((o) => o.value === id)) {
+      $("mining-coin").value = id;
+      showMining();
+    }
+    // Changer de monnaie ne fait pas remonter en haut de la page.
+    if (view === "reseau" && id && shown === null) $("reseau").scrollIntoView();
+    else if (view !== "reseau" || shown !== view) scrollTo(0, 0);
+    shown = view;
     return;
   }
+  shown = kind;
   for (const a of document.querySelectorAll(".top nav a")) a.removeAttribute("aria-current");
   scrollTo(0, 0);
   $("detail").replaceChildren(el("p", t("Chargement…", "Loading…")));
@@ -272,6 +360,7 @@ async function route() {
 }
 
 async function refresh() {
+  loadCoins();
   try {
     await loadStatus();
     const latest = await api("blocks");

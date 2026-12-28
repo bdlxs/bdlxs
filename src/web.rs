@@ -48,6 +48,7 @@ const FONT: &[u8] = include_bytes!("../site/dm-sans.woff2");
 const NIGHT: &str = include_str!("../site/lac-nuit.svg");
 const DAY: &str = include_str!("../site/lac-jour.svg");
 const BADGE: &str = include_str!("../site/miningboard.svg");
+const STATS_LOGO: &[u8] = include_bytes!("../site/coinminerstats.png");
 const STYLE: &str = include_str!("../site/style.css");
 const UI: &str = include_str!("../site/ui.js");
 const SCRIPT: &str = include_str!("../site/pool.js");
@@ -224,6 +225,7 @@ impl Site {
             "/lac-nuit.svg" => return reply("200 OK", "image/svg+xml", NIGHT),
             "/lac-jour.svg" => return reply("200 OK", "image/svg+xml", DAY),
             "/miningboard.svg" => return reply("200 OK", "image/svg+xml", BADGE),
+            "/coinminerstats.png" => return reply("200 OK", "image/png", STATS_LOGO),
             "/style.css" => return reply("200 OK", "text/css; charset=utf-8", STYLE),
             "/ui.js" => return reply("200 OK", "text/javascript; charset=utf-8", UI),
             "/pool.js" => return reply("200 OK", "text/javascript; charset=utf-8", SCRIPT),

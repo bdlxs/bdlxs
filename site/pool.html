@@ -36,6 +36,8 @@
 <div id="home">
 <section class="part" id="reseau">
 <h2><span lang="fr">Le réseau en ce moment</span><span lang="en">The network right now</span></h2>
+<nav class="coins" id="coins" aria-label="Coins"><a href="#reseau" data-coin="BXL" title="BDLXS">BXL</a><a href="#reseau/BTC" data-coin="BTC" title="Bitcoin">BTC</a><a href="#reseau/NMC" data-coin="NMC" title="Namecoin">NMC</a><a href="#reseau/PPC" data-coin="PPC" title="Peercoin">PPC</a><a href="#reseau/DGB" data-coin="DGB" title="DigiByte">DGB</a><a href="#reseau/BCH" data-coin="BCH" title="Bitcoin Cash">BCH</a><a href="#reseau/XEC" data-coin="XEC" title="eCash">XEC</a></nav>
+<div id="board-bxl">
 <div id="change" class="note"><p lang="fr"><strong>Les règles changent au bloc 10 000, vers le 29 décembre.</strong> 25 BXL par bloc et difficulté de 10 millions au moins. Si vous faites tourner un nœud ou le portefeuille, passez en 1.4.0 avant ce bloc. Rien à changer sur votre mineur.</p><p lang="en"><strong>The rules change at block 10,000, around 29 December.</strong> 25 BXL per block and a difficulty of at least 10 million. If you run a node or the wallet, update to 1.4.0 before that block. Nothing to change on your miner.</p></div>
 <div id="rhythm" class="rhythm"></div>
 <p class="muted" lang="fr">Chaque barre est un bloc, le plus récent à droite. Une barre haute, c'est un bloc qui a traîné.</p>
@@ -46,6 +48,19 @@
 <div class="groups"><div><h3><span lang="fr">Réseau</span><span lang="en">Network</span></h3><dl class="facts" id="facts"></dl></div><div><h3>Pool</h3><dl class="facts" id="poolfacts"></dl></div></div>
 <p class="muted" lang="fr">Un paiement est définitif après 2 h environ. Avant, une attaque du réseau peut encore l'annuler.</p>
 <p class="muted" lang="en">A payment is final after about 2 h. Until then, an attack on the network can still undo it.</p>
+</div>
+<div id="board-coin" hidden>
+<h3 id="coin-name"></h3>
+<p id="coin-state" role="status" class="muted"></p>
+<div class="bar" id="coin-progress" aria-hidden="true" hidden></div>
+<div id="coin-figures" hidden>
+<div id="coin-rhythm" class="rhythm"></div>
+<p class="muted" lang="fr">Chaque barre est un bloc, le plus récent à droite. Une barre haute, c'est un bloc qui a traîné.</p>
+<p class="muted" lang="en">Each bar is a block, with the newest on the right. A tall bar means a slow block.</p>
+<div class="groups"><div><h3><span lang="fr">Réseau</span><span lang="en">Network</span></h3><dl class="facts" id="coin-facts"></dl></div><div id="coin-pool"><h3>Pool</h3><dl class="facts" id="coin-poolfacts"></dl></div></div>
+<p id="coin-mine"><a id="coin-link" href="#miner"></a></p>
+</div>
+</div>
 </section>
 
 <section class="part" id="blocs">
@@ -117,7 +132,7 @@
 </div>
 <div id="detail" hidden></div>
 </main>
-<footer class="in"><a href="/announcement"><span lang="fr">Annonce de lancement</span><span lang="en">Launch announcement</span></a><a href="/legal#license"><span lang="fr">Licence</span><span lang="en">License</span></a><a href="/legal#notice"><span lang="fr">Mentions légales</span><span lang="en">Legal notice</span></a><a href="/legal#privacy"><span lang="fr">Confidentialité</span><span lang="en">Privacy</span></a><a href="mailto:contact@bdl-pool.com">contact@bdl-pool.com</a><a class="x" href="https://x.com/bdlxscoin"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.901 1.153h3.68l-8.04 9.19L24 22.846h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932ZM17.61 20.644h2.039L6.486 3.24H4.298Z" fill="currentColor"/></svg> @bdlxscoin</a><a href="https://github.com/bdlxs/bdlxs">GitHub</a><a href="https://miningboard.com/pools/bdl-pool.com?utm_source=bdl-pool.com&amp;utm_medium=referral&amp;utm_campaign=tracked_on_miningboard" title="Tracked on MiningBoard"><img src="/miningboard.svg" alt="Tracked on MiningBoard" width="149" height="44"></a></footer>
+<footer class="in"><a href="/announcement"><span lang="fr">Annonce de lancement</span><span lang="en">Launch announcement</span></a><a href="/legal#license"><span lang="fr">Licence</span><span lang="en">License</span></a><a href="/legal#notice"><span lang="fr">Mentions légales</span><span lang="en">Legal notice</span></a><a href="/legal#privacy"><span lang="fr">Confidentialité</span><span lang="en">Privacy</span></a><a href="mailto:contact@bdl-pool.com">contact@bdl-pool.com</a><a class="x" href="https://x.com/bdlxscoin"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.901 1.153h3.68l-8.04 9.19L24 22.846h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932ZM17.61 20.644h2.039L6.486 3.24H4.298Z" fill="currentColor"/></svg> @bdlxscoin</a><a href="https://github.com/bdlxs/bdlxs">GitHub</a><span class="badges"><a href="https://miningboard.com/pools/bdl-pool.com?utm_source=bdl-pool.com&amp;utm_medium=referral&amp;utm_campaign=tracked_on_miningboard" title="Tracked on MiningBoard"><img src="/miningboard.svg" alt="Tracked on MiningBoard" width="149" height="44"></a><a class="tracked" href="https://coinminerstats.com/pools/bdl-pool" title="Tracked on CoinMinerStats"><img src="/coinminerstats.png" alt="" width="30" height="30"><span><small>TRACKED ON</small>CoinMinerStats</span></a></span></footer>
 <script src="/pool.js"></script>
 </body>
 </html>

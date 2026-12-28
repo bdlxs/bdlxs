@@ -68,12 +68,20 @@ textarea{background:none;color:inherit;font:inherit;border:1px solid var(--muted
 #sent{list-style:none;padding:0}
 #sent li{padding:.6rem 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 
+/* Le choix de la monnaie du tableau de bord. */
+.coins{display:flex;flex-wrap:wrap;gap:.5rem;margin:1.8rem 0 1.6rem}
+.coins a{border:1px solid var(--line);border-radius:8px;padding:.4rem 1rem;font-weight:600;text-decoration:none}
+.coins a:hover{border-color:var(--accent)}
+.coins a[aria-current]{background:var(--ink);border-color:var(--ink);color:var(--base)}
+#coin-mine{margin-top:1.2rem}
+#coin-progress{--fill:var(--accent);max-width:66ch}
+
 /* Une barre par bloc, haute comme le temps qu'il a pris. */
 .rhythm{display:flex;align-items:flex-end;gap:5px;height:11rem;margin-top:2.6rem;border-bottom:1px solid var(--muted)}
-.rhythm a{flex:1;display:flex;align-items:flex-end;height:100%}
-.rhythm a::before{content:"";width:100%;height:var(--h);min-height:3px;background:var(--accent);border-radius:3px 3px 0 0}
-.rhythm a:hover::before{background:var(--ink)}
-.rhythm+p{margin-top:.8rem;font-size:.95rem}
+.rhythm>*{flex:1;display:flex;align-items:flex-end;height:100%}
+.rhythm>*::before{content:"";width:100%;height:var(--h);min-height:3px;background:var(--accent);border-radius:3px 3px 0 0}
+.rhythm>*:hover::before{background:var(--ink)}
+.rhythm+p,.rhythm+p+p[lang]{margin-top:.8rem;font-size:.95rem}
 .facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(12rem,1fr));gap:1.8rem 2rem;margin:2.6rem 0 0}
 .facts dd{font-size:1.5rem;letter-spacing:-.02em}
 .facts~.muted,#freshwhy{margin-top:1.4rem}
@@ -109,6 +117,13 @@ th{color:var(--muted);font-weight:400}
 .formula{padding:.9rem 0 .9rem 1.2rem;border-left:3px solid var(--accent)}
 .toc ul{list-style:none;margin:2rem 0 0;padding:0;columns:2}
 footer{padding-block:2.5rem 3rem;color:var(--muted);display:flex;flex-wrap:wrap;gap:.5rem 2rem;justify-content:space-between}
+
+/* Au format du badge de MiningBoard. */
+.badges{display:flex;flex-wrap:wrap;gap:.6rem;flex-basis:100%;margin-top:.6rem}
+.badges img{display:block}
+.tracked{display:inline-flex;align-items:center;gap:.5rem;height:44px;padding:0 .7rem 0 .45rem;border:1px solid #30363d;border-radius:10px;background:#161b22;color:#e6edf3;font-size:.95rem;font-weight:700;line-height:1.15;text-decoration:none}
+.tracked:hover{color:#e6edf3}
+.tracked small{display:block;font-size:.55rem;font-weight:500;letter-spacing:.04em;color:#8b949e}
 
 @media (max-width:48rem){
 .split{grid-template-columns:1fr}
