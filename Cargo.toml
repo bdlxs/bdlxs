@@ -19,6 +19,10 @@ hmac = "0.12"
 bip39 = { version = "2.2.2", default-features = false, features = ["alloc", "zeroize"] }
 rpassword = "7.5.5"
 
+# Bibliothèque C++ (CMake) : absente du portefeuille du navigateur.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+randomx-rs = "=1.6.0"
+
 [target.'cfg(windows)'.dependencies]
 getrandom = "0.4"
 

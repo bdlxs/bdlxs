@@ -258,6 +258,10 @@ pub trait HeaderHistory {
     {
         crate::consensus::find_slow_anchor(self, activation, slow)
     }
+    /// Hash du bloc `height` de cette branche, graine RandomX (voir `randomx::seed_height`).
+    fn seed(&mut self, height: u32) -> Option<Hash256> {
+        self.header_at(height).map(|h| h.hash())
+    }
     fn median_time_past(&mut self, height: u32) -> u32 {
         let count = (height + 1).min(11);
         let mut times = Vec::with_capacity(count as usize);

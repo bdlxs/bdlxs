@@ -1,5 +1,6 @@
 //! Réponses du RPC pour l'explorateur de blocs : chaîne active seulement.
 
+use crate::consensus::{algo, Algo};
 use crate::block::Block;
 use crate::header::{hex_to_internal, internal_to_hex};
 use crate::mining::LocalNode;
@@ -100,21 +101,33 @@ pub fn network(n: &mut LocalNode) -> Result<Value, String> {
     let last = header_at(&mut n.headers, tip)?;
     let first = tip.saturating_sub(WINDOW);
     let (mut work, mut spacing) = (0.0, None);
+    // RandomX compte à part : ses calculs ne se comparent pas à ceux de SHA-256d.
+    let (mut cpu_work, mut cpu_blocks, mut cpu_bits, mut sha_bits) = (0.0, 0, None, last.bits);
     if first < tip {
         for h in first + 1..=tip {
-            work += network_difficulty(header_at(&mut n.headers, h)?.bits) * 4_294_967_296.0;
+            let header = header_at(&mut n.headers, h)?;
+            let hashes = network_difficulty(header.bits) * 4_294_967_296.0;
+            if algo(h, header.version) == Some(Algo::RandomX) {
+                cpu_work += hashes;
+                cpu_blocks += 1;
+                cpu_bits = Some(header.bits);
+            } else {
+                work += hashes;
+                sha_bits = header.bits;
+            }
         }
         let took = last
             .time
             .saturating_sub(header_at(&mut n.headers, first)?.time)
             .max(1);
         work /= took as f64;
+        cpu_work /= took as f64;
         spacing = Some(took as f64 / (tip - first) as f64);
     }
-    Ok(json!({
+    let mut out = json!({
         "chain": crate::params::chain().network.name(),
         "height": tip, "hash": internal_to_hex(&last.hash()), "time": last.time,
-        "difficulty": network_difficulty(last.bits), "hashrate": work, "spacing": spacing,
+        "difficulty": network_difficulty(sha_bits), "hashrate": work, "spacing": spacing,
         "reward": crate::params::block_subsidy(tip + 1), "supply": crate::params::supply(tip),
         "maturity": crate::params::coinbase_maturity(tip + 1),
         "block_time": crate::params::pace(tip + 1).spacing,
@@ -122,7 +135,15 @@ pub fn network(n: &mut LocalNode) -> Result<Value, String> {
         "final_height": n.tree.active_final_height(),
         "undone": n.undone.filter(|(_, t)| crate::consensus::now().saturating_sub(*t) < UNDONE_FOR)
             .map(|(blocks, time)| json!({ "blocks": blocks, "time": time })),
-    }))
+    });
+    if crate::params::cpu().is_some_and(|(h, _)| tip + 1 >= h) {
+        // Difficulté en calculs par bloc, et blocs trouvés parmi les derniers
+        out["randomx"] = json!({
+            "difficulty": cpu_bits.map(|b| (network_difficulty(b) * 4_294_967_296.0).round()),
+            "hashrate": cpu_work, "blocks": cpu_blocks, "window": tip - first,
+        });
+    }
+    Ok(out)
 }
 
 /// Retourne un bloc actif complet avec ses témoins SegWit.

@@ -631,6 +631,10 @@ impl Protocol {
                     self.note_too_new(id, h.time, now);
                     break;
                 }
+                Err(HeaderReject::Unverified) => {
+                    eprintln!("bloc RandomX impossible à vérifier : il faut 256 Mio de mémoire libre");
+                    break;
+                }
             }
         }
         let mut acts = Vec::new();
@@ -1253,6 +1257,52 @@ impl Protocol {
     }
 }
 
+/// Calcule d'avance les preuves RandomX d'un lot d'en-têtes, sans tenir aucun verrou : le nœud et les
+/// autres pairs continuent. Les preuves justes sont retenues (`randomx::check`) ; le reste est jugé
+/// ensuite, dans l'ordre, par l'arbre des en-têtes.
+pub fn prove(node: &Mutex<LocalNode>, hs: &[crate::header::BlockHeader]) {
+    use crate::consensus::{algo, Algo};
+    use crate::pow::U256;
+    let Some((_, limit)) = crate::params::cpu() else {
+        return;
+    };
+    let mut todo = Vec::new();
+    {
+        let n = node.lock().unwrap();
+        let Some(parent) = hs.first().map(|h| h.prev_block) else {
+            return;
+        };
+        let Some(below) = n.tree.height_of(&parent) else {
+            return;
+        };
+        let (mut prev, mut hashes) = (parent, Vec::with_capacity(hs.len()));
+        for (height, h) in (below + 1..).zip(hs) {
+            // Une cible trop facile sera refusée : ne rien calculer pour elle.
+            let easy = U256::from_compact(h.bits) > U256::from_compact(limit);
+            if h.prev_block != prev || easy && algo(height, h.version) == Some(Algo::RandomX) {
+                break;
+            }
+            prev = h.hash();
+            hashes.push(prev);
+            if algo(height, h.version) != Some(Algo::RandomX) || n.tree.get(&prev).is_some() {
+                continue;
+            }
+            let seed = crate::randomx::seed_height(height);
+            let seed = match seed.checked_sub(below + 1) {
+                Some(i) => hashes.get(i as usize).copied(),
+                None => n.tree.ancestor(&parent, seed),
+            };
+            let Some(seed) = seed else { break };
+            todo.push((*h, seed));
+        }
+    }
+    for (h, seed) in todo {
+        if crate::randomx::check(&h, &seed) != Ok(true) {
+            return;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1726,6 +1776,68 @@ mod tests {
         }
         let acts = a.proto.on_message(&a.node, 1, NetMsg::Headers(vec![h]), t);
         assert!(acts.contains(&Action::Ban(1, "bad-diffbits")), "{acts:?}");
+    }
+
+    /// Suite de blocs alternés au-dessus du genesis ; les preuves RandomX sont fausses si `lie`.
+    fn alternate(node: &Mutex<LocalNode>, n: u32, lie: bool) -> Vec<BlockHeader> {
+        use crate::consensus::{algo, required_bits_of, Algo};
+        let now = crate::consensus::now();
+        let mut tree = crate::headertree::HeaderTree::new_genesis();
+        let (mut tip, mut out) = (g(), Vec::new());
+        let seed = g();
+        assert_eq!(node.lock().unwrap().tree.best_tip(), seed);
+        for height in 1..=n {
+            let version = if height >= 4 && height % 2 == 0 { 0x2000_0200 } else { 0x2000_0000 };
+            let time = BlockHeader::genesis().time + height * 60;
+            let mut hist = crate::headertree::BranchHistory::new(&tree, tip);
+            let kind = algo(height, version).unwrap();
+            let bits = required_bits_of(&mut hist, height - 1, time, kind).unwrap().0;
+            let mut h = BlockHeader { version, prev_block: tip, merkle_root: [1; 32], time, bits, nonce: 0 };
+            let good = |h: &BlockHeader| match kind {
+                Algo::Sha256d => h.check_pow(),
+                Algo::RandomX => crate::randomx::check(h, &seed).unwrap() != lie,
+            };
+            while !good(&h) {
+                h.nonce += 1;
+            }
+            tip = match lie {
+                true => tree.insert_unchecked(h, crate::headertree::block_work(bits)),
+                false => {
+                    tree.accept_header(h, now).unwrap();
+                    h.hash()
+                }
+            };
+            out.push(h);
+        }
+        out
+    }
+
+    #[test]
+    fn false_randomx_header_bans_after_two_hashes() {
+        params::TEST_CPU.with(|c| c.set(Some((4, 0x207f_ffff))));
+        let mut a = side("badrx", 0);
+        let t = Instant::now();
+        handshake(&mut a, 1, "203.0.113.5:5000", t);
+        let hs = alternate(&a.node, 60, true);
+        let before = crate::randomx::COUNT.with(|c| c.get());
+        prove(&a.node, &hs);
+        let acts = a.proto.on_message(&a.node, 1, NetMsg::Headers(hs), t);
+        assert!(acts.contains(&Action::Ban(1, "high-hash")), "{acts:?}");
+        assert_eq!(crate::randomx::COUNT.with(|c| c.get()) - before, 2);
+    }
+
+    #[test]
+    fn proofs_of_a_batch_are_computed_once() {
+        params::TEST_CPU.with(|c| c.set(Some((4, 0x207f_ffff))));
+        let mut a = side("goodrx", 0);
+        let t = Instant::now();
+        handshake(&mut a, 1, "203.0.113.5:5000", t);
+        let hs = alternate(&a.node, 40, false);
+        prove(&a.node, &hs);
+        let before = crate::randomx::COUNT.with(|c| c.get());
+        a.proto.on_message(&a.node, 1, NetMsg::Headers(hs.clone()), t);
+        assert_eq!(a.node.lock().unwrap().tree.best_tip(), hs[39].hash());
+        assert_eq!(crate::randomx::COUNT.with(|c| c.get()), before);
     }
 
     #[test]

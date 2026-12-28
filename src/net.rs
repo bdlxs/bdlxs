@@ -564,6 +564,9 @@ impl Shared {
                 Ok(Ok(msg)) => {
                     version |= matches!(msg, NetMsg::Version(_));
                     verack |= matches!(msg, NetMsg::Verack);
+                    if let NetMsg::Headers(hs) = &msg {
+                        crate::peerlogic::prove(&self.node, hs);
+                    }
                     let mut proto = self.proto.lock().unwrap();
                     let acts = proto.on_message(&self.node, id, msg, Instant::now());
                     self.execute(&proto, acts);

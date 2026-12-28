@@ -2,11 +2,12 @@
 //! et source locale branchée sur le nœud.
 
 use crate::block::{merkle_root, Block};
-use crate::consensus::{block_reward, required_bits_until};
+use crate::consensus::{block_reward, required_bits_of, Algo};
 use crate::header::{compact_to_target, internal_to_hex, sha256d, Hash256};
 use crate::mempool::Mempool;
 use crate::params;
 use crate::pow::HeaderHistory;
+use crate::randomx;
 use crate::store::HeaderSink;
 use crate::store::{BlockStore, HeaderStore, UndoStore};
 use crate::tx::{OutPoint, Transaction, TxIn, TxOut};
@@ -178,11 +179,36 @@ pub const SYNC_STALL: Duration = Duration::from_secs(120);
 
 pub struct LocalTemplateSource {
     pub node: Arc<Mutex<LocalNode>>,
+    algo: Algo,
 }
+
+/// Le dernier bloc est un bloc RandomX : le suivant ne peut pas en être un.
+pub const CPU_TURN_OVER: &str = "tour des processeurs fini : attente d'un bloc SHA-256d";
 
 impl LocalTemplateSource {
     pub fn new(node: Arc<Mutex<LocalNode>>) -> Self {
-        LocalTemplateSource { node }
+        Self::of(node, Algo::Sha256d)
+    }
+
+    /// Blocs à miner avec cet algorithme.
+    pub fn of(node: Arc<Mutex<LocalNode>>, algo: Algo) -> Self {
+        LocalTemplateSource { node, algo }
+    }
+
+    /// Graine RandomX du bloc `height` de la chaîne active.
+    pub fn seed(&self, height: u32) -> Result<Hash256, String> {
+        let mut n = self.node.lock().unwrap();
+        let seed = n.headers.seed(randomx::seed_height(height));
+        seed.ok_or_else(|| crate::consensus::UNREADABLE.into())
+    }
+}
+
+/// `"randomx"` : les blocs des processeurs. Sinon SHA-256d.
+fn algo_param(v: &Value) -> Result<Algo, String> {
+    match v.as_str() {
+        None | Some("sha256d") => Ok(Algo::Sha256d),
+        Some("randomx") => Ok(Algo::RandomX),
+        Some(_) => Err("algorithme inconnu : sha256d ou randomx".into()),
     }
 }
 
@@ -260,9 +286,18 @@ impl TemplateSource for LocalTemplateSource {
             return Err("dernier bloc daté trop loin devant l'horloge : attente".into());
         }
 
-        let version = params::VERSION_TOP_BITS as i32;
+        let version = params::VERSION_TOP_BITS
+            | match self.algo {
+                Algo::Sha256d => 0,
+                Algo::RandomX => params::VERSION_RANDOMX,
+            };
+        let version = version as i32;
         // Avec le secours (ASERT), `bits` ne vaut que pour une plage d'heures.
-        let (bits, from, until) = required_bits_until(&mut n.headers, prev_h, curtime);
+        let (bits, from, until) = required_bits_of(&mut n.headers, prev_h, curtime, self.algo)
+            .map_err(|e| match e {
+                "randomx-twice" => CPU_TURN_OVER,
+                e => e,
+            })?;
         let target = compact_to_target(bits).ok_or("bits invalide")?;
 
         let selected = n.mempool.select_for_block(
@@ -481,12 +516,19 @@ fn generate(
     node: &Arc<Mutex<LocalNode>>,
     count: u64,
     script: &[u8],
+    algo: Algo,
 ) -> Result<Vec<String>, String> {
-    let mut src = LocalTemplateSource::new(Arc::clone(node));
+    let mut src = LocalTemplateSource::of(Arc::clone(node), algo);
     let mut hashes = Vec::new();
     for _ in 0..count {
-        let mut block = block_from_template(&src.get_block_template()?, script);
-        while !block.header.check_pow() {
+        let tpl = src.get_block_template()?;
+        let seed = src.seed(tpl.height)?;
+        let mut block = block_from_template(&tpl, script);
+        let good = |h: &crate::header::BlockHeader| match algo {
+            Algo::Sha256d => Ok(h.check_pow()),
+            Algo::RandomX => randomx::check(h, &seed),
+        };
+        while !good(&block.header)? {
             block.header.nonce = block.header.nonce.wrapping_add(1);
             if block.header.nonce == 0 {
                 // Tous les nonces essayés : heure et difficulté à jour.
@@ -683,7 +725,7 @@ pub(crate) fn dispatch_rpc(
             }
             let addr = params_val[1].as_str().ok_or("adresse attendue")?;
             let script = crate::address::script_from_address(addr)?;
-            Ok(json!(generate(node, count, &script)?))
+            Ok(json!(generate(node, count, &script, algo_param(&params_val[2])?)?))
         }
         "getmempoolinfo" => {
             let n = node.lock().unwrap();
@@ -691,9 +733,14 @@ pub(crate) fn dispatch_rpc(
                 "minrate": n.mempool.entry_rate() }))
         }
         "getblocktemplate" => {
-            let mut src = LocalTemplateSource::new(Arc::clone(node));
+            let algo = algo_param(&params_val[0]["algorithm"])?;
+            let mut src = LocalTemplateSource::of(Arc::clone(node), algo);
             let tpl = src.get_block_template()?;
-            Ok(template_to_json(&tpl))
+            let mut out = template_to_json(&tpl);
+            if algo == Algo::RandomX {
+                out["seed"] = json!(to_hex(&src.seed(tpl.height)?));
+            }
+            Ok(out)
         }
         "gettxout" => {
             let args = params_val.as_array().ok_or("parametres invalides")?;

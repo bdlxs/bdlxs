@@ -9,6 +9,7 @@ use crate::consensus::{check_header_contextual, find_anchor, find_slow_anchor, A
 use crate::header::{BlockHeader, Hash256};
 use crate::params;
 use crate::pow::{HeaderHistory, U256};
+use crate::randomx;
 use crate::store::HeaderSink;
 use crate::store::HeaderStore;
 
@@ -47,6 +48,8 @@ pub enum HeaderReject {
     ParentInvalid,
     TooManySideHeaders,
     TimeTooNew,
+    /// Preuve RandomX impossible à calculer ici, faute de mémoire.
+    Unverified,
 }
 
 /// Les deux feuilles les plus faibles (hash, travail cumulé), la plus faible d'abord.
@@ -618,6 +621,7 @@ impl HeaderTree {
         let mut hist = BranchHistory::new(self, h.prev_block);
         check_header_contextual(&h, height, &mut hist, now).map_err(|e| match e {
             "time-too-new" => HeaderReject::TimeTooNew,
+            randomx::UNAVAILABLE => HeaderReject::Unverified,
             e => HeaderReject::Invalid(e),
         })?;
         let worth = if first {
@@ -645,7 +649,13 @@ impl HeaderTree {
         let slow_anchor = params::asert_height()
             .zip(params::slow_height().filter(|s| e.height + 1 >= *s))
             .and_then(|(a, s)| BranchHistory::new(self, *from).slow_anchor(a, s));
+        let seed = randomx::seed_height(e.height + 1);
+        let seeds = [seed, seed + randomx::EPOCH]
+            .into_iter()
+            .filter_map(|h| Some((h, self.ancestor(from, h)?)))
+            .collect();
         Some(HeaderProbe {
+            seeds,
             anchor,
             slow_anchor,
             start: *from,
@@ -1014,6 +1024,8 @@ pub struct HeaderProbe {
     /// Ancre ASERT de la branche, dès qu'elle est connue : trop loin pour `recent` ensuite.
     anchor: Option<Anchor>,
     slow_anchor: Option<Anchor>,
+    /// Graines RandomX (hauteur, hash) de cette branche, trop loin pour `recent`.
+    seeds: VecDeque<(u32, Hash256)>,
     /// Hash d'un en-tête sur `CHECK_EVERY`, pour reconnaître la branche à la livraison.
     checkpoints: Vec<Hash256>,
 }
@@ -1049,6 +1061,7 @@ impl HeaderProbe {
         }
         check_header_contextual(h, self.height + 1, self, now).map_err(|e| match e {
             "time-too-new" => HeaderReject::TimeTooNew,
+            randomx::UNAVAILABLE => HeaderReject::Unverified,
             e => HeaderReject::Invalid(e),
         })?;
         self.height += 1;
@@ -1057,6 +1070,12 @@ impl HeaderProbe {
         self.count += 1;
         if self.count % CHECK_EVERY == 0 {
             self.checkpoints.push(self.tip);
+        }
+        if self.height % randomx::EPOCH == 0 {
+            self.seeds.push_back((self.height, self.tip));
+            if self.seeds.len() > 2 {
+                self.seeds.pop_front();
+            }
         }
         self.recent.push_front(*h);
         self.recent.truncate(CONTEXT as usize);
@@ -1072,6 +1091,10 @@ impl HeaderHistory for HeaderProbe {
     fn header_at(&mut self, height: u32) -> Option<BlockHeader> {
         let back = self.height.checked_sub(height)?;
         self.recent.get(back as usize).copied()
+    }
+
+    fn seed(&mut self, height: u32) -> Option<Hash256> {
+        self.seeds.iter().find(|s| s.0 == height).map(|s| s.1)
     }
 
     fn asert_anchor(&mut self, activation: u32) -> Option<Anchor> {
@@ -1683,6 +1706,56 @@ mod tests {
         assert_eq!(tree.accept_header(h, NOW), Ok(Accepted::New));
         // Notre chaîne active (6), dépassée elle aussi, reste ; de la branche 1, plus rien.
         assert!(tree.side_count() <= 6 + 3, "{}", tree.side_count());
+    }
+
+    #[test]
+    fn heavier_sha_branch_wins_over_randomx() {
+        // Dix blocs RandomX de plus ne valent pas un bloc SHA-256d de plus.
+        params::TEST_CPU.with(|c| c.set(Some((4, 0x207f_ffff))));
+        params::TEST_HARD.with(|c| c.set(Some((3, 0x1f7f_ffff))));
+        let mut tree = HeaderTree::new_genesis();
+        let mut tip = g();
+        for i in 0..23 {
+            let work = block_work(if i % 2 == 0 { 0x1f7f_ffff } else { 0x207f_ffff });
+            let h = child(&tree, &tip, 60, 1);
+            tip = tree.insert_unchecked(h, work);
+        }
+        let mixed = tip; // 12 blocs SHA-256d et 11 RandomX
+        assert_eq!(tree.best_tip(), mixed);
+        tip = g();
+        for i in 0..13 {
+            let h = child(&tree, &tip, 60, 2);
+            tip = tree.insert_unchecked(h, block_work(0x1f7f_ffff));
+            assert_eq!(tree.best_tip() == tip, i == 12, "{i}");
+        }
+    }
+
+    #[test]
+    fn a_probe_knows_its_seed() {
+        // Sonde lancée au bloc 10, puis 2 200 blocs : la graine du bloc 2 113 est le bloc 2 048,
+        // connu de la sonde seule.
+        let mut tree = HeaderTree::new_genesis();
+        let start = extend(&mut tree, g(), 10, 1)[9];
+        let mut probe = tree.probe(&start).unwrap();
+        for _ in 0..2_200 {
+            let from = probe.recent[0];
+            let time = from.time + 60;
+            let height = probe.height;
+            let bits = crate::consensus::required_bits(&mut probe, height, time);
+            let mut h = BlockHeader { prev_block: probe.tip, time, bits, ..from };
+            while !h.check_pow() {
+                h.nonce += 1;
+            }
+            probe.push(&h, time).unwrap();
+            tree.accept_header(h, time).unwrap();
+        }
+        for height in [0, 2_048] {
+            let want = tree.ancestor(&probe.tip, height);
+            assert_eq!((probe.seed(height), want.is_some()), (want, true), "{height}");
+        }
+        // Une sonde lancée plus loin les connaît aussi
+        let mut later = tree.probe(&probe.tip).unwrap();
+        assert_eq!(later.seed(2_048), probe.seed(2_048));
     }
 
     #[test]

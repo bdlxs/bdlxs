@@ -113,7 +113,9 @@ fn check_asert_history(headers: &mut HeaderStore) -> Result<(), String> {
     for h in first..=HeaderSink::height(headers) {
         let header = HeaderHistory::header_at(headers, h);
         let header = header.ok_or_else(|| format!("en-tête {h} illisible"))?;
-        if crate::consensus::required_bits(headers, h - 1, header.time) != header.bits
+        let algo = crate::consensus::algo(h, header.version);
+        let bits = algo.map(|a| crate::consensus::required_bits_of(headers, h - 1, header.time, a));
+        if !matches!(bits, Some(Ok((bits, ..))) if bits == header.bits)
             || header.time < crate::consensus::min_time(headers, h - 1)
         {
             return Err(format!(

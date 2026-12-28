@@ -27,6 +27,7 @@ pub mod params;
 pub mod peerlogic;
 pub mod pool;
 pub mod pow;
+pub mod randomx;
 pub mod rpc_client;
 pub mod rpcauth;
 pub mod script;

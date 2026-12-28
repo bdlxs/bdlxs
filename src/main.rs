@@ -277,6 +277,7 @@ fn main() {
     let mut asert_height: Option<u32> = None;
     let mut slow_height: Option<u32> = None;
     let mut max_split: Option<u32> = None;
+    let mut randomx_height: Option<u32> = None;
     let mut mine_genesis = false;
     let mut time: Option<u32> = None;
     let mut message: Option<String> = None;
@@ -303,6 +304,12 @@ fn main() {
             "--slow-height" => {
                 slow_height = Some(val("--slow-height").parse().unwrap_or_else(|_| {
                     eprintln!("--slow-height attend une hauteur de bloc");
+                    usage()
+                }))
+            }
+            "--randomx-height" => {
+                randomx_height = Some(val("--randomx-height").parse().unwrap_or_else(|_| {
+                    eprintln!("--randomx-height attend une hauteur de bloc");
                     usage()
                 }))
             }
@@ -366,6 +373,7 @@ fn main() {
         asert_height.map(params::set_asert_height),
         slow_height.map(params::set_slow_height),
         max_split.map(params::set_max_split),
+        randomx_height.map(params::set_cpu_height),
     ];
     if let Some(Err(e)) = set.into_iter().flatten().find(|r| r.is_err()) {
         eprintln!("{e}");

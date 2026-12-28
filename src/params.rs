@@ -59,6 +59,9 @@ pub struct ChainParams {
     /// Bloc dès lequel la récompense est divisée par deux, et cible la plus facile admise à partir
     /// de lui (compact) ; `None` : jamais.
     pub hard: Option<(u32, u32)>,
+    /// Premier bloc où RandomX est permis, et cible la plus facile de ses blocs (compact) ;
+    /// `None` : jamais. Après le bloc qui suit celui de `hard`.
+    pub cpu: Option<(u32, u32)>,
     /// Délai (secondes) après lequel un bloc devient définitif ; `None` : jamais.
     pub max_split: Option<u32>,
 }
@@ -89,6 +92,7 @@ static MAIN: ChainParams = ChainParams {
     // Choisi par le propriétaire le 27/12/2026 : 25 BXL et difficulté 10 000 000 au moins. Ne plus
     // changer la hauteur une fois publiée.
     hard: Some((10_000, 0x1a01_ad7d)),
+    cpu: None, // hauteur à choisir par le propriétaire
     max_split: Some(7_200),
 };
 
@@ -117,6 +121,7 @@ static TESTNET: ChainParams = ChainParams {
     asert_height: Some(300),
     slow_height: None,
     hard: None,
+    cpu: None, // hauteur à choisir par le propriétaire
     max_split: Some(7_200),
 };
 
@@ -142,6 +147,7 @@ static REGTEST: ChainParams = ChainParams {
     asert_height: None,
     slow_height: None,
     hard: None,
+    cpu: None, // hauteur à choisir par le propriétaire
     max_split: Some(7_200),
 };
 
@@ -226,10 +232,35 @@ pub fn hard() -> Option<(u32, u32)> {
     chain().hard
 }
 
+/// Premier bloc où RandomX est permis et sa cible la plus facile (voir `ChainParams::cpu`).
+pub fn cpu() -> Option<(u32, u32)> {
+    #[cfg(test)]
+    if let Some(h) = TEST_CPU.with(|c| c.get()) {
+        return Some(h);
+    }
+    let regtest = REGTEST_CPU_HEIGHT.get().map(|h| (*h, 0x207f_ffff));
+    regtest.or(chain().cpu)
+}
+
+static REGTEST_CPU_HEIGHT: OnceLock<u32> = OnceLock::new();
+
+/// Permet RandomX dès ce bloc en regtest. Refusé ailleurs.
+pub fn set_cpu_height(height: u32) -> Result<(), &'static str> {
+    if chain().network != Network::Regtest {
+        return Err("--randomx-height n'existe qu'en --regtest");
+    }
+    if height < 3 {
+        return Err("--randomx-height commence à 3");
+    }
+    let _ = REGTEST_CPU_HEIGHT.set(height);
+    Ok(())
+}
+
 /// Rythme visé pour le bloc `height`.
 pub fn pace(height: u32) -> &'static Pace {
     match slow_height() {
         Some(s) if height >= s => &SLOW,
+        _ if cpu().is_some_and(|(h, _)| height >= h) => &MIXED,
         _ if hard().is_some_and(|(h, _)| height >= h) => &HARD,
         _ => &FAST,
     }
@@ -256,6 +287,7 @@ pub fn set_max_split(seconds: u32) -> Result<(), &'static str> {
 thread_local! {
     /// Activation propre à un test (chaque test a son fil).
     pub static TEST_ASERT_HEIGHT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    pub static TEST_CPU: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
     pub static TEST_SLOW_HEIGHT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     pub static TEST_HARD: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
 }
@@ -304,6 +336,20 @@ pub static HARD: Pace = Pace {
     ..FAST
 };
 
+/// `HARD` quand des blocs RandomX, presque sans poids, s'ajoutent aux blocs SHA-256d.
+pub static MIXED: Pace = Pace {
+    final_depth: 12,
+    ..FAST
+};
+
+/// Tour des processeurs : un bloc RandomX une minute après le bloc SHA-256d qui l'a permis.
+pub static CPU: Pace = Pace {
+    half_life: 600,
+    ..MIXED
+};
+/// Blocs regardés pour la difficulté RandomX.
+pub const CPU_WINDOW: u32 = 60;
+
 /// Un bloc toutes les 7 heures. Demi-vie de 2 jours, comme Bitcoin Cash : avec des durées
 /// `SLOWDOWN` fois celles de `FAST`, la difficulté mettrait des mois à suivre les mineurs (voir
 /// `research/sim/slow.md`).
@@ -326,6 +372,9 @@ pub const VERSION_TOP_MASK: u32 = 0xE000_0000;
 pub const VERSION_TOP_BITS: u32 = 0x2000_0000;
 /// Bits que les mineurs peuvent rouler (BIP320).
 pub const VERSION_ROLLING_MASK: u32 = 0x1fff_e000;
+/// Bits de la version qui disent l'algorithme, dès le bloc de `cpu`. Hors du masque BIP320.
+pub const VERSION_ALGO_MASK: u32 = 0x0f00;
+pub const VERSION_RANDOMX: u32 = 0x0200;
 pub const MAX_SCRIPT_SIZE: usize = 10_000;
 pub const WITNESS_SCALE_FACTOR: usize = 4;
 pub const MAX_BLOCK_WEIGHT: usize = 4_000_000;
@@ -525,6 +574,19 @@ mod tests {
 #[cfg(test)]
 mod hard_tests {
     use super::*;
+
+    #[test]
+    fn randomx_waits_for_its_height() {
+        for n in [Network::Main, Network::Testnet, Network::Regtest] {
+            let p = params_for(n);
+            assert!(p.cpu.is_none_or(|(h, _)| h > p.hard.map_or(3, |(hard, _)| hard + 1)));
+        }
+        assert_eq!(params_for(Network::Main).cpu, None);
+        assert_eq!(pace(20_000).final_depth, 0);
+        TEST_CPU.with(|c| c.set(Some((20_000, 0x1f08_0000))));
+        assert_eq!((pace(19_999).final_depth, pace(20_000).final_depth), (0, 12));
+        assert_eq!(coinbase_maturity(20_000), COINBASE_MATURITY);
+    }
 
     #[test]
     fn minimum_difficulty_is_ten_million() {

@@ -209,6 +209,9 @@ pub fn add_block(node: &mut LocalNode, block: Block) -> Result<BlockOutcome, Blo
             return Err(BlockReject::Ignored("trop d'en-têtes hors chaîne"))
         }
         Err(HeaderReject::TimeTooNew) => return Err(BlockReject::Ignored("time-too-new")),
+        Err(HeaderReject::Unverified) => {
+            return Err(BlockReject::Ignored(crate::randomx::UNAVAILABLE))
+        }
     }
     {
         let LocalNode {
@@ -711,7 +714,7 @@ fn connect_tip(node: &mut LocalNode, block: &Block, flush: bool) -> Result<(), B
     // L'en-tête est déjà dans l'arbre : sa date a été comparée à l'horloge à ce moment-là. La
     // comparer à nouveau déclarerait invalide un bon bloc si l'horloge a reculé depuis.
     check_block_consensus(block, height, headers, block.header.time).map_err(|e| match e {
-        crate::consensus::UNREADABLE => BlockReject::Storage(e.into()),
+        crate::consensus::UNREADABLE | crate::randomx::UNAVAILABLE => BlockReject::Storage(e.into()),
         e => BlockReject::Invalid(format!("consensus: {e}")),
     })?;
     let undo = utxo
