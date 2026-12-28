@@ -160,3 +160,6 @@ section.part{border-bottom:0}
 /* Le swap règle lui-même sa hauteur. */
 #swap h2{margin-bottom:1.2rem}
 #swap-app{display:block;width:100%;height:44rem;border:0;color-scheme:inherit}
+#recompenses h2{margin-bottom:1.2rem}
+/* Arrivé par un lien direct, on voit quand même le haut de la page et le menu. */
+section.part:not(#reseau){scroll-margin-top:100vh}
