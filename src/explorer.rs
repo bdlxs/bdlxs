@@ -39,6 +39,13 @@ fn header_at(headers: &mut HeaderStore, h: u32) -> Result<crate::header::BlockHe
     found.ok_or_else(|| "en-tête absent".into())
 }
 
+fn algorithm(height: u32, h: &crate::header::BlockHeader) -> &'static str {
+    match algo(height, h.version) {
+        Some(Algo::RandomX) => "RandomX",
+        _ => "SHA-256d",
+    }
+}
+
 /// `getblocks [HAUTEUR, NOMBRE]` : du plus récent au plus ancien.
 /// Le nœud est rendu entre deux blocs : une grosse page ne retarde pas le minage.
 pub fn blocks(node: &Mutex<LocalNode>, params: &Value) -> Result<Value, String> {
@@ -51,7 +58,7 @@ pub fn blocks(node: &Mutex<LocalNode>, params: &Value) -> Result<Value, String> 
         let b = block_at(&mut node.lock().unwrap(), h)?;
         list.push(json!({
             "height": h, "hash": internal_to_hex(&b.header.hash()), "time": b.header.time,
-            "difficulty": network_difficulty(b.header.bits), "txs": b.txs.len(), "miner": miner(&b),
+            "algorithm": algorithm(h, &b.header), "difficulty": network_difficulty(b.header.bits), "txs": b.txs.len(), "miner": miner(&b),
             "reward": crate::params::block_subsidy(h),
         }));
     }
@@ -90,7 +97,7 @@ pub fn block(n: &mut LocalNode, params: &Value) -> Result<Value, String> {
         "confirmations": n.utxo.height() - height + 1,
         "final": n.tree.is_final(height) == Some(true),
         "time": b.header.time, "bits": format!("{:08x}", b.header.bits),
-        "difficulty": network_difficulty(b.header.bits), "size": b.serialize(true).len(),
+        "algorithm": algorithm(height, &b.header), "difficulty": network_difficulty(b.header.bits), "size": b.serialize(true).len(),
         "reward": crate::params::block_subsidy(height), "miner": miner(&b), "tx_count": b.txs.len(), "txs": txs,
     }))
 }

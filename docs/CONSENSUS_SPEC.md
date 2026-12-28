@@ -4,6 +4,8 @@
 
 > **Version 1.4.0 : les règles changent au bloc 10 000**, voir [Dès le bloc 10 000](#dès-le-bloc-10-000).
 
+> **Version 1.5.0 : RandomX en plus de SHA-256d au bloc 11 000**, voir [Dès le bloc 11 000](#dès-le-bloc-11-000--blocs-randomx).
+
 Ce que tout nœud doit vérifier pour rester sur la même chaîne. À jour le 24/12/2026
 (version 1.2.0). En cas de doute, le code fait foi. **La difficulté change au bloc 2100** : LWMA
 avant, ASERT et secours ensuite. **Le rythme et la récompense changent au bloc 23 000.** Raisons : [DIFFICULTY_ALGORITHM.md](DIFFICULTY_ALGORITHM.md).
@@ -76,9 +78,9 @@ La cible est arrondie au format compact après chaque étape.
   retard pris au minimum s'ajouterait sans fin et la difficulté ne remonterait plus.
 - Un bloc définitif a aussi 6 blocs au-dessus de lui (règle locale, pas du consensus).
 
-### Blocs RandomX (hauteur `R` pas encore choisie)
+### Dès le bloc 11 000 : blocs RandomX
 
-**Rien sur le réseau principal ni sur le réseau de test** tant que `R` n'est pas publiée. En regtest : `--randomx-height R`.
+`R` = 11 000 sur le réseau principal, jamais sur le réseau de test. En regtest : `--randomx-height R`.
 
 Dès le bloc `R`, les bits 8 à 11 de la version disent l'algorithme : `0` pour SHA-256d, `0x0200` pour RandomX, toute autre
 valeur est refusée (`bad-algo`). Un bloc sans ces bits suit les règles d'avant, sans changement.

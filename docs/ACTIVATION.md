@@ -6,6 +6,9 @@
 > par bloc et difficulté 10 millions au moins. Tous les nœuds, pools et portefeuilles doivent être en 1.4.0 avant ce
 > bloc. Essayé en tests et en simulation, pas sur le réseau de test.
 
+> **Version 1.5.0, décidée par le propriétaire le 28/12/2026** : `cpu` = bloc 11 000, blocs RandomX en plus de SHA-256d. Tous
+> les nœuds, pools et portefeuilles doivent être en 1.5.0 avant ce bloc. Essayé en tests et entre nœuds regtest avec XMRig.
+
 **Décidée par le propriétaire le 24/12/2026**, avant la fin des essais et sans relecture humaine. Le réseau ne
 comptait alors que ses deux nœuds.
 

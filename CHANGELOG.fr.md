@@ -2,14 +2,19 @@
 
 [English](CHANGELOG.md)
 
-## Prochaine version
+## 1.5.0
 
-- Blocs RandomX, pour les processeurs ordinaires, **en regtest seulement** : rien ne change sur le réseau principal.
-  `--randomx-height N` les permet, `--cpu-stratum IP:PORT` ouvre une porte solo pour XMRig. Compiler demande maintenant
-  CMake et un compilateur C++.
-- Le nœud public de départ est maintenant `node.bdl-pool.com:29650`. L'ancienne adresse, `pool.bdl-pool.com:53933`, ne
-  répond plus : avec la 1.4.0, lancez un nœud avec `--peer node.bdl-pool.com:29650`. La fenêtre du portefeuille la
-  connaît déjà.
+**Mise à jour obligatoire avant le bloc 11 000.** Les nœuds, pools et portefeuilles plus anciens cesseront d'y suivre le
+réseau. Le bloc 10 000 demande toujours la 1.4.0 ou plus récente.
+
+- Dès le bloc 11 000, les processeurs ordinaires peuvent miner BXL avec RandomX, en plus de SHA-256d. Jamais deux blocs
+  RandomX de suite, même récompense, difficulté séparée. Rien ne change pour les mineurs SHA-256d (Bitaxe et autres).
+- Il peut y avoir jusqu'à deux fois plus de blocs, et de pièces, par jour.
+- Un nœud prend environ 260 Mio de mémoire en plus dès qu'il y a des blocs RandomX. Blocs définitifs : 12 blocs au-dessus
+  au lieu de 6.
+- `--cpu-stratum IP:PORT` ouvre une porte de minage solo pour XMRig. L'explorateur montre l'algorithme de chaque bloc.
+- Compiler demande maintenant CMake et un compilateur C++.
+- Le nœud public de départ est maintenant `node.bdl-pool.com:29650` ; la fenêtre du portefeuille le connaît.
 
 ## 1.4.0
 

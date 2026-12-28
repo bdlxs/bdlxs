@@ -12,12 +12,12 @@ use crate::mining::{
     TemplateSource, CPU_TURN_OVER,
 };
 use crate::pool::{
-    authorize_payout, build_merkle_branch, network_difficulty, random_u32, read_line_before,
-    send_json, Outbox, SharedWriter, Slots,
+    authorize_payout, build_merkle_branch, network_difficulty, pool_fee, random_u32,
+    read_line_before, send_json, Outbox, PoolAccounting, SharedWriter, Slots,
 };
 use crate::randomx;
 use crate::store::HeaderSink;
-use crate::tx::Transaction;
+use crate::tx::{Transaction, TxOut};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::BufReader;
@@ -41,6 +41,12 @@ const TURN_WAIT: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 15 })
 const REFRESH: Duration = Duration::from_secs(30);
 /// Parts refusées d'affilée avant de couper un mineur.
 const MAX_BAD: u32 = 50;
+
+pub struct CpuPoolConfig {
+    pub listen_addr: String,
+    /// Reçoit la commission, comme pour la pool SHA-256d.
+    pub fee_script: Option<Vec<u8>>,
+}
 
 /// Ce que tous les mineurs partagent pour un bloc.
 struct Work {
@@ -75,6 +81,10 @@ struct CpuPool {
     source: LocalTemplateSource,
     work: Option<Arc<Work>>,
     miners: HashMap<u64, Miner>,
+    fee_script: Option<Vec<u8>>,
+    stats: Arc<Mutex<PoolAccounting>>,
+    /// Pourquoi il n'y a pas de travail.
+    idle: String,
     next: u32,
 }
 
@@ -117,11 +127,17 @@ impl Job {
 }
 
 impl CpuPool {
-    fn new(node: Arc<Mutex<LocalNode>>) -> CpuPool {
+    fn new(node: Arc<Mutex<LocalNode>>, fee_script: Option<Vec<u8>>) -> CpuPool {
+        let stats = PoolAccounting::with_fee(if fee_script.is_some() { 2 } else { 0 });
+        let stats = Arc::new(Mutex::new(stats));
+        node.lock().unwrap().cpu_stats = Some(Arc::clone(&stats));
         CpuPool {
             source: LocalTemplateSource::of(node, Algo::RandomX),
             work: None,
             miners: HashMap::new(),
+            fee_script,
+            stats,
+            idle: String::new(),
             next: random_u32(),
         }
     }
@@ -158,11 +174,20 @@ impl CpuPool {
             }
             Err(e) => {
                 self.work = None;
-                for (_, m) in self.miners.drain() {
-                    m.writer.close();
+                let ids: Vec<u64> = self.miners.keys().copied().collect();
+                for id in ids {
+                    self.remove(id);
                 }
+                self.idle = e.clone();
                 Err(e)
             }
+        }
+    }
+
+    fn remove(&mut self, id: u64) {
+        if let Some(m) = self.miners.remove(&id) {
+            self.stats.lock().unwrap().left(&m.name);
+            m.writer.close();
         }
     }
 
@@ -174,7 +199,19 @@ impl CpuPool {
         let mut tag = b"\x09BDLXS-CPU\x04".to_vec();
         tag.extend_from_slice(&self.next.to_le_bytes());
         let tpl = &work.template;
-        let coinbase = coinbase_from_template(tpl, &m.script, &tag);
+        let mut coinbase = coinbase_from_template(tpl, &m.script, &tag);
+        let fee = pool_fee(tpl.coinbasevalue, self.fee_script.as_deref());
+        if let Some(script) = self.fee_script.as_ref().filter(|_| fee > 0) {
+            coinbase.outputs[0].value -= fee;
+            let script_pubkey = script.clone();
+            coinbase.outputs.insert(
+                1,
+                TxOut {
+                    value: fee,
+                    script_pubkey,
+                },
+            );
+        }
         let root = work
             .branch
             .iter()
@@ -220,6 +257,7 @@ impl CpuPool {
     ) -> Option<Value> {
         // La chaîne a pu avancer depuis le dernier passage : jamais un travail déjà périmé.
         self.poll().ok()?;
+        self.stats.lock().unwrap().arrived(name);
         self.miners.insert(
             id,
             Miner {
@@ -301,6 +339,9 @@ impl CpuPool {
             };
             (block, tpl.height, m.name.clone())
         });
+        let mut stats = self.stats.lock().unwrap();
+        stats.record_accepted(&m.name, job.difficulty as f64 / 4_294_967_296.0);
+        drop(stats);
         m.window.1 += 1;
         let took = m.window.0.elapsed().as_secs_f64();
         if m.window.1 >= 5 || took > 3.0 * SHARE_SECS {
@@ -319,13 +360,13 @@ impl CpuPool {
 }
 
 /// Ouvre la porte des processeurs.
-pub fn start(node: &Arc<Mutex<LocalNode>>, addr: &str) -> std::io::Result<()> {
-    let listener = TcpListener::bind(addr)?;
+pub fn start(node: &Arc<Mutex<LocalNode>>, cfg: CpuPoolConfig) -> std::io::Result<()> {
+    let listener = TcpListener::bind(&cfg.listen_addr)?;
     eprintln!(
         "minage par processeur (RandomX) à l'écoute sur {}",
         listener.local_addr()?
     );
-    let pool = Arc::new(Mutex::new(CpuPool::new(Arc::clone(node))));
+    let pool = Arc::new(Mutex::new(CpuPool::new(Arc::clone(node), cfg.fee_script)));
     let state = Arc::clone(&pool);
     std::thread::spawn(move || {
         let mut last = String::new();
@@ -353,10 +394,10 @@ pub fn start(node: &Arc<Mutex<LocalNode>>, addr: &str) -> std::io::Result<()> {
                 let _slots = slots;
                 if let Ok(writer) = stream.try_clone().and_then(Outbox::start) {
                     let _ = serve(stream, &writer, &pool, id);
-                    pool.lock().unwrap().miners.remove(&id);
                     // Laisser partir la dernière réponse
                     std::thread::sleep(Duration::from_millis(200));
                     writer.close();
+                    pool.lock().unwrap().remove(id);
                 }
             });
         }
@@ -412,7 +453,11 @@ fn serve(
                     std::thread::sleep(Duration::from_millis(250));
                 };
                 let Some(job) = job else {
-                    return reply(Err("CPU turn is over, waiting for the next SHA-256d block"));
+                    let early = pool.lock().unwrap().idle == "bad-algo";
+                    return reply(Err(match early {
+                        true => "RandomX mining has not started yet",
+                        false => "CPU turn is over, waiting for the next SHA-256d block",
+                    }));
                 };
                 logged = true;
                 reply(Ok(
@@ -442,7 +487,16 @@ fn serve(
                         if let Some((block, height, name)) = found {
                             let sent = pool.lock().unwrap().source.submit_block(&block);
                             match sent {
-                                Ok(()) => eprintln!("bloc RandomX {height} trouvé par {name}"),
+                                Ok(()) => {
+                                    eprintln!("bloc RandomX {height} trouvé par {name}");
+                                    let paid = block.txs[0].outputs[0].value;
+                                    let stats = Arc::clone(&pool.lock().unwrap().stats);
+                                    let hash = block.header.hash();
+                                    stats
+                                        .lock()
+                                        .unwrap()
+                                        .record_block(&name, height, hash, paid);
+                                }
                                 Err(e) => eprintln!("bloc RandomX {height} refusé : {e}"),
                             }
                         }
@@ -451,6 +505,9 @@ fn serve(
                     Err(r) => {
                         reply(Err(r.why))?;
                         let mut p = pool.lock().unwrap();
+                        if let Some(m) = p.miners.get(&id) {
+                            p.stats.lock().unwrap().record_rejected(&m.name);
+                        }
                         let bad = p.miners.get_mut(&id).map_or(u32::MAX, |m| {
                             m.bad += 1;
                             m.bad
@@ -480,7 +537,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let node = Arc::new(Mutex::new(open_node(&dir).unwrap()));
         generate(&node, 3, "sha256d");
-        (Arc::clone(&node), CpuPool::new(node))
+        (Arc::clone(&node), CpuPool::new(node, Some(vec![0x52])))
     }
 
     fn address() -> String {
@@ -541,10 +598,10 @@ mod tests {
         p.source.submit_block(&block).unwrap();
         assert_eq!((height, node.lock().unwrap().utxo.height()), (4, 4));
         let paid = &block.txs[0].outputs[0];
-        assert_eq!(
-            (paid.value, &paid.script_pubkey),
-            (params::block_subsidy(4), &script)
-        );
+        let all = params::block_subsidy(4);
+        assert_eq!((paid.value, &paid.script_pubkey), (all - all / 50, &script));
+        let fee = &block.txs[0].outputs[1];
+        assert_eq!((fee.value, &fee.script_pubkey), (all / 50, &vec![0x52]));
         // Le tour est fini : les mineurs sont coupés jusqu'au bloc SHA-256d suivant.
         assert_eq!(p.poll(), Err(CPU_TURN_OVER.into()));
         assert!(p.miners.is_empty());

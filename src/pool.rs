@@ -87,7 +87,7 @@ pub fn build_coinbase_parts(
     coinbase_parts(tpl, payout_script, pool_tag, extranonce_total_len, None)
 }
 
-fn pool_fee(reward: i64, fee_script: Option<&[u8]>) -> i64 {
+pub(crate) fn pool_fee(reward: i64, fee_script: Option<&[u8]>) -> i64 {
     if fee_script.is_some() {
         reward / 50
     } else {
@@ -292,6 +292,13 @@ pub struct PoolAccounting {
 }
 
 impl PoolAccounting {
+    pub(crate) fn with_fee(fee_percent: u8) -> Self {
+        PoolAccounting {
+            fee_percent,
+            ..Default::default()
+        }
+    }
+
     fn stats(&mut self, miner: &str) -> Option<&mut MinerStats> {
         if self.miners.len() >= MAX_MINERS && !self.miners.contains_key(miner) {
             // Plein : le plus ancien des mineurs partis laisse sa place.
@@ -308,13 +315,13 @@ impl PoolAccounting {
         }
     }
 
-    fn arrived(&mut self, miner: &str) {
+    pub(crate) fn arrived(&mut self, miner: &str) {
         if let Some(s) = self.stats(miner) {
             s.online += 1;
         }
     }
 
-    fn left(&mut self, miner: &str) {
+    pub(crate) fn left(&mut self, miner: &str) {
         if let Some(s) = self.miners.get_mut(miner) {
             s.online = s.online.saturating_sub(1);
             if s.online == 0 && s.accepted_shares == 0 {
@@ -366,7 +373,7 @@ impl PoolAccounting {
         }
     }
 
-    fn record_block(&mut self, miner: &str, height: u32, hash: Hash256, value: i64) {
+    pub(crate) fn record_block(&mut self, miner: &str, height: u32, hash: Hash256, value: i64) {
         if let Some(s) = self.stats(miner) {
             s.blocks += 1;
         }

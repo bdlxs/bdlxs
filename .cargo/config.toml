@@ -1,0 +1,3 @@
+# RandomX est en C++ : l'assembleur de Windows ne trouve pas ces bibliothèques tout seul.
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "link-args=-Wl,--start-group -Wl,-Bstatic -lstdc++ -lpthread -lgcc_eh -lgcc -Wl,-Bdynamic -lmingwex -lmsvcrt -ladvapi32 -lkernel32 -Wl,--end-group"]

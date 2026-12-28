@@ -594,6 +594,7 @@ fn mining_servers() -> Value {
     let symbols = coins
         .iter()
         .flat_map(|coin| ["", "_PPLNS", "_PROP"].map(|mode| format!("{coin}{mode}")))
+        .chain(["BXL_RANDOMX".into()])
         .filter(|symbol| symbol != "BXL"); // Le solo BXL est la pool de ce programme
     for symbol in symbols {
         let Ok(endpoint) = std::env::var(format!("BDL_{symbol}_STRATUM")) else {

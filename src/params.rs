@@ -92,7 +92,9 @@ static MAIN: ChainParams = ChainParams {
     // Choisi par le propriétaire le 27/12/2026 : 25 BXL et difficulté 10 000 000 au moins. Ne plus
     // changer la hauteur une fois publiée.
     hard: Some((10_000, 0x1a01_ad7d)),
-    cpu: None, // hauteur à choisir par le propriétaire
+    // Choisi par le propriétaire le 28/12/2026 : 8 192 calculs au moins par bloc RandomX. Ne plus
+    // changer la hauteur une fois publiée.
+    cpu: Some((11_000, 0x1f08_0000)),
     max_split: Some(7_200),
 };
 
@@ -121,7 +123,7 @@ static TESTNET: ChainParams = ChainParams {
     asert_height: Some(300),
     slow_height: None,
     hard: None,
-    cpu: None, // hauteur à choisir par le propriétaire
+    cpu: None,
     max_split: Some(7_200),
 };
 
@@ -147,7 +149,7 @@ static REGTEST: ChainParams = ChainParams {
     asert_height: None,
     slow_height: None,
     hard: None,
-    cpu: None, // hauteur à choisir par le propriétaire
+    cpu: None,
     max_split: Some(7_200),
 };
 
@@ -583,7 +585,7 @@ mod hard_tests {
                 .cpu
                 .is_none_or(|(h, _)| h > p.hard.map_or(3, |(hard, _)| hard + 1)));
         }
-        assert_eq!(params_for(Network::Main).cpu, None);
+        assert_eq!(params_for(Network::Main).cpu, Some((11_000, 0x1f08_0000)));
         assert_eq!(pace(20_000).final_depth, 0);
         TEST_CPU.with(|c| c.set(Some((20_000, 0x1f08_0000))));
         assert_eq!(

@@ -38,7 +38,7 @@
 <h2><span lang="fr">Le réseau en ce moment</span><span lang="en">The network right now</span></h2>
 <nav class="coins" id="coins" aria-label="Coins"><a href="#reseau" data-coin="BXL" title="BDLXS">BXL</a><a href="#reseau/BTC" data-coin="BTC" title="Bitcoin">BTC</a><a href="#reseau/NMC" data-coin="NMC" title="Namecoin">NMC</a><a href="#reseau/PPC" data-coin="PPC" title="Peercoin">PPC</a><a href="#reseau/DGB" data-coin="DGB" title="DigiByte">DGB</a><a href="#reseau/BCH" data-coin="BCH" title="Bitcoin Cash">BCH</a><a href="#reseau/XEC" data-coin="XEC" title="eCash">XEC</a></nav>
 <div id="board-bxl">
-<div id="change" class="note"><p lang="fr"><strong>Les règles changent au bloc 10 000, vers le 29 décembre.</strong> 25 BXL par bloc et difficulté de 10 millions au moins. Si vous faites tourner un nœud ou le portefeuille, passez en 1.4.0 avant ce bloc. Rien à changer sur votre mineur.</p><p lang="en"><strong>The rules change at block 10,000, around 29 December.</strong> 25 BXL per block and a difficulty of at least 10 million. If you run a node or the wallet, update to 1.4.0 before that block. Nothing to change on your miner.</p></div>
+<div id="change" class="note"><p lang="fr"><strong>Les règles changent au bloc 11 000.</strong> Les processeurs pourront miner aussi, avec RandomX. Si vous faites tourner un nœud ou le portefeuille, passez en 1.5.0 avant ce bloc. Rien à changer sur votre Bitaxe. (Le bloc 10 000 passe à 25 BXL et demande déjà la 1.4.0.)</p><p lang="en"><strong>The rules change at block 11,000.</strong> Processors will be able to mine too, with RandomX. If you run a node or the wallet, update to 1.5.0 before that block. Nothing to change on your Bitaxe. (Block 10,000 moves to 25 BXL and already needs 1.4.0.)</p></div>
 <div id="rhythm" class="rhythm"></div>
 <p class="muted" lang="fr">Chaque barre est un bloc, le plus récent à droite. Une barre haute, c'est un bloc qui a traîné.</p>
 <p class="muted" lang="en">Each bar is a block, with the newest on the right. A tall bar means a slow block.</p>
@@ -78,6 +78,7 @@
 <label for="mining-coin"><span lang="fr">Monnaie à miner</span><span lang="en">Coin to mine</span></label>
 <select id="mining-coin">
 <option value="BXL">BDLXS · BXL</option>
+<option value="BXL_RANDOMX" id="mining-cpu" hidden>BDLXS · BXL (CPU, RandomX)</option>
 <option value="BTC">Bitcoin · BTC</option>
 <option value="BTC_NMC">Bitcoin + Namecoin · BTC + NMC</option>
 <option value="BCH">Bitcoin Cash · BCH</option>
@@ -130,7 +131,7 @@
 <div><dt><span lang="fr">Rythme</span><span lang="en">Block time</span></dt><dd><span lang="fr">un bloc par minute visé, plus lent à la difficulté minimale</span><span lang="en">one block a minute targeted, slower at the minimum difficulty</span></dd></div>
 <div><dt><span lang="fr">Récompense</span><span lang="en">Reward</span></dt><dd><span lang="fr">50 BXL, puis 25 BXL dès le bloc 10 000</span><span lang="en">50 BXL, then 25 BXL from block 10,000</span></dd></div>
 <div><dt><span lang="fr">Maximum</span><span lang="en">Maximum supply</span></dt><dd><span lang="fr">un peu moins de 105 370 000 BXL</span><span lang="en">just under 105,370,000 BXL</span></dd></div>
-<div><dt><span lang="fr">Algorithme</span><span lang="en">Algorithm</span></dt><dd>SHA-256d</dd></div>
+<div><dt><span lang="fr">Algorithme</span><span lang="en">Algorithm</span></dt><dd><span lang="fr">SHA-256d, et RandomX dès le bloc 11 000</span><span lang="en">SHA-256d, plus RandomX from block 11,000</span></dd></div>
 <div><dt><span lang="fr">Pièces du début</span><span lang="en">Early coins</span></dt><dd><span lang="fr">Aucune créée d'avance. Le créateur a miné seul jusqu'à l'ouverture.</span><span lang="en">None created in advance. The creator mined alone until opening.</span></dd></div>
 </dl>
 </div>

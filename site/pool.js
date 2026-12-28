@@ -66,7 +66,9 @@ let servers = {};
 function showMining() {
   const coin = $("mining-coin").value;
   const merged = coin === "BTC_NMC";
-  const label = merged ? "BTC + NMC" : coin;
+  // BXL aux processeurs : un autre algorithme, sur un autre serveur.
+  const cpu = coin === "BXL_RANDOMX";
+  const label = merged ? "BTC + NMC" : cpu ? "BXL" : coin;
   const names = { SOLO: "Solo", PPLNS: "PPLNS", PROP: "PROP" };
   const schemes = Object.keys(names).filter((m) => servers[m === "SOLO" ? coin : `${coin}_${m}`]?.stratum);
   const scheme = schemes.includes($("mining-mode").value) ? $("mining-mode").value : schemes[0] ?? "SOLO";
@@ -79,18 +81,18 @@ function showMining() {
   const server = servers[scheme === "SOLO" ? coin : `${coin}_${scheme}`];
   const ready = Boolean(server?.stratum);
   $("mining-config").hidden = !ready;
-  $("bxl-wallet").hidden = !ready || coin !== "BXL";
+  $("bxl-wallet").hidden = !ready || !(cpu || coin === "BXL");
   $("mining-status").textContent = ready
-    ? `${names[scheme]} · SHA-256d`
+    ? `${names[scheme]} · ${cpu ? "RandomX" : "SHA-256d"}`
     : t(`Minage ${label} indisponible pour le moment.`, `${label} mining is currently unavailable.`);
   $("stratum").textContent = ready ? "stratum+tcp://" + server.stratum : "";
   const address = merged
     ? t("ADRESSE_BTC+ADRESSE_NMC", "BTC_ADDRESS+NMC_ADDRESS")
-    : t(`ADRESSE_${coin}`, `${coin}_ADDRESS`);
+    : t(`ADRESSE_${label}`, `${label}_ADDRESS`);
   const prefix = { BCH: "bitcoincash:", XEC: "ecash:" }[coin] || "";
   $("worker-example").textContent = ready ? prefix + address + t(".salon", ".garage") : "";
   // Une seule adresse pour tout, sauf le solo BXL : le mot de passe dit quoi miner.
-  const usual = scheme === "SOLO" && ["BXL", "BTC", "BTC_NMC"].includes(coin);
+  const usual = scheme === "SOLO" && ["BXL", "BXL_RANDOMX", "BTC", "BTC_NMC"].includes(coin);
   $("worker-password").textContent = usual ? "x" : `c=${coin},m=${scheme}`;
   $("solo-fee").textContent = ready ? number(server.fee) + " %" : "";
   if (scheme !== "SOLO") {
@@ -114,6 +116,13 @@ function showMining() {
     $("mining-help").textContent = t(
       "Minage fusionné SHA-256d. Saisissez votre adresse Bitcoin puis votre adresse Namecoin, séparées par +. Chaque chaîne paie séparément si son bloc est accepté.",
       "SHA-256d merged mining. Enter your Bitcoin address followed by + and your Namecoin address. Each chain pays separately when it accepts a block.",
+    );
+    return;
+  }
+  if (cpu && ready) {
+    $("mining-help").textContent = t(
+      `Pour un ordinateur, avec XMRig : xmrig -a rx/0 -o ${server.stratum} -u ADRESSE_BXL.pc -p x. Si vous trouvez un bloc, vous recevez ${100 - server.fee} % de sa récompense. Il n'y a jamais deux blocs RandomX de suite : après chacun, XMRig affiche une déconnexion et attend le bloc SHA-256d suivant, parfois près d'une heure. C'est normal.`,
+      `For a computer, with XMRig: xmrig -a rx/0 -o ${server.stratum} -u BXL_ADDRESS.pc -p x. If you find a block, you receive ${100 - server.fee}% of its reward. There are never two RandomX blocks in a row: after each one, XMRig shows a disconnection and waits for the next SHA-256d block, sometimes for almost an hour. This is normal.`,
     );
     return;
   }
@@ -148,15 +157,28 @@ async function loadStatus() {
     [t("Définitif jusqu'au bloc", "Final up to block"), n.final_height === null ? "?" : number(n.final_height)],
     [t("Pièces créées", "Coins so far"), coins(n.supply)],
   ];
+  if (n.randomx) {
+    facts.push(
+      [t("RandomX, calculs par bloc", "RandomX, hashes per block"), n.randomx.difficulty === null ? "–" : number(n.randomx.difficulty)],
+      [t("Puissance RandomX, environ", "RandomX hashrate, roughly"), rate(n.randomx.hashrate)],
+      [t(`Blocs RandomX sur ${number(n.randomx.window)}`, `RandomX blocks out of ${number(n.randomx.window)}`), number(n.randomx.blocks)],
+    );
+  }
   const pool = [
     [t("Mineurs connectés", "Connected miners"), number(s.pool.miners)],
     [t("Puissance, environ", "Hashrate, roughly"), rate(s.pool.hashrate)],
   ];
+  if (s.pool.randomx) {
+    pool.push(
+      [t("Processeurs connectés", "Connected CPUs"), number(s.pool.randomx.workers)],
+      [t("Puissance RandomX, environ", "RandomX hashrate, roughly"), rate(s.pool.randomx.hashrate)],
+    );
+  }
   showFacts("facts", facts);
   showFacts("poolfacts", pool);
   solo = { scheme: "SOLO", state: "open", workers: s.pool.miners, hashrate: s.pool.hashrate, blocks_found: s.pool.found };
   showBxlModes();
-  $("change").hidden = n.height >= 23_000;
+  $("change").hidden = n.height >= 11_000;
   $("undone").hidden = !n.undone;
   if (n.undone) {
     const at = when(n.undone.time);
@@ -166,6 +188,7 @@ async function loadStatus() {
     );
   }
   servers = { ...s.mining_servers, BXL: { stratum: s.stratum, fee: s.fee ?? 0 } };
+  $("mining-cpu").hidden = !servers.BXL_RANDOMX;
   showMining();
   $("state").textContent = `${t("Dernier bloc :", "Last block:")} ${when(n.time)}`;
 }
@@ -290,7 +313,8 @@ async function loadCoins() {
 function showBlocks(list, append) {
   if (list.length) tip = Math.max(tip, list[0].height);
   const rows = list.flatMap((b) => {
-    const main = row([blockLink(b.height), when(b.time), coins(b.reward), stateBar(b.height), minerLink(b.miner)]);
+    const cpu = b.algorithm === "RandomX" ? [" ", el("small", "RandomX")] : [];
+    const main = row([el("span", [blockLink(b.height), ...cpu]), when(b.time), coins(b.reward), stateBar(b.height), minerLink(b.miner)]);
     main.dataset.height = b.height;
     const lost = orphans.filter((o) => o.height === b.height);
     return [main, ...lost.map((o) => row([el("span", number(o.height), { title: o.hash }), "", coins(0), stateBar(o.height, true), ""]))];
@@ -323,7 +347,10 @@ async function showBlock(id) {
       line(t("Trouvé par", "Found by"), minerLink(b.miner)),
       line("Confirmations", number(b.confirmations) + (b.final ? t(" (définitif)", " (final)") : "")),
       line(t("Récompense", "Reward"), [coins(b.reward), stateBar(b.height)]),
-      line(t("Difficulté", "Difficulty"), number(b.difficulty)),
+      line(t("Algorithme", "Algorithm"), b.algorithm),
+      b.algorithm === "RandomX"
+        ? line(t("Calculs par bloc", "Hashes per block"), number(Math.round(b.difficulty * 2 ** 32)))
+        : line(t("Difficulté", "Difficulty"), number(b.difficulty)),
       line(t("Taille", "Size"), `${number(b.size)} ${t("octets", "bytes")}`),
     ])),
     el("h3", "Transactions"),
@@ -340,7 +367,9 @@ async function showMiner(address) {
     el("h2", t("Mineur", "Miner")),
     el("p", el("code", m.address)),
   ];
-  if (!m.workers.length) {
+  const cpus = (m.randomx?.workers ?? []).map((w) => ({ ...w, name: `${w.name} (RandomX)` }));
+  const workers = [...m.workers, ...cpus];
+  if (!workers.length) {
     parts.push(el("p", t("Cette adresse n'a pas miné ici depuis le dernier démarrage de la pool.", "This address has not mined here since the pool last started.")));
     return parts;
   }
@@ -349,10 +378,10 @@ async function showMiner(address) {
     ["Machine", "Status", "Hashrate", "Accepted shares", "Rejected", "Blocks", "Last share"],
   );
   parts.push(
-    el("p", `${t("Puissance, environ :", "Hashrate, roughly:")} ${rate(m.hashrate)}`),
+    el("p", `${t("Puissance, environ :", "Hashrate, roughly:")} ${rate(m.hashrate)}${cpus.length ? ` + ${rate(m.randomx.hashrate)} RandomX` : ""}`),
     wide(el("table", [
       el("thead", el("tr", head.map((h) => el("th", h, { scope: "col" })))),
-      el("tbody", m.workers.map((w) =>
+      el("tbody", workers.map((w) =>
         row([
           w.name,
           w.online ? t("connecté", "online") : t("absent", "offline"),

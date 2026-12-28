@@ -111,7 +111,7 @@ Sans nœud à vous, vous pouvez miner sur la pool solo publique : les réglages 
 [bdl-pool.com](https://bdl-pool.com) (`mine.bdl-pool.com`, port `36757`).
 
 La récompense d'un bloc est utilisable 100 blocs plus tard, soit environ 1 h 40 à un bloc par
-minute, et plus longtemps à la difficulté minimale. Passez en version 1.4.0 ou plus récente avant le bloc 10 000.
+minute, et plus longtemps à la difficulté minimale. Passez en version 1.4.0 ou plus récente avant le bloc 10 000, et 1.5.0 avant le bloc 11 000.
 
 ## Sécurité
 

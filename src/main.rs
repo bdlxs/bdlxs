@@ -90,6 +90,15 @@ fn run_node(a: NodeArgs) {
             std::process::exit(1);
         }
     }
+    let fee_script = std::env::var_os("BDL_POOL_FEE_ADDRESS").map(|address| {
+        address
+            .to_str()
+            .and_then(|a| monnaie::address::script_from_address(a).ok())
+            .unwrap_or_else(|| {
+                eprintln!("BDL_POOL_FEE_ADDRESS : adresse de commission invalide");
+                std::process::exit(1)
+            })
+    });
     let stratum = a.listen.clone().map(|listen| {
         let payout_script = a
             .payout
@@ -101,17 +110,8 @@ fn run_node(a: NodeArgs) {
                 })
             })
             .unwrap_or_default();
-        let fee_script = std::env::var_os("BDL_POOL_FEE_ADDRESS").map(|address| {
-            address
-                .to_str()
-                .and_then(|a| monnaie::address::script_from_address(a).ok())
-                .unwrap_or_else(|| {
-                    eprintln!("BDL_POOL_FEE_ADDRESS : adresse de commission invalide");
-                    std::process::exit(1)
-                })
-        });
         PoolConfig {
-            fee_script,
+            fee_script: fee_script.clone(),
             listen_addr: listen,
             relay_addr: a.stratum_relay.clone(),
             payout_script,
@@ -133,7 +133,12 @@ fn run_node(a: NodeArgs) {
             .rpc_listen
             .unwrap_or_else(|| format!("127.0.0.1:{}", params::chain().rpc_port)),
         stratum,
-        cpu_stratum: a.cpu_stratum,
+        cpu_stratum: a
+            .cpu_stratum
+            .map(|listen_addr| monnaie::cpu_pool::CpuPoolConfig {
+                listen_addr,
+                fee_script,
+            }),
     };
     if let Err(e) = node::run(cfg) {
         eprintln!("nœud : {e}");

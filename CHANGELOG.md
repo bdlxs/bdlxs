@@ -2,12 +2,18 @@
 
 [Français](CHANGELOG.fr.md)
 
-## Next version
+## 1.5.0
 
-- RandomX blocks, for ordinary processors, **on regtest only**: nothing changes on the main network. `--randomx-height N`
-  allows them, `--cpu-stratum IP:PORT` opens a solo port for XMRig. Building now needs CMake and a C++ compiler.
-- The public starting node is now `node.bdl-pool.com:29650`. The old address, `pool.bdl-pool.com:53933`, no longer
-  answers: with 1.4.0, start a node with `--peer node.bdl-pool.com:29650`. The desktop wallet already knows it.
+**Required update, before block 11,000.** Nodes, pools and wallets with an older version will stop following the network
+there. Block 10,000 still needs 1.4.0 or later.
+
+- From block 11,000, ordinary processors can mine BXL with RandomX, next to SHA-256d. Never two RandomX blocks in a row,
+  same reward, separate difficulty. SHA-256d difficulty and miners (Bitaxe and others) are unaffected.
+- There can be up to twice as many blocks, and coins, per day.
+- A node uses about 260 MiB more memory once RandomX blocks exist. Final blocks: 12 blocks on top instead of 6.
+- `--cpu-stratum IP:PORT` opens a solo mining port for XMRig. The explorer shows the algorithm of each block.
+- Building from source now needs CMake and a C++ compiler.
+- The public starting node is now `node.bdl-pool.com:29650`; the desktop wallet knows it.
 
 ## 1.4.0
 

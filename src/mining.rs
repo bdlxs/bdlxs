@@ -90,6 +90,8 @@ pub struct LocalNode {
     pub rpc_password: Option<String>,
     /// Statistiques du serveur de minage, pour le RPC.
     pub pool_stats: Option<Arc<Mutex<crate::pool::PoolAccounting>>>,
+    /// De même pour les processeurs (`cpu_pool`).
+    pub cpu_stats: Option<Arc<Mutex<crate::pool::PoolAccounting>>>,
     /// Ni pair configuré ni écoute : mode solo de l'étape 1 (aucun thread réseau).
     pub solo: bool,
 }
@@ -707,9 +709,18 @@ pub(crate) fn dispatch_rpc(
             if let Some(a) = address {
                 crate::address::script_from_address(a)?;
             }
-            let stats = node.lock().unwrap().pool_stats.clone();
-            let stats = stats.unwrap_or_default();
-            let report = stats.lock().unwrap().report(address);
+            let (stats, cpu) = {
+                let n = node.lock().unwrap();
+                (
+                    n.pool_stats.clone().unwrap_or_default(),
+                    n.cpu_stats.clone(),
+                )
+            };
+            let mut report = stats.lock().unwrap().report(address);
+            // Les calculs RandomX ne s'ajoutent pas à ceux de SHA-256d.
+            if let Some(cpu) = cpu {
+                report["randomx"] = cpu.lock().unwrap().report(address);
+            }
             Ok(report)
         }
         "getconnectioncount" => {
