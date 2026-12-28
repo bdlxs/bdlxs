@@ -83,8 +83,10 @@ function showMining() {
   const ready = Boolean(server?.stratum);
   $("mining-config").hidden = !ready;
   $("bxl-wallet").hidden = !ready || !(cpu || coin === "BXL");
-  // La porte commune reconnaît TLS et V2 toute seule ; le solo BXL et les processeurs passent ailleurs.
-  const choice = ready && !cpu && server.stratum.endsWith(":22045");
+  // La porte commune reconnaît TLS et V2 toute seule. Le solo BXL garde sa propre adresse en V1.
+  const own = coin === "BXL" && scheme === "SOLO";
+  const door = own ? servers.BXL_PPLNS?.stratum : server?.stratum;
+  const choice = ready && !cpu && Boolean(door?.endsWith(":22045"));
   const link = choice ? $("mining-link").value : "tcp";
   $("link-choice").hidden = !choice;
   $("tls-help").hidden = link !== "ssl";
@@ -93,13 +95,13 @@ function showMining() {
   $("mining-status").textContent = ready
     ? `${names[scheme]} · ${cpu ? "RandomX" : "SHA-256d"}`
     : t(`Minage ${label} indisponible pour le moment.`, `${label} mining is currently unavailable.`);
-  $("stratum").textContent = ready ? { tcp: "stratum+tcp://", ssl: "stratum+ssl://", sv2: "stratum2+tcp://" }[link] + server.stratum : "";
+  $("stratum").textContent = ready ? { tcp: "stratum+tcp://", ssl: "stratum+ssl://", sv2: "stratum2+tcp://" }[link] + (link === "tcp" ? server.stratum : door) : "";
   const address = merged
     ? t("ADRESSE_BTC+ADRESSE_NMC", "BTC_ADDRESS+NMC_ADDRESS")
     : t(`ADRESSE_${label}`, `${label}_ADDRESS`);
   const prefix = { BCH: "bitcoincash:", XEC: "ecash:" }[coin] || "";
   // Une seule adresse pour tout, sauf le solo BXL : le mot de passe dit quoi miner.
-  const usual = scheme === "SOLO" && ["BXL", "BXL_RANDOMX", "BTC", "BTC_NMC"].includes(coin);
+  const usual = own ? link === "tcp" : scheme === "SOLO" && ["BXL_RANDOMX", "BTC", "BTC_NMC"].includes(coin);
   const password = usual ? "x" : `c=${coin},m=${scheme}`;
   $("worker-password").textContent = password;
   // V2 n'a pas de mot de passe : le choix suit le nom.
