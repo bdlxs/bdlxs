@@ -160,7 +160,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "bdlxs-wallet"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "chrono",
  "eframe",
@@ -1546,7 +1546,7 @@ dependencies = [
 
 [[package]]
 name = "monnaie"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "argon2",
  "bip39",

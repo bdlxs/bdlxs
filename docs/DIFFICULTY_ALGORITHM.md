@@ -5,7 +5,7 @@
 > **24/12/2026 : activé sur le réseau principal au bloc 2100**, par décision du propriétaire. La protection de
 > 2 h y est active depuis ce jour. La suite décrit l'étude, faite avant cette décision.
 
-> **Blocs RandomX** : règles et difficulté dans [CONSENSUS_SPEC.md](CONSENSUS_SPEC.md), dès le bloc 11 000.
+> **Blocs RandomX** : règles et difficulté dans [CONSENSUS_SPEC.md](CONSENSUS_SPEC.md), dès le bloc 10 100.
 
 État pendant l'étude : **programmé en regtest seulement**. Sur le réseau principal, la règle reste LWMA-1 et le
 nœud refuse l'option. Pourquoi ce choix : [ASIC_RESISTANCE.md](ASIC_RESISTANCE.md), section 4.

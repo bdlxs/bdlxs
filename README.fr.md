@@ -39,7 +39,7 @@ vos clés. Une page web est moins sûre qu'un programme installé : pour de peti
 ## Règles de la monnaie
 
 **Les règles changent au bloc 10 000** (vers le 29 décembre 2026) : passez en 1.4.0 avant ce bloc. **Les processeurs
-peuvent miner aussi dès le bloc 11 000**, avec RandomX : passez en 1.5.0 avant celui-là.
+peuvent miner aussi dès le bloc 10 100**, avec RandomX : passez en 1.5.1 avant celui-là.
 
 | | |
 |---|---|

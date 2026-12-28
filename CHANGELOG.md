@@ -2,8 +2,14 @@
 
 [Français](CHANGELOG.fr.md)
 
-## Next version
+## 1.5.1
 
+**Required update, before block 10,100 (around 1 January 2027).** RandomX starts at block 10,100 instead of 11,000. This
+replaces 1.5.0: a node, pool or wallet still on 1.5.0 or older will stop following the network at that block.
+
+- Same rules as 1.5.0 otherwise: see below, reading 10,100 instead of 11,000.
+- `--cpu-stratum`: miners coming through a local relay are welcome, one that finds nothing for ten minutes leaves its
+  place, and miners are told at once when RandomX has not started.
 - Each mining port has its own optional 2% fee: `BDL_CPU_FEE_ADDRESS` for processors, `BDL_POOL_FEE_ADDRESS` for SHA-256d.
 
 ## 1.5.0

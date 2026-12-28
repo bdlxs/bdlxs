@@ -42,7 +42,7 @@ The command-line program speaks English; set `BDLXS_LANG=fr` for French. Comment
 ## Coin rules
 
 **The rules change at block 10,000** (around 29 December 2026): update to 1.4.0 before that block. **Processors can mine
-too from block 11,000**, with RandomX: update to 1.5.0 before that one.
+too from block 10,100**, with RandomX: update to 1.5.1 before that one.
 
 | | |
 |---|---|

@@ -120,10 +120,10 @@ function showMining() {
     return;
   }
   if (cpu && ready) {
-    const early = tip < 10_999;
+    const early = tip < 10_099;
     if (early) $("mining-status").textContent = t(
-      `Solo · RandomX. Le minage commence au bloc 11 000 ; nous en sommes au bloc ${number(tip)}.`,
-      `Solo · RandomX. Mining starts at block 11,000; we are at block ${number(tip)}.`,
+      `Solo · RandomX. Le minage commence au bloc 10 100 ; nous en sommes au bloc ${number(tip)}.`,
+      `Solo · RandomX. Mining starts at block 10,100; we are at block ${number(tip)}.`,
     );
     $("mining-help").textContent = t(
       `Pour un ordinateur, avec XMRig : xmrig -a rx/0 -o ${server.stratum} -u ADRESSE_BXL.pc -p x. Si vous trouvez un bloc, vous recevez ${100 - server.fee} % de sa récompense. Il n'y a jamais deux blocs RandomX de suite : après chacun, XMRig affiche une déconnexion et attend le bloc SHA-256d suivant, parfois près d'une heure. C'est normal.`,
@@ -183,7 +183,7 @@ async function loadStatus() {
   showFacts("poolfacts", pool);
   solo = { scheme: "SOLO", state: "open", workers: s.pool.miners, hashrate: s.pool.hashrate, blocks_found: s.pool.found };
   showBxlModes();
-  $("change").hidden = n.height >= 11_000;
+  $("change").hidden = n.height >= 10_100;
   $("undone").hidden = !n.undone;
   if (n.undone) {
     const at = when(n.undone.time);

@@ -2,8 +2,15 @@
 
 [English](CHANGELOG.md)
 
-## Prochaine version
+## 1.5.1
 
+**Mise à jour obligatoire avant le bloc 10 100 (vers le 1er janvier 2027).** RandomX commence au bloc 10 100 au lieu du
+11 000. Cette version remplace la 1.5.0 : un nœud, une pool ou un portefeuille resté en 1.5.0 ou plus ancien cessera de
+suivre le réseau à ce bloc.
+
+- Pour le reste, mêmes règles que la 1.5.0 : voir plus bas, en lisant 10 100 au lieu de 11 000.
+- `--cpu-stratum` : les mineurs venus par un relais local sont acceptés, celui qui ne trouve rien pendant dix minutes
+  laisse sa place, et les mineurs savent tout de suite que RandomX n'a pas commencé.
 - Chaque porte de minage a sa propre commission de 2 %, facultative : `BDL_CPU_FEE_ADDRESS` pour les processeurs,
   `BDL_POOL_FEE_ADDRESS` pour SHA-256d.
 

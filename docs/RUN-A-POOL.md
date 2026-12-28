@@ -85,7 +85,7 @@ The figures are also available as JSON: `/api/v1/status`, `/api/v1/blocks`, `/ap
 
 If you change the texts, edit the files in `site/` and rebuild. Please do not present your pool as bdl-pool.com.
 
-## Processors (RandomX), from block 11,000
+## Processors (RandomX), from block 10,100
 
 `--cpu-stratum IP:PORT` opens a second solo port, for XMRig (`xmrig -a rx/0 -o HOST:PORT -u BXL_ADDRESS.pc -p x`). Each
 port has its own optional 2% fee, paid straight from the block: `BDL_POOL_FEE_ADDRESS` for SHA-256d, `BDL_CPU_FEE_ADDRESS`
