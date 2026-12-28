@@ -592,6 +592,12 @@ const TABLE: &[(&str, &str)] = &[
     ("nœud indisponible", "node unavailable"),
     ("blocs inconnus", "unknown blocks"),
     ("bloc inconnu", "unknown block"),
+    ("transaction inconnue", "unknown transaction"),
+    ("txid attendu", "expected a txid"),
+    (
+        "transactions en cours de lecture, réessayez",
+        "still reading transactions, try again",
+    ),
     ("adresse invalide", "invalid address"),
     ("en-tête absent", "header missing"),
     ("bloc absent", "block missing"),

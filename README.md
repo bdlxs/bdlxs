@@ -254,6 +254,7 @@ curl -s http://127.0.0.1:39736 -d '{"id":1,"method":"getpeerinfo","params":[]}'
   `conntime`, `bytesrecv`, `bytessent`, `version`, `subver`, `startingheight`, `synced_headers`, `synced_blocks`)
 - `uptime`: seconds since the node started
 - `getmempoolinfo`: waiting transactions
+- `gettransaction TXID`: one transaction of the chain, or waiting
 - `getblocktemplate`, `submitblock`: mining
 - `generate [N, ADDRESS]`: mine N blocks on the CPU, with `--regtest` only
 

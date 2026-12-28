@@ -394,6 +394,10 @@ impl Site {
                 self.rpc.call("getblocks", json!([from, PAGE])),
                 "blocs inconnus",
             ),
+            Question::Tx(t) => answer(
+                self.rpc.call("gettransaction", json!([t])),
+                "transaction inconnue",
+            ),
             Question::Block(b) => answer(self.rpc.call("getblock", json!([b])), "bloc inconnu"),
             Question::Miner(a) => answer(
                 self.rpc.call("getpoolstats", json!([a])),
@@ -414,6 +418,7 @@ enum Question {
     Blocks(Option<u32>),
     /// Hauteur ou empreinte.
     Block(String),
+    Tx(String),
     Miner(String),
 }
 
@@ -438,6 +443,9 @@ impl Question {
             // Une seule écriture par bloc : « 007 » ou des majuscules ne font pas une autre question.
             Some(("block", b)) if b.len() == 64 && b.bytes().all(|c| c.is_ascii_hexdigit()) => {
                 Some(Question::Block(b.to_ascii_lowercase()))
+            }
+            Some(("tx", t)) if t.len() == 64 && t.bytes().all(|c| c.is_ascii_hexdigit()) => {
+                Some(Question::Tx(t.to_ascii_lowercase()))
             }
             Some(("block", b)) => Some(Question::Block(b.parse::<u32>().ok()?.to_string())),
             Some(("miner", a)) => Some(Question::Miner(word(a, 90)?)),
@@ -957,6 +965,11 @@ mod tests {
         assert_eq!(block["height"], 30);
         assert_eq!(block, body(&get("/api/v1/block/30")));
         assert!(get("/api/v1/block/31").starts_with("HTTP/1.1 404"));
+        let txid = block["txs"][0]["txid"].as_str().unwrap();
+        std::thread::sleep(Duration::from_secs(1)); // `MAX_ASKED_EACH`
+        let tx = body(&get(&format!("/api/v1/tx/{}", txid.to_uppercase())));
+        assert_eq!((&tx["txid"], &tx["height"]), (&json!(txid), &json!(30)));
+        assert!(get(&format!("/api/v1/tx/{tip}")).starts_with("HTTP/1.1 404"));
         assert!(get("/api/v1/miner/pas-une").starts_with("HTTP/1.1 404"));
         // Des demandes toutes différentes : le nœud n'en voit que quelques-unes, l'accueil marche.
         let refused = (1_000..1_060)

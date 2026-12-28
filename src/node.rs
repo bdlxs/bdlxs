@@ -95,6 +95,7 @@ pub fn open_node(dir: &Path) -> Result<LocalNode, String> {
         sync_watch: None,
         peer_view: None,
         started: std::time::Instant::now(),
+        tx_index: Default::default(),
         rpc_password: None,
         pool_stats: None,
         cpu_stats: None,

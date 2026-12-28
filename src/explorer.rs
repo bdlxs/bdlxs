@@ -2,17 +2,22 @@
 
 use crate::block::Block;
 use crate::consensus::{algo, Algo};
-use crate::header::{hex_to_internal, internal_to_hex};
+use crate::header::{hex_to_internal, internal_to_hex, Hash256};
 use crate::mining::LocalNode;
 use crate::pool::network_difficulty;
 use crate::store::HeaderStore;
+use crate::tx::Transaction;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 /// Blocs au plus par appel, et transactions détaillées au plus par bloc.
 const MAX_BLOCKS: u64 = 50;
 const MAX_TXS: usize = 100;
 const MAX_OUTPUTS: usize = 100;
+const MAX_INPUTS: usize = 100;
+/// Blocs ajoutés au plus à l'index des transactions par demande : la réponse vient toujours vite.
+const MAX_INDEXED: usize = 50_000;
 /// Blocs sur lesquels la puissance du réseau est estimée.
 const WINDOW: u32 = 60;
 /// Un grand retour en arrière de la chaîne est signalé pendant ce temps (secondes).
@@ -65,6 +70,109 @@ pub fn blocks(node: &Mutex<LocalNode>, params: &Value) -> Result<Value, String> 
     Ok(Value::Array(list))
 }
 
+fn outputs(t: &Transaction) -> Vec<Value> {
+    let show = |o: &crate::tx::TxOut| {
+        json!({ "value": o.value,
+            "address": crate::address::address_from_script(&o.script_pubkey) })
+    };
+    t.outputs.iter().take(MAX_OUTPUTS).map(show).collect()
+}
+
+/// Où se trouve chaque transaction de la chaîne active. Fait à la première question, puis complété.
+#[derive(Default)]
+pub struct TxIndex {
+    /// Empreinte des blocs lus, depuis le bloc 1.
+    blocks: Vec<Hash256>,
+    /// Début du txid (assez pour les distinguer) et hauteur ; le bloc relu fait foi.
+    heights: HashMap<u64, u32>,
+}
+
+fn short(txid: &Hash256) -> u64 {
+    u64::from_le_bytes(txid[..8].try_into().unwrap())
+}
+
+impl TxIndex {
+    /// Suit la chaîne active. Le nœud est rendu entre deux blocs. Faux : il reste des blocs à lire.
+    fn follow(&mut self, node: &Mutex<LocalNode>) -> Result<bool, String> {
+        for _ in 0..MAX_INDEXED {
+            let mut n = node.lock().unwrap();
+            // Blocs défaits depuis la dernière fois
+            let kept = self.blocks.len();
+            while let Some(last) = self.blocks.last() {
+                if self.blocks.len() as u32 <= n.utxo.height() && n.tree.is_active(last) {
+                    break;
+                }
+                self.blocks.pop();
+            }
+            if self.blocks.len() < kept {
+                let top = self.blocks.len() as u32;
+                self.heights.retain(|_, h| *h <= top);
+            }
+            let next = self.blocks.len() as u32 + 1;
+            if next > n.utxo.height() {
+                return Ok(true);
+            }
+            let b = block_at(&mut n, next)?;
+            drop(n);
+            for t in &b.txs {
+                self.heights.insert(short(&t.txid()), next);
+            }
+            self.blocks.push(b.header.hash());
+        }
+        Ok(false)
+    }
+}
+
+/// `gettransaction TXID` : confirmée dans la chaîne active, ou en attente.
+pub fn transaction(
+    node: &Mutex<LocalNode>,
+    index: &Mutex<TxIndex>,
+    params: &Value,
+) -> Result<Value, String> {
+    let wanted = params[0].as_str().unwrap_or_default();
+    if wanted.len() != 64 || !wanted.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("txid attendu".into());
+    }
+    let txid = hex_to_internal(wanted);
+    let mut index = index.lock().unwrap();
+    let complete = index.follow(node)?;
+    let height = index.heights.get(&short(&txid)).copied();
+    drop(index);
+    let mut n = node.lock().unwrap();
+    if let Some(height) = height.filter(|h| *h <= n.utxo.height()) {
+        let b = block_at(&mut n, height)?;
+        if let Some(t) = b.txs.iter().find(|t| t.txid() == txid) {
+            let mut out = describe(t);
+            out["height"] = height.into();
+            out["block"] = internal_to_hex(&b.header.hash()).into();
+            out["time"] = b.header.time.into();
+            out["confirmations"] = (n.utxo.height() - height + 1).into();
+            out["final"] = (n.tree.is_final(height) == Some(true)).into();
+            return Ok(out);
+        }
+    }
+    if let Some(e) = n.mempool.get(&txid) {
+        let mut out = describe(&e.tx);
+        out["confirmations"] = 0.into();
+        return Ok(out);
+    }
+    Err(match complete {
+        true => "transaction inconnue".into(),
+        false => "transactions en cours de lecture, réessayez".into(),
+    })
+}
+
+fn describe(t: &Transaction) -> Value {
+    let from = t.inputs.iter().filter(|_| !t.is_coinbase());
+    let from = from
+        .take(MAX_INPUTS)
+        .map(|i| json!({ "txid": internal_to_hex(&i.prevout.txid), "vout": i.prevout.vout }));
+    json!({ "txid": internal_to_hex(&t.txid()), "coinbase": t.is_coinbase(),
+        "size": t.serialize(true).len(), "inputs": from.collect::<Vec<_>>(),
+        "input_count": if t.is_coinbase() { 0 } else { t.inputs.len() },
+        "outputs": outputs(t), "output_count": t.outputs.len() })
+}
+
 /// `getblock HAUTEUR|EMPREINTE`.
 pub fn block(n: &mut LocalNode, params: &Value) -> Result<Value, String> {
     let wanted = params[0].as_str().ok_or("hauteur ou empreinte attendue")?;
@@ -83,12 +191,8 @@ pub fn block(n: &mut LocalNode, params: &Value) -> Result<Value, String> {
         .iter()
         .take(MAX_TXS)
         .map(|t| {
-            let outputs = t.outputs.iter().take(MAX_OUTPUTS).map(|o| {
-                json!({ "value": o.value,
-                    "address": crate::address::address_from_script(&o.script_pubkey) })
-            });
             json!({ "txid": internal_to_hex(&t.txid()), "coinbase": t.is_coinbase(),
-                "outputs": outputs.collect::<Vec<_>>(), "output_count": t.outputs.len() })
+                "outputs": outputs(t), "output_count": t.outputs.len() })
         })
         .collect();
     Ok(json!({
@@ -184,6 +288,41 @@ mod tests {
     use crate::chainstate::{add_block, testutil::*};
     use crate::params::COIN;
     use crate::tx::TxOut;
+
+    #[test]
+    fn transactions_are_found_and_follow_the_chain() {
+        let dir = temp_dir("txindex");
+        let mut n = crate::node::open_node(&dir).unwrap();
+        let first = *grow(&mut n, g(), 1, 1).last().unwrap();
+        grow(&mut n, first, 2, 1);
+        let node = Mutex::new(n);
+        let index = Mutex::default();
+        let ask = |txid: &str| transaction(&node, &index, &json!([txid]));
+        let coinbase = |h: u32| {
+            let b = block_at(&mut node.lock().unwrap(), h).unwrap();
+            internal_to_hex(&b.txs[0].txid())
+        };
+        let (low, high) = (coinbase(1), coinbase(3));
+        let t = ask(&low).unwrap();
+        assert_eq!((&t["height"], &t["confirmations"]), (&json!(1), &json!(3)));
+        assert_eq!(
+            (&t["coinbase"], &t["input_count"]),
+            (&json!(true), &json!(0))
+        );
+        assert_eq!(t["txid"], json!(low));
+        assert_eq!(t["outputs"][0]["value"], 50 * COIN);
+        assert_eq!(ask(&high).unwrap()["height"], 3);
+        // Une branche plus longue défait les blocs 2 et 3.
+        grow(&mut node.lock().unwrap(), first, 3, 2);
+        assert!(ask(&high).is_err());
+        assert_eq!(ask(&low).unwrap()["confirmations"], 4);
+        assert_eq!(ask(&coinbase(4)).unwrap()["height"], 4);
+        assert_eq!(index.lock().unwrap().heights.len(), 4);
+        for bad in ["", "12", &"z".repeat(64), &"0".repeat(64)] {
+            assert!(ask(bad).is_err(), "{bad}");
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
 
     #[test]
     fn supply_counts_only_the_coins_that_exist() {

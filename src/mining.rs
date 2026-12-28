@@ -86,6 +86,8 @@ pub struct LocalNode {
     pub sync_watch: Option<(Hash256, Instant)>,
     /// Pairs connectés, pour le RPC ; `None` sans réseau.
     pub peer_view: Option<crate::net::PeerView>,
+    /// Index des transactions, pour l'explorateur.
+    pub tx_index: Arc<Mutex<crate::explorer::TxIndex>>,
     /// Démarrage du nœud.
     pub started: Instant,
     /// Exigé par les commandes RPC sensibles, refusées sans lui (voir `rpcauth`).
@@ -704,6 +706,10 @@ pub(crate) fn dispatch_rpc(
         "getblocks" => crate::explorer::blocks(node, params_val),
         "getrawblock" => crate::explorer::raw_block(&mut node.lock().unwrap(), params_val),
         "getblock" => crate::explorer::block(&mut node.lock().unwrap(), params_val),
+        "gettransaction" => {
+            let index = Arc::clone(&node.lock().unwrap().tx_index);
+            crate::explorer::transaction(node, &index, params_val)
+        }
         "getsupply" => crate::explorer::supply(&mut node.lock().unwrap()),
         "getnetworkstats" => crate::explorer::network(&mut node.lock().unwrap()),
         // Sans adresse : totaux. Avec : appareils de cette adresse.

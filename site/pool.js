@@ -346,6 +346,38 @@ function showBlocks(list, append) {
   $("older").hidden = !oldest;
 }
 
+const txLink = (txid) => el("a", short(txid), { href: `#tx/${txid}`, title: txid });
+
+async function showTx(id) {
+  const x = await api(`tx/${encodeURIComponent(id)}`);
+  const waiting = x.confirmations === 0;
+  const paid = x.outputs.filter((o) => o.value > 0);
+  const lines = [
+    line(t("Identifiant", "ID"), el("code", x.txid)),
+    line(t("Type", "Type"), x.coinbase ? t("Récompense de minage", "Mining reward") : t("Envoi", "Transfer")),
+    line("Confirmations", waiting ? t("En attente d'un bloc", "Waiting for a block") : number(x.confirmations) + (x.final ? t(" (définitif)", " (final)") : "")),
+  ];
+  if (!waiting) lines.push(line(t("Bloc", "Block"), blockLink(x.height)), line(t("Heure", "Time"), when(x.time)));
+  lines.push(line(t("Taille", "Size"), `${number(x.size)} ${t("octets", "bytes")}`));
+  const more = (shown, all) => (all > shown ? [el("p", t(`Les ${shown} premières sur ${number(all)}.`, `First ${shown} of ${number(all)}.`))] : []);
+  const parts = [
+    el("p", el("a", t("Retour à l'accueil", "Back to home"), { href: "#" })),
+    el("h2", "Transaction"),
+    wide(el("table", lines)),
+    el("h3", t("Reçu par", "Received by")),
+    wide(el("table", paid.map((o) => row([minerLink(o.address), coins(o.value)])))),
+    ...more(x.outputs.length, x.output_count),
+  ];
+  if (x.inputs.length) {
+    parts.push(
+      el("h3", t("Pièces dépensées, venues de", "Coins spent, coming from")),
+      wide(el("table", x.inputs.map((i) => row([txLink(i.txid)])))),
+      ...more(x.inputs.length, x.input_count),
+    );
+  }
+  return parts;
+}
+
 async function showBlock(id) {
   const b = await api(`block/${encodeURIComponent(id)}`);
   tip = Math.max(tip, b.height + b.confirmations - 1);
@@ -354,7 +386,7 @@ async function showBlock(id) {
   if (b.confirmations > 1) nav.push(" ", el("a", t("Bloc suivant", "Next block"), { href: `#bloc/${b.height + 1}` }));
   const txs = b.txs.map((tx) =>
     row([
-      el("span", short(tx.txid), { title: tx.txid }),
+      txLink(tx.txid),
       tx.coinbase ? t("Récompense", "Reward") : t("Envoi", "Transfer"),
       tx.outputs.filter((o) => o.value > 0).map((o) => el("div", [coins(o.value), t(" pour ", " to "), minerLink(o.address)])),
     ]),
@@ -479,7 +511,7 @@ let shown = null;
 async function route() {
   const mine = ++turn;
   const [kind, id] = decodeURIComponent(location.hash.slice(1)).split("/");
-  const page = { bloc: showBlock, mineur: showMiner }[kind];
+  const page = { bloc: showBlock, mineur: showMiner, tx: showTx }[kind];
   $("home").hidden = !!page;
   document.body.classList.toggle("reading", !!page);
   $("detail").hidden = !page;
@@ -539,12 +571,14 @@ async function refresh() {
   }
 }
 
-$("search").addEventListener("submit", (e) => {
+$("search").addEventListener("submit", async (e) => {
   e.preventDefault();
   const w = $("wanted").value.trim();
   if (!w) return;
-  const isBlock = /^\d+$/.test(w) || /^[0-9a-f]{64}$/i.test(w);
-  location.hash = `${isBlock ? "bloc" : "mineur"}/${encodeURIComponent(w)}`;
+  let kind = /^\d+$/.test(w) ? "bloc" : "mineur";
+  // Une empreinte de bloc et un identifiant de transaction s'écrivent pareil.
+  if (/^[0-9a-f]{64}$/i.test(w)) kind = await api(`tx/${w}`).then(() => "tx", () => "bloc");
+  location.hash = `${kind}/${encodeURIComponent(w)}`;
 });
 $("rewards-search").addEventListener("submit", (e) => {
   e.preventDefault();
