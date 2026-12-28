@@ -2,6 +2,15 @@
 
 [Français](CHANGELOG.fr.md)
 
+## 1.5.2
+
+Optional update: the rules of the coin do not change. 1.5.1 keeps following the network.
+
+- `getpeerinfo`: traffic, connection time, version and height of each peer, with the field names of Bitcoin Core, so
+  that its monitoring tools can show them. `addr` and `inbound` are unchanged.
+- `uptime`: seconds since the node started.
+- The node tells its real version to its peers. Older ones all say `0.2.0`.
+
 ## 1.5.1
 
 **Required update, before block 10,100 (around 1 January 2027).** RandomX starts at block 10,100 instead of 11,000. This

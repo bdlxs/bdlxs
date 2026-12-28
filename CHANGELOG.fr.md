@@ -2,6 +2,15 @@
 
 [English](CHANGELOG.md)
 
+## 1.5.2
+
+Mise à jour facultative : les règles de la monnaie ne changent pas. La 1.5.1 suit toujours le réseau.
+
+- `getpeerinfo` : trafic, heure de connexion, version et hauteur de chaque pair, sous les mêmes noms que Bitcoin Core,
+  pour que ses outils de suivi puissent les afficher. `addr` et `inbound` ne changent pas.
+- `uptime` : durée de marche du nœud, en secondes.
+- Le nœud annonce sa vraie version aux autres. Les plus anciens annoncent tous `0.2.0`.
+
 ## 1.5.1
 
 **Mise à jour obligatoire avant le bloc 10 100 (vers le 1er janvier 2027).** RandomX commence au bloc 10 100 au lieu du
