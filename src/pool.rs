@@ -1157,7 +1157,7 @@ fn handle_stratum_client(
     let (mut period, mut messages) = (connected, 0);
     let mut reader = BufReader::new(stream);
     // Extranonce unique dès subscribe : Stratum exige sa valeur dans la réponse subscribe.
-    let connection_extranonce1 = state.lock().unwrap().alloc_extranonce1();
+    let mut connection_extranonce1 = state.lock().unwrap().alloc_extranonce1();
     let mut worker_name: Option<String> = None;
     let mut session_id: Option<u64> = None;
     let mut subscribed = false;
@@ -1183,6 +1183,13 @@ fn handle_stratum_client(
         let params = &req["params"];
         match method {
             "mining.subscribe" => {
+                // La porte commune a déjà répondu au mineur : elle redonne ici la valeur annoncée.
+                let told = params[1]
+                    .as_str()
+                    .filter(|t| strict && !subscribed && t.len() == 8);
+                if let Some(told) = told.and_then(|t| u32::from_str_radix(t, 16).ok()) {
+                    connection_extranonce1 = told.to_be_bytes();
+                }
                 subscribed = true;
                 let en1 = connection_extranonce1;
                 send_json(
@@ -2164,6 +2171,25 @@ mod tests {
         // Sous la limite, tout va bien ; le travail périmé seul ne coupe personne.
         assert!(!is_cut(&mut login(addr), (10..150).map(bad_share)));
         assert!(is_cut(&mut login(addr), (10..MAX_MESSAGES + 15).map(ping)));
+    }
+
+    /// La porte commune annonce la valeur au mineur avant de le confier à cette pool.
+    #[test]
+    fn the_common_door_chooses_the_extranonce() {
+        let told = |relayed: bool, asked: &str| {
+            let mut c = TcpStream::connect(server_with(relayed).0).unwrap();
+            writeln!(
+                c,
+                "{}",
+                json!({"id": 1, "method": "mining.subscribe", "params": ["porte", asked]})
+            )
+            .unwrap();
+            let v = read_until(&mut BufReader::new(c), |v| v["id"] == 1).unwrap();
+            v["result"][1].as_str().unwrap().to_string()
+        };
+        assert_eq!(told(true, "00a1b2c3"), "00a1b2c3");
+        assert_ne!(told(true, "00a1b2"), "00a1b2");
+        assert_ne!(told(false, "00a1b2c3"), "00a1b2c3");
     }
 
     /// Dépasser sa propre limite ne fait couper personne ; seule la part commune pleine le permet.
