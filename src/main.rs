@@ -160,7 +160,8 @@ fn usage() -> ! {
          \x20       monnaie --mine-genesis --main|--testnet|--regtest --time UNIX --message TEXTE\n\
          \x20       monnaie wallet new|address|balance|password|words|move|restore|search|send ADRESSE MONTANT [--fee-rate N] [--testnet|--regtest] [--datadir D] [--rpc IP:PORT]\n\
          \x20       monnaie chain list | choose HASH [--testnet|--regtest] [--datadir D] [--rpc IP:PORT]\n\
-         \x20       monnaie web IP:PORT [SERVEUR_DE_MINAGE:PORT] [--testnet|--regtest] [--rpc IP:PORT]"
+         \x20       monnaie web IP:PORT [SERVEUR_DE_MINAGE:PORT] [--testnet|--regtest] [--rpc IP:PORT]\n\
+         \x20       monnaie --version"
     );
     std::process::exit(2)
 }
@@ -285,6 +286,10 @@ fn main() {
     let french = std::env::var("BDLXS_LANG").is_ok_and(|l| l.to_lowercase().starts_with("fr"));
     monnaie::lang::set_english(!french);
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(raw.first().map(String::as_str), Some("--version" | "-version" | "-V")) {
+        println!("BDLXS monnaie v{}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     if raw.first().map(String::as_str) == Some("wallet") {
         run_wallet(raw[1..].to_vec());
     }

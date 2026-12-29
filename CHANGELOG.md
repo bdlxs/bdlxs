@@ -2,6 +2,13 @@
 
 [Français](CHANGELOG.fr.md)
 
+## 1.5.5
+
+Optional update if you already run 1.5.3 or 1.5.4: the rules of the coin do not change. On an older version, update
+before block 10,300 (see 1.5.3).
+
+- `monnaie --version` (or `-V`): prints the version and exits.
+
 ## 1.5.4
 
 Optional update if you already run 1.5.3: the rules of the coin do not change. On an older version, update before

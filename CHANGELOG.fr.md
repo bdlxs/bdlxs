@@ -2,6 +2,13 @@
 
 [English](CHANGELOG.md)
 
+## 1.5.5
+
+Mise à jour facultative si vous avez déjà la 1.5.3 ou la 1.5.4 : les règles de la monnaie ne changent pas. Avec une
+version plus ancienne, mettez à jour avant le bloc 10 300 (voir 1.5.3).
+
+- `monnaie --version` (ou `-V`) : affiche la version et s'arrête.
+
 ## 1.5.4
 
 Mise à jour facultative si vous avez déjà la 1.5.3 : les règles de la monnaie ne changent pas. Avec une version plus

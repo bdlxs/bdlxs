@@ -743,6 +743,7 @@ mod tests {
     #[test]
     fn nothing_is_left_in_french() {
         const INTERNAL: &[&str] = &[
+            "BDLXS monnaie v{}",
             "genesis_time: {time},",
             "genesis_nonce: {nonce},",
             "genesis_message: {message:?},",
