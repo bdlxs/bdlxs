@@ -176,11 +176,11 @@ footer{border-top:1px solid var(--line);padding-block:2.5rem 3rem;color:var(--mu
 
 /* Au format du badge de MiningBoard. */
 footer>a{display:inline-flex;align-items:center;min-height:40px}
-.badges{display:flex;flex-wrap:wrap;gap:.6rem;flex-basis:100%;margin-top:.6rem}
+.badges{display:flex;flex-wrap:wrap;gap:10px;flex-basis:100%;margin-top:.6rem}
 .badges img{display:block}
-.tracked{display:inline-flex;align-items:center;gap:.5rem;height:44px;padding:0 .7rem 0 .45rem;border:1px solid #30363d;border-radius:10px;background:#161b22;color:#e6edf3;font-size:.95rem;font-weight:700;line-height:1.15;text-decoration:none}
-.tracked:hover{color:#e6edf3}
-.tracked small{display:block;font-size:.55rem;font-weight:500;letter-spacing:.04em;color:#8b949e}
+/* Le cadre et le texte viennent du même dessin que MiningBoard ; le logo est posé à la place du M. */
+.tracked{position:relative}
+.tracked img+img{position:absolute;left:8px;top:8px;border-radius:6.12px}
 
 
 .groups{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:1rem;margin:1.8rem 0 0}

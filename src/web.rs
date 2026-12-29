@@ -92,6 +92,11 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../site/coinminerstats.png"),
     ),
     (
+        "/coinminerstats.svg",
+        "image/svg+xml",
+        include_bytes!("../site/coinminerstats.svg"),
+    ),
+    (
         "/miningboard.svg",
         "image/svg+xml",
         include_bytes!("../site/miningboard.svg"),
