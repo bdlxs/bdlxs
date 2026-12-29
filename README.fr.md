@@ -38,8 +38,9 @@ vos clés. Une page web est moins sûre qu'un programme installé : pour de peti
 
 ## Règles de la monnaie
 
-**Les règles changent au bloc 10 000** (vers le 29 décembre 2026) : passez en 1.4.0 avant ce bloc. **Les processeurs
-peuvent miner aussi dès le bloc 10 100**, avec RandomX : passez en 1.5.1 avant celui-là.
+**Tous les nœuds, pools et portefeuilles doivent être en 1.5.3 ou plus récent avant le bloc 10 300**, où la difficulté
+minimale SHA-256d descend à 100 000. Une version plus ancienne se retrouverait sur une autre chaîne. **Les processeurs
+peuvent miner aussi dès le bloc 10 100**, avec RandomX : il faut déjà la 1.5.1.
 
 | | |
 |---|---|

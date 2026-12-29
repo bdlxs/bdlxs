@@ -41,8 +41,9 @@ The command-line program speaks English; set `BDLXS_LANG=fr` for French. Comment
 
 ## Coin rules
 
-**The rules change at block 10,000** (around 29 December 2026): update to 1.4.0 before that block. **Processors can mine
-too from block 10,100**, with RandomX: update to 1.5.1 before that one.
+**Every node, pool and wallet needs version 1.5.3 or later before block 10,300**, where the minimum SHA-256d difficulty
+drops to 100,000. Older versions would end up on a different chain. **Processors can mine too from block 10,100**, with
+RandomX: that already needs 1.5.1.
 
 | | |
 |---|---|
