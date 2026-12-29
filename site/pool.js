@@ -203,7 +203,7 @@ async function loadStatus() {
   showFacts("poolfacts", pool);
   solo = { scheme: "SOLO", state: "open", workers: s.pool.miners, hashrate: s.pool.hashrate, blocks_found: s.pool.found };
   showBxlModes();
-  $("change").hidden = n.height >= 10_100;
+  $("change").hidden = n.height >= 10_300;
   $("undone").hidden = !n.undone;
   if (n.undone) {
     const at = when(n.undone.time);
