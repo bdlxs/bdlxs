@@ -165,10 +165,13 @@ fn page(path: &str) -> Option<&'static str> {
     }
 }
 
+/// Le style, où les images et les polices portent aussi leur empreinte.
+static STYLE_CSS: LazyLock<String> = LazyLock::new(|| stamped_assets(STYLE));
+
 fn stamped(html: &str) -> String {
     let files: [(&str, &[u8]); 6] = [
         ("/coin.js", COIN_SCRIPT.as_bytes()),
-        ("/style.css", STYLE.as_bytes()),
+        ("/style.css", STYLE_CSS.as_bytes()),
         ("/ui.js", UI.as_bytes()),
         ("/pool.js", SCRIPT.as_bytes()),
         ("/wallet.js", WALLET_SCRIPT.as_bytes()),
@@ -176,13 +179,25 @@ fn stamped(html: &str) -> String {
     ];
     files
         .iter()
-        .fold(html.to_string(), |page, (name, content)| {
-            let hash = crate::header::internal_to_hex(&crate::header::sha256d(content));
-            page.replace(
-                &format!("\"{name}\""),
-                &format!("\"{name}?v={}\"", &hash[..12]),
-            )
+        .fold(stamped_assets(html), |page, (name, content)| {
+            stamp(&page, name, content)
         })
+}
+
+fn stamped_assets(text: &str) -> String {
+    ASSETS
+        .iter()
+        .fold(text.to_string(), |text, (name, _, content)| {
+            stamp(&text, name, content)
+        })
+}
+
+fn stamp(text: &str, name: &str, content: &[u8]) -> String {
+    let hash = crate::header::internal_to_hex(&crate::header::sha256d(content));
+    text.replace(
+        &format!("\"{name}\""),
+        &format!("\"{name}?v={}\"", &hash[..12]),
+    )
 }
 
 #[derive(Clone)]
@@ -329,7 +344,7 @@ impl Site {
             "/whitepaper.pdf" | "/bdlxs/whitepaper.pdf" => {
                 return reply("200 OK", "application/pdf", PDF)
             }
-            "/style.css" => return reply("200 OK", "text/css; charset=utf-8", STYLE),
+            "/style.css" => return reply("200 OK", "text/css; charset=utf-8", STYLE_CSS.as_str()),
             "/ui.js" => return reply("200 OK", "text/javascript; charset=utf-8", UI),
             "/pool.js" => return reply("200 OK", "text/javascript; charset=utf-8", SCRIPT),
             "/coin.js" => return reply("200 OK", "text/javascript; charset=utf-8", COIN_SCRIPT),
@@ -955,10 +970,8 @@ mod tests {
         for name in ["/wallet.js", "/wallet.wasm"] {
             assert!(parts.iter().any(|p| p.starts_with(name)), "{name}");
         }
-        for p in parts
-            .iter()
-            .filter(|p| p.contains(".js") || p.contains(".css"))
-        {
+        // Les adresses complètes (`https://…`) servent aux aperçus des réseaux sociaux.
+        for p in parts.iter().filter(|p| p.starts_with('/')) {
             assert!(p.contains("?v="), "{p} pourrait rester ancien");
         }
         for p in parts {
