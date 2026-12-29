@@ -280,6 +280,17 @@ curl -s http://127.0.0.1:39736 -d '{"id":1,"method":"getpeerinfo","params":[]}'
 - `getmempoolinfo` : transactions en attente
 - `generate [N, ADRESSE]` : mine N blocs sur le CPU, en `--regtest` seulement
 
+### Notifications de blocs ZeroMQ
+
+Ajoutez `--zmqpubhashblock tcp://127.0.0.1:28332` pour publier les changements de pointe de la chaîne
+active. Indiquez une adresse IPv4 ou une adresse IPv6 entre crochets, et un port non nul.
+Abonnez-vous à `hashblock`. Chaque message a trois trames : le sujet, le hash de 32 octets
+dans l'ordre d'affichage, puis un numéro de séquence de 4 octets en petit-boutiste à partir de zéro.
+Un abonné lent peut perdre des messages. Le RPC `getzmqnotifications` renvoie l'adresse et la limite
+de la file (1 000 par abonné). Il renvoie `[]` quand la publication est désactivée (par défaut).
+
+Écoutez sur `127.0.0.1` ou sur un réseau privé, car la connexion n'a ni mot de passe ni chiffrement.
+
 ## Régler le Bitaxe (AxeOS)
 
 - URL : `IP_DU_PC`, port `39737` (Stratum TCP, sans TLS)

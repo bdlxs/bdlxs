@@ -258,6 +258,17 @@ curl -s http://127.0.0.1:39736 -d '{"id":1,"method":"getpeerinfo","params":[]}'
 - `getblocktemplate`, `submitblock`: mining
 - `generate [N, ADDRESS]`: mine N blocks on the CPU, with `--regtest` only
 
+### ZeroMQ block notifications
+
+Add `--zmqpubhashblock tcp://127.0.0.1:28332` to publish changes to the active chain tip.
+Use a literal IPv4 address or bracketed IPv6 address and a nonzero port. Subscribe to
+`hashblock`. Each message has three frames: the topic, the 32-byte block hash
+in display order, and a 4-byte little-endian sequence starting at zero. Slow subscribers may
+miss messages. Call `getzmqnotifications` for the address and queue limit (1,000 per subscriber).
+The RPC returns `[]` when publication is disabled (the default).
+
+Bind to `127.0.0.1` or use a private network because the connection has no password or encryption.
+
 ## Bitaxe settings (AxeOS)
 
 - URL: `PC_IP`, port `39737` (Stratum TCP, no TLS)

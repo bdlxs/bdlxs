@@ -249,6 +249,8 @@ pub fn add_block(node: &mut LocalNode, block: Block) -> Result<BlockOutcome, Blo
         }
     };
     if change.new_tip != change.old_tip {
+        #[cfg(not(target_arch = "wasm32"))]
+        notify_tip(node, &change.new_tip);
         Ok(BlockOutcome::Connected(change))
     } else {
         Ok(BlockOutcome::Stored)
@@ -284,12 +286,29 @@ pub fn retry(node: &mut LocalNode) -> Option<TipChange> {
             if let Ok(b) = read_block(node, h) {
                 node.pending_relay.push(b);
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            notify_tip(node, &change.new_tip);
             Some(change)
         }
         Ok(_) => None,
         Err(e) => {
             retry_later(node, &e);
             None
+        }
+    }
+}
+
+/// Retient les notifications pendant le rattrapage des anciens blocs.
+#[cfg(not(target_arch = "wasm32"))]
+fn notify_tip(node: &LocalNode, tip: &Hash256) {
+    if let Some(zmq) = &node.zmq {
+        if node.tree.best_tip() == *tip
+            || node
+                .tree
+                .get(tip)
+                .is_some_and(|h| crate::consensus::now().saturating_sub(h.time) < 24 * 3600)
+        {
+            zmq.publish(tip);
         }
     }
 }
@@ -870,6 +889,84 @@ mod tests {
     use crate::store::HeaderSink;
     use crate::tx::{OutPoint, Transaction, TxIn, TxOut};
     use std::sync::{Arc, Mutex};
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn zmq_notifies_only_the_new_active_tip() {
+        use crate::zmq::tests::recording;
+
+        let dir = temp_dir("zmq-tip");
+        let mut n = open_node(&dir).unwrap();
+        let (zmq, next) = recording();
+        n.zmq = Some(zmq);
+
+        let first = block_on(&n, &g(), vec![], 1);
+        assert!(matches!(
+            add_block(&mut n, first.clone()),
+            Ok(BlockOutcome::Connected(_))
+        ));
+        assert_eq!(next(), Some((first.header.hash(), 0)));
+
+        assert!(matches!(
+            add_block(&mut n, first),
+            Ok(BlockOutcome::Duplicate)
+        ));
+        let side = block_on(&n, &g(), vec![], 2);
+        let side_hash = side.header.hash();
+        let mut invalid = side.clone();
+        invalid.txs.clear();
+        assert!(matches!(
+            add_block(&mut n, invalid),
+            Err(BlockReject::Invalid(_))
+        ));
+        assert!(matches!(add_block(&mut n, side), Ok(BlockOutcome::Stored)));
+        assert_eq!(next(), None);
+
+        let tip = block_on(&n, &side_hash, vec![], 2);
+        let hash = tip.header.hash();
+        let Ok(BlockOutcome::Connected(change)) = add_block(&mut n, tip) else {
+            panic!("réorganisation attendue");
+        };
+        assert_eq!(change.connected, [side_hash, hash]);
+        assert_eq!(next(), Some((hash, 1)));
+        assert_eq!(next(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn zmq_skips_old_sync_tips_and_notifies_on_retry() {
+        use crate::zmq::tests::recording;
+
+        let dir = temp_dir("zmq-retry");
+        let mut n = open_node(&dir).unwrap();
+        let (zmq, next) = recording();
+        n.zmq = Some(zmq);
+
+        let first = block_on(&n, &g(), vec![], 1);
+        let first_hash = first.header.hash();
+        n.tree
+            .accept_header(first.header, crate::consensus::now())
+            .unwrap();
+        let tip = block_on(&n, &first_hash, vec![], 1);
+        let hash = tip.header.hash();
+        n.tree
+            .accept_header(tip.header, crate::consensus::now())
+            .unwrap();
+        assert!(matches!(
+            add_block(&mut n, first),
+            Ok(BlockOutcome::Connected(_))
+        ));
+        assert_eq!(n.tree.best_tip(), hash);
+        assert_eq!(next(), None);
+
+        n.side_blocks.insert(tip, &|_| true).unwrap();
+        assert_eq!(retry(&mut n).unwrap().new_tip, hash);
+        assert_eq!(next(), Some((hash, 0)));
+        assert!(retry(&mut n).is_none());
+        assert_eq!(next(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn assert_consistent(n: &mut LocalNode, tip: &Hash256, height: u32) {
         assert_eq!(n.utxo.tip(), *tip);

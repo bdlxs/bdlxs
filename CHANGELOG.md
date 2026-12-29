@@ -2,6 +2,10 @@
 
 [Français](CHANGELOG.fr.md)
 
+## Unreleased
+
+- Optional ZeroMQ `hashblock` notifications for active chain tip changes and a `getzmqnotifications` RPC.
+
 ## 1.5.3
 
 **Every mainnet node must upgrade to 1.5.3 before block 10,300.** This release relaxes the SHA-256d difficulty

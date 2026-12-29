@@ -57,6 +57,9 @@ pub trait TemplateSource: Send {
 // ---------------------------------------------------------------------------------------------
 
 pub struct LocalNode {
+    /// Notifications de la pointe active, si configurées.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub zmq: Option<crate::zmq::Publisher>,
     pub headers: HeaderStore,
     pub blocks: BlockStore,
     pub undos: UndoStore,
@@ -641,6 +644,17 @@ pub(crate) fn dispatch_rpc(
                     || !n.tree.is_allowed(&n.tree.active_tip())
                     || n.utxo.height() != HeaderSink::height(&n.headers),
             }))
+        }
+        "getzmqnotifications" => {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(zmq) = &node.lock().unwrap().zmq {
+                return Ok(json!([{
+                    "type": "pubhashblock",
+                    "address": format!("tcp://{}", zmq.local_addr()),
+                    "hwm": crate::zmq::HWM,
+                }]));
+            }
+            Ok(json!([]))
         }
         "getbestblockhash" => {
             let n = node.lock().unwrap();

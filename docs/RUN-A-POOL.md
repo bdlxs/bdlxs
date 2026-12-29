@@ -35,6 +35,16 @@ Wait for the chain to be downloaded: the pool hands out no work before that. In 
 
 `--diff N` sets the starting share difficulty (1024) and `--min-diff N` the lowest one (256).
 
+### Follow new blocks with ZeroMQ
+
+Add `--zmqpubhashblock tcp://127.0.0.1:28332` to the node command and have your pool software
+subscribe to `hashblock`. Publication is off by default. Each message contains three frames:
+`hashblock`, the 32-byte hash of the new active tip in display order, and a 4-byte little-endian
+sequence starting at zero. If the sequence skips, query the node for the current tip.
+Use `getzmqnotifications` to check the address and queue limit (1,000 per subscriber).
+
+Bind to `127.0.0.1` or use a private network because ZeroMQ has no password or encryption here.
+
 ## Open to everyone
 
 You need a machine that stays on: at home, or a rented server. Pick one way in.

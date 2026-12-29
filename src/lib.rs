@@ -42,3 +42,5 @@ pub mod walletlock;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod web;
 pub mod words;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod zmq;

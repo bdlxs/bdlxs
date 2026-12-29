@@ -26,6 +26,7 @@ struct NodeArgs {
     node: bool,
     datadir: String,
     rpc_listen: Option<String>,
+    zmq_hashblock: Option<SocketAddr>,
     peers: Vec<String>,
     trusted_block: Option<(u32, monnaie::header::Hash256)>,
 }
@@ -46,6 +47,7 @@ impl Default for NodeArgs {
             node: false,
             datadir: "monnaie-data".into(),
             rpc_listen: None,
+            zmq_hashblock: None,
             peers: Vec::new(),
             trusted_block: None,
         }
@@ -136,6 +138,7 @@ fn run_node(a: NodeArgs) {
             .rpc_listen
             .unwrap_or_else(|| format!("127.0.0.1:{}", params::chain().rpc_port)),
         stratum,
+        zmq_hashblock: a.zmq_hashblock,
         cpu_stratum: a
             .cpu_stratum
             .map(|listen_addr| monnaie::cpu_pool::CpuPoolConfig {
@@ -153,7 +156,7 @@ fn usage() -> ! {
     eprintln!(
         "usage : monnaie --node [--testnet | --regtest [--asert-height N [--slow-height N]] [--randomx-height N [--cpu-stratum IP:PORT]] [--max-split SECONDES]] [--datadir DOSSIER] [--rpc-listen 127.0.0.1:PORT] \
          [--stratum IP:PORT --stratum-relay 127.0.0.1:PORT --payout ADRESSE --diff N --min-diff N]\n\
-         \x20              [--listen IP:PORT] [--max-inbound N] [--peer IP:PORT]... [--only-peers] [--relay-listen 127.0.0.1:PORT] [--trusted-block HAUTEUR:HASH]\n\
+         \x20              [--listen IP:PORT] [--max-inbound N] [--peer IP:PORT]... [--only-peers] [--relay-listen 127.0.0.1:PORT] [--trusted-block HAUTEUR:HASH] [--zmqpubhashblock tcp://IP:PORT]\n\
          \x20       monnaie --mine-genesis --main|--testnet|--regtest --time UNIX --message TEXTE\n\
          \x20       monnaie wallet new|address|balance|password|words|move|restore|search|send ADRESSE MONTANT [--fee-rate N] [--testnet|--regtest] [--datadir D] [--rpc IP:PORT]\n\
          \x20       monnaie chain list | choose HASH [--testnet|--regtest] [--datadir D] [--rpc IP:PORT]\n\
@@ -304,6 +307,24 @@ fn main() {
     while let Some(arg) = args.next() {
         if let Some(n) = params::Network::from_flag(&arg) {
             network = n;
+            continue;
+        }
+        let zmq = arg
+            .strip_prefix("--zmqpubhashblock=")
+            .or_else(|| arg.strip_prefix("-zmqpubhashblock="))
+            .map(str::to_owned)
+            .or_else(|| (arg == "--zmqpubhashblock").then(|| args.next().unwrap_or_default()));
+        if let Some(value) = zmq {
+            a.zmq_hashblock = Some(
+                value
+                    .strip_prefix("tcp://")
+                    .and_then(|addr| addr.parse::<SocketAddr>().ok())
+                    .filter(|addr| addr.port() != 0)
+                    .unwrap_or_else(|| {
+                        eprintln!("--zmqpubhashblock : adresse invalide (attendu tcp://IP:PORT, port non nul) : {value}");
+                        std::process::exit(1)
+                    }),
+            );
             continue;
         }
         let mut val = |name: &str| {

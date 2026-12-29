@@ -2,6 +2,10 @@
 
 [English](CHANGELOG.md)
 
+## À venir
+
+- Notifications ZeroMQ `hashblock` facultatives lors des changements de pointe et RPC `getzmqnotifications`.
+
 ## 1.5.3
 
 **Tous les nœuds du réseau principal doivent passer en 1.5.3 avant le bloc 10 300.** La règle de difficulté

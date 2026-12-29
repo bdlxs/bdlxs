@@ -32,6 +32,7 @@ pub struct NodeConfig {
     pub max_inbound: usize,
     /// Adresse du serveur RPC (garder 127.0.0.1 : il n'y a pas d'authentification).
     pub rpc_listen: String,
+    pub zmq_hashblock: Option<SocketAddr>,
     pub stratum: Option<PoolConfig>,
     /// Porte de minage des processeurs (`--cpu-stratum IP:PORT`).
     pub cpu_stratum: Option<crate::cpu_pool::CpuPoolConfig>,
@@ -78,6 +79,8 @@ pub fn open_node(dir: &Path) -> Result<LocalNode, String> {
         .map_err(|e| format!("headers.dat : {e}"))?;
     let finality = crate::finality::Finality::open(dir, &mut tree);
     Ok(LocalNode {
+        #[cfg(not(target_arch = "wasm32"))]
+        zmq: None,
         finality,
         headers,
         blocks,
@@ -223,8 +226,20 @@ fn rpc_listener(addr: &str) -> Result<TcpListener, String> {
 
 /// Comme `run` ; `ready` reçoit le nœud une fois ouvert, avant le réseau.
 pub fn run_with(cfg: NodeConfig, ready: impl FnOnce(&Arc<Mutex<LocalNode>>)) -> Result<(), String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let zmq = cfg
+        .zmq_hashblock
+        .map(|addr| {
+            crate::zmq::Publisher::start(addr)
+                .map_err(|e| format!("ZeroMQ : impossible d'écouter sur tcp://{addr} : {e}"))
+        })
+        .transpose()?;
     let rpc = rpc_listener(&cfg.rpc_listen)?;
     let mut opened = open_node(&cfg.data_dir)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        opened.zmq = zmq;
+    }
     opened.solo =
         cfg.peers.is_empty() && cfg.seeds.is_empty() && cfg.listen.is_none() && cfg.relay.is_none();
     if let Some((height, hash)) = cfg.trusted_block {
@@ -656,6 +671,10 @@ mod tests {
         );
         assert_eq!(
             dispatch_rpc("getpeerinfo", &json!([]), &node).unwrap(),
+            json!([])
+        );
+        assert_eq!(
+            dispatch_rpc("getzmqnotifications", &json!([]), &node).unwrap(),
             json!([])
         );
         node.lock().unwrap().started -= std::time::Duration::from_secs(90);
