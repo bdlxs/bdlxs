@@ -2,9 +2,14 @@
 
 [Français](CHANGELOG.fr.md)
 
-## Unreleased
+## 1.5.4
 
-- Optional ZeroMQ `hashblock` notifications for active chain tip changes and a `getzmqnotifications` RPC.
+Optional update if you already run 1.5.3: the rules of the coin do not change. On an older version, update before
+block 10,300 (see 1.5.3).
+
+- `--zmqpubhashblock tcp://IP:PORT`: the node tells pool software about each new block at once, over ZeroMQ, with the
+  option name and the `hashblock` format of Bitcoin Core. Off by default.
+- `getzmqnotifications`: shows whether it is on.
 
 ## 1.5.3
 

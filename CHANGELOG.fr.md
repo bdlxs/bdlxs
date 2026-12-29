@@ -2,9 +2,14 @@
 
 [English](CHANGELOG.md)
 
-## À venir
+## 1.5.4
 
-- Notifications ZeroMQ `hashblock` facultatives lors des changements de pointe et RPC `getzmqnotifications`.
+Mise à jour facultative si vous avez déjà la 1.5.3 : les règles de la monnaie ne changent pas. Avec une version plus
+ancienne, mettez à jour avant le bloc 10 300 (voir 1.5.3).
+
+- `--zmqpubhashblock tcp://IP:PORT` : le nœud prévient tout de suite les logiciels de pool de chaque nouveau bloc, par
+  ZeroMQ, avec le nom d'option et le format `hashblock` de Bitcoin Core. Désactivé par défaut.
+- `getzmqnotifications` : montre si c'est activé.
 
 ## 1.5.3
 
