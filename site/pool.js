@@ -87,13 +87,17 @@ function showMining() {
   const own = coin === "BXL" && scheme === "SOLO";
   const door = own ? servers.BXL_PPLNS?.stratum : server?.stratum;
   const choice = ready && !cpu && Boolean(door?.endsWith(":22045"));
+  // Litecoin Cash réserve des bits que V2 ne sait pas protéger : V1 seulement.
+  const lcc = coin === "LCC";
+  $("link-sv2").hidden = $("link-sv2").disabled = lcc;
+  if (lcc && $("mining-link").value === "sv2") $("mining-link").value = "tcp";
   const link = choice ? $("mining-link").value : "tcp";
   $("link-choice").hidden = !choice;
   $("tls-help").hidden = link !== "ssl";
   $("sv2-help").hidden = $("pool-key").hidden = link !== "sv2";
   $("password-row").hidden = link === "sv2";
   $("mining-status").textContent = ready
-    ? `${names[scheme]} · ${cpu ? "RandomX" : "SHA-256d"}`
+    ? `${names[scheme]} · ${cpu ? "RandomX" : "SHA-256d"}${lcc ? t(". Stratum V1 seulement. Un Bitaxe y perd environ la moitié de sa puissance.", ". Stratum V1 only. A Bitaxe loses about half of its hashrate here.") : ""}`
     : t(`Minage ${label} indisponible pour le moment.`, `${label} mining is currently unavailable.`);
   $("stratum").textContent = ready ? { tcp: "stratum+tcp://", ssl: "stratum+ssl://", sv2: "stratum2+tcp://" }[link] + (link === "tcp" ? server.stratum : door) : "";
   const address = merged
