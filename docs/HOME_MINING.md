@@ -40,8 +40,9 @@ La part de blocs est la part de puissance. Un bloc arrive toutes les 60 s enviro
 | 500 GH/s | 424 par jour | 6 par jour |
 | 1 MH/s (ESP32, chiffre haut) | 1 tous les 2 ans et 3 mois | 1 tous les 228 ans |
 
-**Ces chiffres valent jusqu'au bloc 9 999.** Ensuite, la difficulté est d'au moins 10 millions : un Bitaxe de 1,2 TH/s
-trouve environ 2 blocs par jour au mieux.
+**Ces chiffres valent jusqu'au bloc 9 999.** Du bloc 10 000 au bloc 10 299, la difficulté est d'au moins 10 millions :
+un Bitaxe de 1,2 TH/s trouve en moyenne environ 2 blocs par jour au minimum de difficulté. Dès le bloc 10 300,
+le minimum SHA-256d passe à environ 100 000 sur le réseau principal.
 
 Un ESP32 (NerdMiner) mine vraiment, mais ne trouvera sans doute jamais rien seul. Il lui faudrait un
 pool avec partage, qui n'existe pas encore. Il doit aussi pouvoir envoyer des parts plus faciles que le plancher

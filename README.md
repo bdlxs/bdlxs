@@ -48,7 +48,7 @@ too from block 10,100**, with RandomX: update to 1.5.1 before that one.
 |---|---|
 | Target block time | 60 seconds; longer at the minimum difficulty |
 | Reward | 50 BXL, then 25 BXL from block 10,000; halved every 2,102,400 blocks |
-| Minimum difficulty from block 10,000 | 10 million |
+| Minimum mainnet SHA-256d difficulty | 10 million from blocks 10,000 to 10,299, then 100,000 |
 | Reward spendable after | 100 blocks |
 | Final block | after 2 h, and 6 blocks on top from block 10,000 |
 | Difficulty (ASERT) | 1 h half-life, fallback after 20 minutes |

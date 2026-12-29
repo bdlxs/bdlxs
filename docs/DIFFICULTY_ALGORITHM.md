@@ -35,6 +35,22 @@ Soit `A` la hauteur d'activation. Les blocs avant `A` suivent LWMA-1. Pour un bl
 L'en-tête doit porter exactement la cible obtenue. L'horloge de chaque nœud et de chaque serveur de
 minage doit être juste à moins de 2 min.
 
+## Limite SHA-256d sur le réseau principal
+
+| Hauteur du bloc candidat | Cible SHA-256d la plus facile | Difficulté approximative |
+|---|---|---:|
+| Jusqu'à 9 999 | `1d00ffff` | 1 |
+| 10 000 à 10 299 | `1a01ad7d` | 10 000 000 |
+| Dès 10 300 | `1b00a7c5` | 100 000 |
+
+Cette limite borne ASERT, la hausse limitée et le secours. Le bloc 10 300 suit le même calcul que le
+précédent, à partir des deux derniers blocs SHA-256d. La cible peut s'assouplir si le calcul ou le secours
+le demande. La [simulation du minimum](../research/sim/minimum.md) compare les délais.
+
+**Tous les nœuds doivent passer en 1.5.3 avant le bloc 10 300.** Cette règle plus souple sépare la chaîne
+dès qu'un ancien nœud refuse un bloc devenu valide. Si les mineurs se raréfient, le minimum abaissé réduit
+le travail nécessaire pour attaquer la chaîne.
+
 ## Rythme lent : un bloc toutes les 7 heures
 
 **Programmé au bloc `S` = 23 000 du réseau principal**, vers le 7 janvier 2027. En regtest : `--slow-height S`, plus haut

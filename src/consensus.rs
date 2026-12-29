@@ -158,18 +158,17 @@ pub fn required_bits_until<H: HeaderHistory>(
     prev_height: u32,
     time: u32,
 ) -> (u32, u32, u32) {
-    let hard = params::hard().filter(|(h, _)| prev_height + 1 >= *h);
-    let limit = hard.map_or(params::chain().pow_limit_bits, |(_, bits)| bits);
-    if params::cpu().is_some_and(|(h, _)| prev_height + 1 >= h) {
+    let height = prev_height + 1;
+    let limit = params::sha_limit_bits(height);
+    if params::cpu().is_some_and(|(h, _)| height >= h) {
         return sha_bits_until(history, prev_height, time, limit).unwrap_or((0, 0, u32::MAX));
     }
-    let Some(activation) = params::asert_height().filter(|a| prev_height + 1 >= *a) else {
+    let Some(activation) = params::asert_height().filter(|a| height >= *a) else {
         return (next_bits(history, prev_height), 0, u32::MAX);
     };
-    let height = prev_height + 1;
     let slow = params::slow_height().filter(|s| height >= *s);
     let pace = params::pace(height);
-    let anchor = match (slow, hard) {
+    let anchor = match (slow, params::hard()) {
         (Some(s), _) => history.slow_anchor(activation, s),
         (None, Some((h, _))) if height > h => parent_anchor(history, prev_height),
         _ => history.asert_anchor(activation),
@@ -973,6 +972,65 @@ mod tests {
             ..p
         });
         *hist.0.last().unwrap()
+    }
+
+    #[test]
+    fn sha_rescue_eases_then_difficulty_rises_with_randomx_between() {
+        let main = params::params_for(params::Network::Main);
+        params::TEST_HARD.with(|c| c.set(main.hard));
+        params::TEST_CPU.with(|c| c.set(main.cpu));
+        params::TEST_EASED.with(|c| c.set(main.eased));
+        let old_limit = main.hard.unwrap().1;
+        let new_limit = main.eased.unwrap().1;
+        let mut hist = history(10_297, 60, old_limit);
+        add(&mut hist, Algo::RandomX, 60);
+        assert_eq!(add(&mut hist, Algo::Sha256d, 7_140).bits, old_limit);
+
+        let time = hist.0.last().unwrap().time;
+        assert_eq!(required_bits(&mut hist, 10_299, time + 7_200), new_limit);
+        assert_eq!(required_bits(&mut hist, 10_299, time + 86_400), new_limit);
+        assert_eq!(add(&mut hist, Algo::Sha256d, 7_200).bits, new_limit);
+        let mut previous = target(new_limit);
+        for i in 0..120 {
+            if i % 2 == 0 {
+                add(&mut hist, Algo::RandomX, 1);
+            }
+            let next = target(add(&mut hist, Algo::Sha256d, 1).bits);
+            // Même borne que le consensus, après arrondi au format compact.
+            assert!(next >= target(previous.div_u64(6).mul_u64(5).to_compact()));
+            assert!(next <= previous);
+            previous = next;
+        }
+        assert!(previous < target(new_limit).div_u64(3));
+    }
+
+    #[test]
+    fn contextual_header_accepts_easier_bits_only_from_activation() {
+        params::TEST_ASERT_HEIGHT.with(|c| c.set(Some(2_100)));
+        with_randomx(10_100);
+        // Cibles regtest pour trouver une preuve SHA-256d pendant le test.
+        let old_limit = 0x203f_ffff;
+        let new_limit = 0x207f_ffff;
+        params::TEST_HARD.with(|c| c.set(Some((10_000, old_limit))));
+        params::TEST_EASED.with(|c| c.set(Some((10_300, new_limit))));
+        let mut hist = history(10_298, 60, old_limit);
+        let early = BlockHeader {
+            bits: new_limit,
+            time: hist.0.last().unwrap().time + 7_200,
+            ..*hist.0.last().unwrap()
+        };
+        assert_eq!(
+            check_header_contextual(&early, 10_299, &mut hist, early.time),
+            Err("bad-diffbits")
+        );
+        add(&mut hist, Algo::Sha256d, 7_200);
+        let time = early.time + 7_200;
+        let header = next_header(&mut hist, time, 0x2000_0000);
+        assert_eq!(header.bits, new_limit);
+        assert_eq!(
+            check_header_contextual(&header, 10_300, &mut hist, time),
+            Ok(())
+        );
     }
 
     #[test]

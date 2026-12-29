@@ -7,6 +7,15 @@
 - Explorer: a page for each transaction, and `gettransaction TXID`.
 - Website: a Swap tab.
 
+## 1.5.3
+
+**Every mainnet node must upgrade to 1.5.3 before block 10,300.** This release relaxes the SHA-256d difficulty
+rule. When a block uses a target above the old limit, older nodes reject it and the chain splits.
+
+- From block 10,300 on mainnet, the minimum SHA-256d difficulty drops from about 10,000,000 to about 100,000
+  (`1b00a7c5`), including during rescue.
+- When few miners are present and difficulty falls, less SHA-256d work is needed to attack the chain.
+
 ## 1.5.2
 
 Optional update: the rules of the coin do not change. 1.5.1 keeps following the network.

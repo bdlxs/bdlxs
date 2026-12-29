@@ -71,8 +71,8 @@ La cible est arrondie au format compact après chaque étape.
 ### Dès le bloc 10 000
 
 - Récompense : `25 BXL div 2^(h div 2 102 400)`. Total : un peu moins de 105 370 000 BXL.
-- La limite de l'étape 4 devient `1a01ad7d` (difficulté 10 000 044). Elle borne aussi les étapes 1 à 3 : ni le secours ni
-  la hausse limitée à 20 % ne passent en dessous.
+- Du bloc 10 000 au bloc 10 299, la limite de l'étape 4 est `1a01ad7d` (difficulté 10 000 044).
+  Elle borne aussi les étapes 1 à 3, secours compris.
 - Dès le bloc 10 001, l'étape 1 part du parent et non plus du bloc 2099 :
   `retard = heure du bloc h - 1 - heure du bloc h - 2 - 60`, appliqué à la cible du bloc `h - 1`. Avec une ancre fixe, le
   retard pris au minimum s'ajouterait sans fin et la difficulté ne remonterait plus.
@@ -83,7 +83,7 @@ La cible est arrondie au format compact après chaque étape.
 `R` = 10 100 sur le réseau principal, jamais sur le réseau de test. En regtest : `--randomx-height R`.
 
 Dès le bloc `R`, les bits 8 à 11 de la version disent l'algorithme : `0` pour SHA-256d, `0x0200` pour RandomX, toute autre
-valeur est refusée (`bad-algo`). Un bloc sans ces bits suit les règles d'avant, sans changement.
+valeur est refusée (`bad-algo`).
 
 - **Jamais deux de suite** : le parent d'un bloc RandomX est un bloc SHA-256d (`randomx-twice`).
 - **Preuve** : `rx/0` de 76 octets, au plus la cible, lu en petit-boutiste (`high-hash`). Ces octets sont `BXLRX01`, puis le
@@ -99,6 +99,16 @@ valeur est refusée (`bad-algo`). Un bloc sans ces bits suit les règles d'avant
 - **Travail** : aucun pour un bloc RandomX. SHA-256d seul départage les branches ; un bloc RandomX prolonge seulement la
   chaîne que le nœud suit déjà, le premier reçu l'emporte.
 - Récompense et maturité inchangées. Un bloc définitif a 12 blocs au-dessus de lui au lieu de 6 (règle locale).
+
+### Dès le bloc 10 300 : minimum SHA-256d abaissé
+
+Sur le réseau principal, la limite SHA-256d devient `1b00a7c5`, la plus grande cible compacte de difficulté
+au moins 100 000. ASERT, le plafond de hausse et le secours utilisent cette limite à la hauteur du bloc candidat.
+La règle s'applique uniquement à SHA-256d sur le réseau principal.
+
+**Tous les nœuds doivent passer en 1.5.3 avant le bloc 10 300.** La règle est assouplie. Dès qu'un bloc a une
+cible plus facile que l'ancienne limite, les anciens nœuds le refusent et la chaîne se sépare. Quand les mineurs
+sont peu nombreux, un minimum plus bas permet d'attaquer la chaîne avec moins de travail SHA-256d.
 
 ### Dès le bloc 23 000 (annulé)
 

@@ -45,7 +45,7 @@ peuvent miner aussi dès le bloc 10 100**, avec RandomX : passez en 1.5.1 avant 
 |---|---|
 | Temps de bloc visé | 60 secondes ; plus long à la difficulté minimale |
 | Récompense | 50 BXL, puis 25 BXL dès le bloc 10 000 ; divisée par deux tous les 2 102 400 blocs |
-| Difficulté minimale dès le bloc 10 000 | 10 millions |
+| Difficulté minimale SHA-256d sur le réseau principal | 10 millions des blocs 10 000 à 10 299, puis 100 000 |
 | Récompense utilisable après | 100 blocs |
 | Bloc définitif | après 2 h, et 6 blocs au-dessus dès le bloc 10 000 |
 | Difficulté (ASERT) | demi-vie 1 h, secours après 20 min |

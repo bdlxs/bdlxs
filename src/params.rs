@@ -62,6 +62,8 @@ pub struct ChainParams {
     /// Premier bloc où RandomX est permis, et cible la plus facile de ses blocs (compact) ;
     /// `None` : jamais. Après le bloc qui suit celui de `hard`.
     pub cpu: Option<(u32, u32)>,
+    /// Premier bloc avec un minimum SHA-256d abaissé, et nouvelle limite (compact).
+    pub eased: Option<(u32, u32)>,
     /// Délai (secondes) après lequel un bloc devient définitif ; `None` : jamais.
     pub max_split: Option<u32>,
 }
@@ -95,6 +97,7 @@ static MAIN: ChainParams = ChainParams {
     // Choisi par le propriétaire le 28/12/2026 : 8 192 calculs au moins par bloc RandomX. Ne plus
     // changer la hauteur une fois publiée.
     cpu: Some((10_100, 0x1f08_0000)),
+    eased: Some((10_300, 0x1b00_a7c5)), // difficulté d'au moins 100 000
     max_split: Some(7_200),
 };
 
@@ -124,6 +127,7 @@ static TESTNET: ChainParams = ChainParams {
     slow_height: None,
     hard: None,
     cpu: None,
+    eased: None,
     max_split: Some(7_200),
 };
 
@@ -150,6 +154,7 @@ static REGTEST: ChainParams = ChainParams {
     slow_height: None,
     hard: None,
     cpu: None,
+    eased: None,
     max_split: Some(7_200),
 };
 
@@ -234,6 +239,18 @@ pub fn hard() -> Option<(u32, u32)> {
     chain().hard
 }
 
+/// Cible SHA-256d la plus facile admise au bloc `height`.
+pub fn sha_limit_bits(height: u32) -> u32 {
+    #[cfg(test)]
+    let eased = TEST_EASED.with(|c| c.get()).or(chain().eased);
+    #[cfg(not(test))]
+    let eased = chain().eased;
+    eased
+        .filter(|(h, _)| height >= *h)
+        .or_else(|| hard().filter(|(h, _)| height >= *h))
+        .map_or(chain().pow_limit_bits, |(_, bits)| bits)
+}
+
 /// Premier bloc où RandomX est permis et sa cible la plus facile (voir `ChainParams::cpu`).
 pub fn cpu() -> Option<(u32, u32)> {
     #[cfg(test)]
@@ -292,6 +309,7 @@ thread_local! {
     pub static TEST_CPU: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
     pub static TEST_SLOW_HEIGHT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     pub static TEST_HARD: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
+    pub static TEST_EASED: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
 }
 
 // --- Monnaie ----------------------------------------------------------------------------------
@@ -578,12 +596,15 @@ mod hard_tests {
     use super::*;
 
     #[test]
-    fn randomx_waits_for_its_height() {
+    fn activations_follow_in_order() {
         for n in [Network::Main, Network::Testnet, Network::Regtest] {
             let p = params_for(n);
             assert!(p
                 .cpu
                 .is_none_or(|(h, _)| h > p.hard.map_or(3, |(hard, _)| hard + 1)));
+            assert!(p.eased.is_none_or(|(h, _)| {
+                p.hard.is_some_and(|(hard, _)| h > hard) && p.cpu.is_some_and(|(cpu, _)| h > cpu)
+            }));
         }
         assert_eq!(params_for(Network::Main).cpu, Some((10_100, 0x1f08_0000)));
         assert_eq!(pace(20_000).final_depth, 0);
@@ -601,6 +622,34 @@ mod hard_tests {
         let t = |c: u32| (c & 0x00ff_ffff) as f64 * 256f64.powi((c >> 24) as i32 - 3);
         let d = t(0x1d00_ffff) / t(bits);
         assert!((10_000_000.0..10_001_000.0).contains(&d), "{d}");
+    }
+
+    #[test]
+    fn sha_minimum_difficulty_drops_at_10_300() {
+        use crate::pow::U256;
+
+        let main = params_for(Network::Main);
+        assert_eq!(main.eased, Some((10_300, 0x1b00_a7c5)));
+        assert_eq!(params_for(Network::Testnet).eased, None);
+        assert_eq!(params_for(Network::Regtest).eased, None);
+        TEST_HARD.with(|c| c.set(main.hard));
+        TEST_CPU.with(|c| c.set(main.cpu));
+        TEST_EASED.with(|c| c.set(main.eased));
+        assert_eq!(sha_limit_bits(9_999), chain().pow_limit_bits);
+        assert_eq!(sha_limit_bits(10_000), 0x1a01_ad7d);
+        assert_eq!(sha_limit_bits(10_299), 0x1a01_ad7d);
+        let bits = sha_limit_bits(10_300);
+        assert_eq!(bits, 0x1b00_a7c5);
+        let max = U256::from_compact(main.pow_limit_bits).div_u64(100_000);
+        let target = U256::from_compact(bits);
+        assert!(target <= max);
+        assert!(U256::from_compact(target.to_compact() + 1) > max);
+        assert_eq!(max.to_compact(), bits);
+        for height in [10_299, 10_300, 10_301] {
+            assert_eq!(block_subsidy(height), 25 * COIN);
+            assert_eq!(pace(height).final_depth, 12);
+            assert_eq!(coinbase_maturity(height), 100);
+        }
     }
 
     #[test]

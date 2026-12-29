@@ -1,5 +1,6 @@
 """python3 research/sim/test_sim.py"""
 
+import json
 import os
 import random
 import struct
@@ -7,6 +8,7 @@ import unittest
 
 from engine import Miner, start
 import hidden
+import minimum
 import rescue
 from scenarios import stamps
 from rules import LIMIT, Asert, Lwma, Rescue, from_compact, to_compact
@@ -45,6 +47,35 @@ class Tests(unittest.TestCase):
     def test_rescue_steps(self):
         r = Rescue(1200, 600)
         self.assertEqual([r.doublings(x) for x in (0, 1200, 1201, 1799, 1800, 2400)], [0, 0, 1, 1, 2, 3])
+
+    def test_minimum_matches_rust_checked_vectors(self):
+        path = os.path.join(HERE, "../../tests/data/asert_vectors.json")
+        with open(path, encoding="utf-8") as f:
+            rows = json.load(f)
+        self.assertEqual(len(rows), 400)
+        for limit, anchor, _, late, _, parent, cap, elapsed, eased in rows:
+            limit, anchor, parent = map(from_compact, (limit, anchor, parent))
+            target = minimum.base_target(anchor, parent, late, 3600, limit)
+            self.assertEqual(to_compact(target), cap)
+            self.assertEqual(to_compact(minimum.rescue_target(target, elapsed, limit)), eased)
+
+    def test_minimum_activates_on_mixed_chain(self):
+        old = minimum.simulate(14, False, minimum.SEEDS.start)
+        new = minimum.simulate(14, True, minimum.SEEDS.start)
+        split = minimum.EASED - minimum.FIRST + 1
+        self.assertEqual(old[:split], new[:split])
+        self.assertEqual(len(new), minimum.END - minimum.FIRST + 2)
+        self.assertTrue(any(b.rx for b in new[split:]))
+        self.assertTrue(any(not b.rx and b.target > minimum.OLD_LIMIT for b in new[split:]))
+        for h, (prev, curr) in enumerate(zip(new, new[1:]), minimum.FIRST):
+            self.assertLess(prev.time, curr.time)
+            if curr.rx:
+                self.assertGreaterEqual(h, minimum.CPU)
+                self.assertFalse(prev.rx)
+                self.assertLessEqual(curr.target, minimum.RX_LIMIT)
+            else:
+                limit = minimum.NEW_LIMIT if h >= minimum.EASED else minimum.OLD_LIMIT
+                self.assertLessEqual(curr.target, limit)
 
     def test_steady_spacing_and_shares(self):
         for rule in (Lwma(60), Asert(60, 3600), Asert(60, 6 * 3600)):

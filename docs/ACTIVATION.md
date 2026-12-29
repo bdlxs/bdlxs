@@ -9,6 +9,11 @@
 > **Version 1.5.1, décidée par le propriétaire le 28/12/2026** : `cpu` = bloc 10 100, blocs RandomX en plus de SHA-256d. Tous
 > les nœuds, pools et portefeuilles doivent être en 1.5.1 avant ce bloc. Essayé en tests et entre nœuds regtest avec XMRig.
 
+> **Version 1.5.3, bloc 10 300**. Sur le réseau principal, `eased` fixe le nouveau minimum SHA-256d à environ
+> 100 000 (`1b00a7c5`), secours compris. **Tous les nœuds doivent passer en 1.5.3 avant le bloc 10 300.** Cette règle
+> assouplie sépare la chaîne dès qu'un bloc dépasse l'ancienne limite et que les anciens nœuds le refusent.
+> Si les mineurs sont peu nombreux, le minimum abaissé réduit le travail nécessaire pour attaquer la chaîne.
+
 **Décidée par le propriétaire le 24/12/2026**, avant la fin des essais et sans relecture humaine. Le réseau ne
 comptait alors que ses deux nœuds.
 
