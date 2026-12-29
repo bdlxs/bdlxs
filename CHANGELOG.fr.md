@@ -2,11 +2,6 @@
 
 [English](CHANGELOG.md)
 
-## Prochaine version
-
-- Explorateur : une page par transaction, et `gettransaction TXID`.
-- Site : un onglet Swap.
-
 ## 1.5.3
 
 **Tous les nœuds du réseau principal doivent passer en 1.5.3 avant le bloc 10 300.** La règle de difficulté
@@ -15,6 +10,8 @@ SHA-256d est assouplie. Dès qu'un bloc dépasse l'ancienne limite de cible, les
 - Dès le bloc 10 300 sur le réseau principal, le minimum SHA-256d passe d'environ 10 000 000 à environ 100 000
   (`1b00a7c5`), secours compris.
 - Quand les mineurs sont peu nombreux et que la difficulté baisse, il faut moins de travail SHA-256d pour attaquer la chaîne.
+- Explorateur : une page par transaction, et `gettransaction TXID`.
+- Site : un onglet Swap.
 
 ## 1.5.2
 
