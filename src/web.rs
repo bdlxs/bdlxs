@@ -45,16 +45,98 @@ const COIN: &str = include_str!("../site/coin.html");
 const LEGAL: &str = include_str!("../site/legal.html");
 /// Fabriqué depuis `whitepaper.html` par `site/outils/pdf.sh`.
 const PDF: &[u8] = include_bytes!("../site/whitepaper.pdf");
-const FONT: &[u8] = include_bytes!("../site/dm-sans.woff2");
-const NIGHT: &str = include_str!("../site/lac-nuit.svg");
-const DAY: &str = include_str!("../site/lac-jour.svg");
-const BADGE: &str = include_str!("../site/miningboard.svg");
-const STATS_LOGO: &[u8] = include_bytes!("../site/coinminerstats.png");
 const STYLE: &str = include_str!("../site/style.css");
 const UI: &str = include_str!("../site/ui.js");
 const COIN_SCRIPT: &str = include_str!("../site/coin.js");
 const SCRIPT: &str = include_str!("../site/pool.js");
-const LOGO: &[u8] = include_bytes!("../site/bdlxs.png");
+const ASSETS: &[(&str, &str, &[u8])] = &[
+    (
+        "/dm-sans.woff2",
+        "font/woff2",
+        include_bytes!("../site/dm-sans.woff2"),
+    ),
+    (
+        "/inter.woff2",
+        "font/woff2",
+        include_bytes!("../site/inter.woff2"),
+    ),
+    (
+        "/poppins.woff2",
+        "font/woff2",
+        include_bytes!("../site/poppins.woff2"),
+    ),
+    (
+        "/roboto-mono.woff2",
+        "font/woff2",
+        include_bytes!("../site/roboto-mono.woff2"),
+    ),
+    (
+        "/piece.webp",
+        "image/webp",
+        include_bytes!("../site/piece.webp"),
+    ),
+    ("/logo.png", "image/png", include_bytes!("../site/logo.png")),
+    (
+        "/cable.png",
+        "image/png",
+        include_bytes!("../site/cable.png"),
+    ),
+    (
+        "/bdlxs.png",
+        "image/png",
+        include_bytes!("../site/bdlxs.png"),
+    ),
+    (
+        "/coinminerstats.png",
+        "image/png",
+        include_bytes!("../site/coinminerstats.png"),
+    ),
+    (
+        "/miningboard.svg",
+        "image/svg+xml",
+        include_bytes!("../site/miningboard.svg"),
+    ),
+    (
+        "/icone-arrow-right.svg",
+        "image/svg+xml",
+        include_bytes!("../site/icone-arrow-right.svg"),
+    ),
+    (
+        "/icone-arrow-up-right.svg",
+        "image/svg+xml",
+        include_bytes!("../site/icone-arrow-up-right.svg"),
+    ),
+    (
+        "/icone-check.svg",
+        "image/svg+xml",
+        include_bytes!("../site/icone-check.svg"),
+    ),
+    (
+        "/icone-chevron-left.svg",
+        "image/svg+xml",
+        include_bytes!("../site/icone-chevron-left.svg"),
+    ),
+    (
+        "/icone-copy.svg",
+        "image/svg+xml",
+        include_bytes!("../site/icone-copy.svg"),
+    ),
+    (
+        "/icone-menu-2.svg",
+        "image/svg+xml",
+        include_bytes!("../site/icone-menu-2.svg"),
+    ),
+    (
+        "/icone-search.svg",
+        "image/svg+xml",
+        include_bytes!("../site/icone-search.svg"),
+    ),
+    (
+        "/icone-x.svg",
+        "image/svg+xml",
+        include_bytes!("../site/icone-x.svg"),
+    ),
+];
 
 /// Une page, où le style et les scripts portent l'empreinte de leur contenu : un navigateur (ou
 /// Cloudflare) qui garde un ancien fichier ne le mélange pas avec une page neuve.
@@ -218,6 +300,22 @@ fn wallet_question(body: &[u8]) -> Option<(&'static str, Value)> {
 }
 
 impl Site {
+    fn new(rpc_addr: String, stratum: Option<String>) -> Self {
+        Self {
+            rpc: RpcClient::new(RpcConfig {
+                addr: rpc_addr,
+                user: String::new(),
+                pass: String::new(),
+            }),
+            stratum,
+            cache: Mutex::new(HashMap::new()),
+            asking: Mutex::new((Instant::now(), HashMap::new())),
+            wallets: Mutex::new((Instant::now(), HashMap::new())),
+            wallets_waiting: AtomicUsize::new(0),
+            wallet_turn: Mutex::new(()),
+        }
+    }
+
     fn get(&self, path: &str, visitor: IpAddr) -> Reply {
         if let Some(html) = page(path) {
             return reply("200 OK", "text/html; charset=utf-8", html);
@@ -226,11 +324,6 @@ impl Site {
             "/whitepaper.pdf" | "/bdlxs/whitepaper.pdf" => {
                 return reply("200 OK", "application/pdf", PDF)
             }
-            "/dm-sans.woff2" => return reply("200 OK", "font/woff2", FONT),
-            "/lac-nuit.svg" => return reply("200 OK", "image/svg+xml", NIGHT),
-            "/lac-jour.svg" => return reply("200 OK", "image/svg+xml", DAY),
-            "/miningboard.svg" => return reply("200 OK", "image/svg+xml", BADGE),
-            "/coinminerstats.png" => return reply("200 OK", "image/png", STATS_LOGO),
             "/style.css" => return reply("200 OK", "text/css; charset=utf-8", STYLE),
             "/ui.js" => return reply("200 OK", "text/javascript; charset=utf-8", UI),
             "/pool.js" => return reply("200 OK", "text/javascript; charset=utf-8", SCRIPT),
@@ -239,8 +332,10 @@ impl Site {
                 return reply("200 OK", "text/javascript; charset=utf-8", WALLET_SCRIPT)
             }
             "/wallet.wasm" => return reply("200 OK", "application/wasm", WALLET_CODE),
-            "/bdlxs.png" => return reply("200 OK", "image/png", LOGO),
             _ => {}
+        }
+        if let Some((_, kind, content)) = ASSETS.iter().find(|(name, _, _)| *name == path) {
+            return reply("200 OK", kind, *content);
         }
         let Some(question) = Question::parse(path) else {
             return reply("404 Not Found", "text/plain; charset=utf-8", "not found");
@@ -670,19 +765,7 @@ fn mining_servers() -> Value {
 
 /// Sert les pages sur `listener`, sans fin.
 pub fn run(listener: TcpListener, rpc_addr: String, stratum: Option<String>) {
-    let site = Arc::new(Site {
-        rpc: RpcClient::new(RpcConfig {
-            addr: rpc_addr,
-            user: String::new(),
-            pass: String::new(),
-        }),
-        stratum,
-        cache: Mutex::new(HashMap::new()),
-        asking: Mutex::new((Instant::now(), HashMap::new())),
-        wallets: Mutex::new((Instant::now(), HashMap::new())),
-        wallets_waiting: AtomicUsize::new(0),
-        wallet_turn: Mutex::new(()),
-    });
+    let site = Arc::new(Site::new(rpc_addr, stratum));
     let open = Arc::new(AtomicUsize::new(0));
     for s in listener.incoming() {
         let Ok(mut s) = s else { continue };
@@ -827,6 +910,59 @@ mod tests {
     }
 
     #[test]
+    fn pages_load_their_static_files() {
+        let site = Site::new("127.0.0.1:1".into(), None);
+        let get = |path| site.get(path, "127.0.0.1".parse().unwrap());
+        let asked = [
+            "/",
+            "/whitepaper",
+            "/announcement",
+            "/legal",
+            "/coin",
+            "/wallet",
+            "/style.css",
+        ]
+        .map(|path| {
+            let r = get(path);
+            assert_eq!(r.status, "200 OK", "{path}");
+            String::from_utf8_lossy(&r.body).into_owned()
+        })
+        .join("\n");
+        let ends = [".js", ".wasm", ".css", ".png", ".svg", ".woff2", ".webp"];
+        let parts = asked.split(['"', '(', ')']);
+        let parts: Vec<_> = parts
+            .filter(|p| {
+                ends.iter()
+                    .any(|e| p.split('?').next().unwrap().ends_with(e))
+            })
+            .collect();
+        for &(name, kind, _) in ASSETS {
+            let r = get(name);
+            assert_eq!(r.status, "200 OK", "{name}");
+            assert_eq!(r.kind, kind, "{name}");
+            if name != "/dm-sans.woff2" {
+                assert!(
+                    parts.iter().any(|p| p.split('?').next() == Some(name)),
+                    "{name}"
+                );
+            }
+        }
+        for name in ["/wallet.js", "/wallet.wasm"] {
+            assert!(parts.iter().any(|p| p.starts_with(name)), "{name}");
+        }
+        for p in parts
+            .iter()
+            .filter(|p| p.contains(".js") || p.contains(".css"))
+        {
+            assert!(p.contains("?v="), "{p} pourrait rester ancien");
+        }
+        for p in parts {
+            let path = p.split('?').next().unwrap();
+            assert_eq!(get(path).status, "200 OK", "{p}");
+        }
+    }
+
+    #[test]
     fn pages_and_blocks_are_served() {
         let dir = temp_dir("web");
         let mut n = crate::node::open_node(&dir).unwrap();
@@ -848,36 +984,8 @@ mod tests {
         };
 
         assert!(get("/").contains("<!DOCTYPE html>"));
-        // Tout ce que la page et son style demandent existe.
         assert!(get("/").contains("Cache-Control: no-cache\r\n"));
         assert!(get("/whitepaper").contains("Cache-Control: no-cache\r\n"));
-        let asked = get("/")
-            + &get("/whitepaper")
-            + &get("/announcement")
-            + &get("/legal")
-            + &get("/coin")
-            + &get("/style.css");
-        let ends = [".js", ".wasm", ".css", ".png", ".svg", ".woff2"];
-        let parts = asked.split(['"', '(', ')']);
-        let parts: Vec<_> = parts
-            .filter(|p| {
-                ends.iter()
-                    .any(|e| p.split('?').next().unwrap().ends_with(e))
-            })
-            .collect();
-        assert!(parts.len() >= 7, "{parts:?}");
-        for p in parts
-            .iter()
-            .filter(|p| p.contains(".js") || p.contains(".css"))
-        {
-            assert!(p.contains("?v="), "{p} pourrait rester ancien");
-        }
-        for p in parts {
-            assert!(
-                get(&format!("/{}", p.trim_start_matches('/'))).starts_with("HTTP/1.1 200"),
-                "{p}"
-            );
-        }
         for p in [
             "",
             "/",

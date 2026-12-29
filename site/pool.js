@@ -5,7 +5,9 @@ const $ = (id) => document.getElementById(id);
 function el(tag, content, attrs = {}) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
-  e.append(...[].concat(content).map((c) => (c instanceof Node ? c : String(c))));
+  if (Array.isArray(content)) e.append(...content.map((c) => (c instanceof Node ? c : document.createTextNode(String(c)))));
+  else if (content instanceof Node) e.append(content);
+  else e.textContent = content;
   return e;
 }
 
@@ -52,8 +54,7 @@ function progressBar(confirmations, maturity, orphan) {
     ready: t("La récompense peut être dépensée", "The reward can be spent"),
     growing: t(`Récompense utilisable dans ${maturity - done} blocs`, `Reward can be spent in ${maturity - done} blocks`),
   }[kind];
-  const bar = el("div", [], { class: "bar", "aria-hidden": "true" });
-  bar.style.setProperty("--w", `${orphan ? 100 : (done / maturity) * 100}%`);
+  const bar = el("progress", [], { class: "bar", value: orphan ? 1 : done / Math.max(1, maturity), "aria-hidden": "true" });
   return el("div", [bar, text], { class: `state ${kind}`, title: help });
 }
 
@@ -161,6 +162,30 @@ $("mining-link").addEventListener("change", showMining);
 
 const showFacts = (id, list) => $(id).replaceChildren(...list.map(([k, v]) => el("div", [el("dt", k), el("dd", v)])));
 
+let lastBlock = null;
+const relative = (seconds) => {
+  const minutes = Math.max(0, Math.floor(seconds / 60));
+  const [value, unit] = minutes < 60 ? [minutes, "minute"]
+    : minutes < 1440 ? [Math.floor(minutes / 60), "hour"]
+      : [Math.floor(minutes / 1440), "day"];
+  return new Intl.RelativeTimeFormat(locale(), { style: "short" }).format(-value, unit);
+};
+
+function showLastBlock() {
+  $("home-latest").textContent = lastBlock === null ? "…" : relative(Date.now() / 1000 - lastBlock);
+}
+
+function showHome(s) {
+  $("home-rate").textContent = Number.isFinite(s.pool.hashrate) ? rate(s.pool.hashrate) : "…";
+  $("home-miners").textContent = Number.isFinite(s.pool.miners) ? number(s.pool.miners) : "…";
+  $("home-found").textContent = Number.isFinite(s.pool.found) ? number(s.pool.found) : "…";
+  lastBlock = Number.isFinite(s.network.time) ? s.network.time : null;
+  showLastBlock();
+  $("home-change").hidden = $("change").hidden;
+  $("home-server").hidden = !servers.BXL.stratum;
+  $("endpoint").textContent = servers.BXL.stratum ? `stratum+tcp://${servers.BXL.stratum}` : "…";
+}
+
 async function loadStatus() {
   let s;
   try {
@@ -213,6 +238,7 @@ async function loadStatus() {
     );
   }
   servers = { ...s.mining_servers, BXL: { stratum: s.stratum, fee: s.fee ?? 0 } };
+  showHome(s);
   $("mining-cpu").hidden = !servers.BXL_RANDOMX;
   showMining();
   $("state").textContent = `${t("Dernier bloc :", "Last block:")} ${when(n.time)}`;
@@ -229,17 +255,17 @@ function showRhythm(list, id = "rhythm") {
     const bar = id === "rhythm"
       ? el("a", [], { href: `#bloc/${b.height}`, title: text, "aria-label": text })
       : el("span", [], { title: text, role: "img", "aria-label": text });
-    bar.style.setProperty("--h", `${(took / longest) * 100}%`);
+    bar.append(el("progress", [], { max: longest, value: took, "aria-hidden": "true" }));
     return bar;
   });
-  $(id).replaceChildren(...bars.reverse());
+  $(id).replaceChildren(...bars);
 }
 
 // Le tableau de bord des autres monnaies : ouvertes, ou en cours de synchronisation.
 let coin = "BXL";
 let others = null;
 let solo = null;
-const coinTab = (code) => $("coins").querySelector(`[data-coin="${code}"]`);
+const coinTab = (code) => [...$("coins").children].find((tab) => tab.dataset.coin === code);
 
 // Au-delà du milliard, un nombre entier ne se lit plus.
 function large(n) {
@@ -261,7 +287,7 @@ function showCoin() {
   $("coin-progress").hidden = c?.state !== "syncing";
   if (!live) {
     const percent = c?.state === "syncing" ? number(Math.floor(c.progress * 1000) / 10, 1) : "";
-    if (c?.state === "syncing") $("coin-progress").style.setProperty("--w", `${c.progress * 100}%`);
+    if (c?.state === "syncing") $("coin-progress").value = c.progress;
     $("coin-state").textContent = {
       syncing: t(
         `Bientôt sur la pool. Le nœud ${name} se synchronise : ${percent} %, bloc ${number(c?.height ?? 0)}.`,
@@ -460,6 +486,16 @@ let rewardsOf = "";
 async function loadRewards() {
   const address = rewardsOf;
   if (!address) return $("rewards").replaceChildren();
+  // L'API du mineur reconnaît les adresses BXL, même sans bloc ni paiement.
+  if ($("rewards-miner").hidden && /^[a-z0-9]+$/i.test(address)) {
+    api(`miner/${encodeURIComponent(address)}`).then(() => {
+      if (address !== rewardsOf) return;
+      $("rewards-miner").replaceChildren(el("a", t("Blocs et solde de cette adresse", "Blocks and balance of this address"), {
+        href: `#mineur/${encodeURIComponent(address)}`,
+      }));
+      $("rewards-miner").hidden = false;
+    }).catch(() => {});
+  }
   let parts;
   try {
     const r = await fetch(`api/v1/rewards/${encodeURIComponent(address)}`);
@@ -512,52 +548,62 @@ function showRewards({ pools, unavailable }) {
 
 let turn = 0;
 let shown = null;
+let shownHash;
 async function route() {
   const mine = ++turn;
-  const [kind, id] = decodeURIComponent(location.hash.slice(1)).split("/");
-  const page = { bloc: showBlock, mineur: showMiner, tx: showTx }[kind];
-  $("home").hidden = !!page;
-  document.body.classList.toggle("reading", !!page);
+  const hashChanged = shownHash !== location.hash;
+  shownHash = location.hash;
+  const [kind, encoded] = shownHash.slice(1).split("/");
+  let id = "";
+  try {
+    id = decodeURIComponent(encoded || "");
+  } catch {
+    // Une adresse mal encodée ne bloque pas la navigation.
+  }
+  const pages = new Map([["bloc", showBlock], ["mineur", showMiner], ["tx", showTx]]);
+  const page = pages.get(kind);
+  const parts = [...$("home").querySelectorAll("section.part")];
+  const view = page || parts.some((p) => p.id === kind) ? kind : "";
+  $("landing").hidden = Boolean(view);
+  $("home").hidden = !view || Boolean(page);
   $("detail").hidden = !page;
+  const active = { bloc: "#blocs", tx: "#blocs", mineur: "#recompenses" }[view] ?? (view ? `#${view}` : "/#");
+  for (const a of document.querySelectorAll(".nav a, .miners")) {
+    if (a.getAttribute("href") === active) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  }
+  if (view !== shown || page) scrollTo(0, 0);
+  shown = view;
+  rewardsOf = view === "recompenses" ? id : "";
   if (!page) {
-    // Une seule partie à la fois, comme des pages séparées. L'accueil montre le réseau.
-    const parts = [...$("home").querySelectorAll("section.part")];
-    const view = parts.some((p) => p.id === kind) ? kind : "reseau";
     for (const p of parts) p.hidden = p.id !== view;
-    document.body.classList.toggle("reading", view !== "reseau");
-    for (const a of document.querySelectorAll(".top nav a")) a.toggleAttribute("aria-current", a.getAttribute("href") === `#${view}`);
     if (view === "reseau") {
-      coin = /^[A-Z]{3}$/.test(id) && coinTab(id) ? id : "BXL";
+      coin = coinTab(id) ? id : "BXL";
       showCoin();
     }
-    if (view === "miner" && [...$("mining-coin").options].some((o) => o.value === id)) {
-      $("mining-coin").value = id;
+    if (view === "miner") {
+      const picker = $("mining-coin");
+      if (hashChanged) picker.value = [...picker.options].some((o) => o.value === id) ? id : "BXL";
       showMining();
     }
-    rewardsOf = view === "recompenses" ? id || "" : "";
+    if (view === "swap" && !$("swap-app").hasAttribute("src")) $("swap-app").src = $("swap-app").dataset.src;
     if (view === "recompenses") {
       if (id) $("rewards-address").value = id;
+      $("rewards-miner").hidden = true;
       $("rewards").replaceChildren(...(id ? [el("p", t("Chargement…", "Loading…"))] : []));
       loadRewards();
     }
-    // Changer de monnaie ne fait pas remonter en haut de la page.
-    if (view === "reseau" && id && shown === null) $("reseau").scrollIntoView();
-    else if (view !== "reseau" || shown !== view) scrollTo(0, 0);
-    shown = view;
     return;
   }
-  shown = kind;
-  for (const a of document.querySelectorAll(".top nav a")) a.removeAttribute("aria-current");
-  scrollTo(0, 0);
   $("detail").replaceChildren(el("p", t("Chargement…", "Loading…")));
-  let parts;
+  let detail;
   try {
-    parts = await page(id || "");
+    detail = await page(id || "");
   } catch (e) {
-    parts = [el("p", el("a", t("Retour à l'accueil", "Back to home"), { href: "#" })), el("p", e.message)];
+    detail = [el("p", el("a", [el("span", [], { class: "icon i-chevron-left", "aria-hidden": "true" }), t("Retour à l'accueil", "Back to home")], { href: "#", class: "secondary" })), el("p", e.message)];
   }
   // Une autre page a pu être demandée entre-temps.
-  if (mine === turn) $("detail").replaceChildren(...parts);
+  if (mine === turn) $("detail").replaceChildren(...detail);
 }
 
 async function refresh() {
@@ -575,14 +621,65 @@ async function refresh() {
   }
 }
 
-$("search").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const w = $("wanted").value.trim();
-  if (!w) return;
+const dialog = $("search-dialog");
+$("search-open").hidden = false;
+$("search-open").addEventListener("click", () => dialog.showModal());
+$("search-close").addEventListener("click", () => dialog.close());
+dialog.addEventListener("click", (e) => {
+  if (e.target !== dialog) return;
+  const box = dialog.getBoundingClientRect();
+  if (e.clientX < box.left || e.clientX >= box.right || e.clientY < box.top || e.clientY >= box.bottom) dialog.close();
+});
+
+async function search(w) {
   let kind = /^\d+$/.test(w) ? "bloc" : "mineur";
   // Une empreinte de bloc et un identifiant de transaction s'écrivent pareil.
   if (/^[0-9a-f]{64}$/i.test(w)) kind = await api(`tx/${w}`).then(() => "tx", () => "bloc");
   location.hash = `${kind}/${encodeURIComponent(w)}`;
+}
+
+for (const [form, field] of [["search", "wanted"], ["dialog-search", "dialog-wanted"]]) {
+  $(form).addEventListener("submit", (e) => {
+    e.preventDefault();
+    const w = $(field).value.trim();
+    if (!w) return;
+    if (dialog.open) dialog.close();
+    search(w);
+  });
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const field = el("textarea", [], { class: "copy-buffer", readonly: "" });
+    const previous = document.activeElement;
+    field.value = text;
+    document.body.append(field);
+    field.select();
+    try {
+      return document.execCommand("copy");
+    } catch {
+      return false;
+    } finally {
+      field.remove();
+      previous?.focus();
+    }
+  }
+}
+
+let toastTimer;
+document.addEventListener("click", async (e) => {
+  const button = e.target.closest("[data-copy]");
+  if (!button) return;
+  const ok = await copyText($(button.dataset.copy).textContent);
+  const toast = $("toast");
+  toast.replaceChildren();
+  if (ok) toast.append(el("span", [], { class: "icon i-check", "aria-hidden": "true" }));
+  toast.append(document.createTextNode(ok ? t("Copié", "Copied") : t("Copie impossible", "Could not copy")));
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.replaceChildren(), 3000);
 });
 $("rewards-search").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -601,9 +698,11 @@ $("older").addEventListener("click", async () => {
 addEventListener("hashchange", route);
 addEventListener("lang", () => {
   paged = false;
+  showLastBlock();
   route();
   refresh();
 });
 route();
 refresh();
 setInterval(() => document.hidden || refresh(), 20000);
+setInterval(() => document.hidden || showLastBlock(), 10000);

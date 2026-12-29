@@ -1,46 +1,56 @@
 "use strict";
-// Langue et thème, retenus dans ce navigateur. Chargé avant la page pour éviter un clignotement.
+// Chargé avant la page pour appliquer la langue dès l'affichage.
 const root = document.documentElement;
-const saved = (key) => {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-};
-const save = (key, value) => {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    // Stockage refusé : le choix vaut pour cette visite.
-  }
-};
-
-root.lang = saved("lang") || "en";
-if (saved("theme")) root.dataset.theme = saved("theme");
+try {
+  if (localStorage.getItem("lang") === "fr") root.lang = "fr";
+} catch {
+  // Le stockage peut être refusé.
+}
 
 const t = (fr, en) => (root.lang === "fr" ? fr : en);
-const isDark = () => root.dataset.theme !== "light"; // La nuit par défaut.
 
 addEventListener("DOMContentLoaded", () => {
-  const theme = document.getElementById("theme");
   const lang = document.getElementById("lang");
+  const labels = [...document.querySelectorAll("[data-label-fr]")].map((e) => [e, e.getAttribute("aria-label")]);
   const label = () => {
-    theme.textContent = isDark() ? t("Jour", "Day") : t("Nuit", "Night");
-    lang.textContent = t("English", "Français");
-    lang.lang = "";
+    lang.textContent = t("EN", "FR");
+    lang.setAttribute("aria-label", t("Switch to English", "Afficher en français"));
+    for (const [e, en] of labels) e.setAttribute("aria-label", t(e.dataset.labelFr, en));
     document.title = t(document.body.dataset.fr, document.body.dataset.en);
   };
-  theme.addEventListener("click", () => {
-    root.dataset.theme = isDark() ? "light" : "dark";
-    save("theme", root.dataset.theme);
-    label();
-  });
+  lang.hidden = false;
   lang.addEventListener("click", () => {
     root.lang = t("en", "fr");
-    save("lang", root.lang);
+    try {
+      localStorage.setItem("lang", root.lang);
+    } catch {
+      // Le choix vaut pour cette visite.
+    }
     label();
     dispatchEvent(new Event("lang"));
   });
   label();
+
+  const menu = document.getElementById("menu");
+  const nav = document.getElementById("navigation");
+  const closeMenu = () => {
+    nav.classList.remove("open");
+    menu.setAttribute("aria-expanded", "false");
+  };
+  menu.closest("header").classList.add("menu-ready");
+  menu.hidden = false;
+  menu.addEventListener("click", () => {
+    menu.setAttribute("aria-expanded", String(nav.classList.toggle("open")));
+  });
+  nav.addEventListener("click", (e) => {
+    if (!e.target.closest("a") || !nav.classList.contains("open")) return;
+    closeMenu();
+    if (menu.getClientRects().length) menu.focus();
+  });
+  addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !nav.classList.contains("open") || document.querySelector("dialog[open]")) return;
+    closeMenu();
+    if (menu.getClientRects().length) menu.focus();
+  });
+  matchMedia("(max-width: 72rem)").addEventListener("change", closeMenu);
 });

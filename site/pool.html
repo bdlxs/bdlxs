@@ -6,36 +6,55 @@
 <title>BDLXS, a small coin to mine at home</title>
 <meta name="description" content="BDLXS (BXL): wallet, mining pool, network status and block explorer.">
 <link rel="icon" href="/bdlxs.png">
-<link rel="preload" href="/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/inter.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
 <script src="/ui.js"></script>
 </head>
 <body data-fr="BDLXS, une petite monnaie à miner chez soi" data-en="BDLXS, a small coin to mine at home">
-<header class="hero">
-<div class="top in">
-<a class="brand" href="#"><svg viewBox="0 0 220 220" aria-hidden="true"><circle cx="110" cy="110" r="106" fill="currentColor"/><path d="M65 45 H128 L153 70 V91 L137 107 L153 123 V142 L128 167 H65 V137 L88 114 V145 H117 L130 132 L117 119 H98 V96 H117 L130 83 L117 67 H88 V91 L65 114 Z" fill="var(--base)"/></svg>BDLXS</a>
-<nav>
-<a href="#reseau"><span lang="fr">Réseau</span><span lang="en">Network</span></a>
+<header class="topbar">
+<a class="brand" href="/#"><img class="logo" src="/logo.png" alt="">BDL Pool</a>
+<nav class="nav" id="navigation" aria-label="Main navigation" data-label-fr="Navigation principale">
+<a href="/#" aria-current="page"><span lang="fr">Accueil</span><span lang="en">Home</span></a>
+<a href="#reseau"><span lang="fr">Statistiques</span><span lang="en">Statistics</span></a>
 <a href="#blocs"><span lang="fr">Blocs</span><span lang="en">Blocks</span></a>
 <a href="#miner"><span lang="fr">Miner</span><span lang="en">Mining</span></a>
-<a href="#recompenses"><span lang="fr">Récompenses</span><span lang="en">Rewards</span></a>
-<a href="#monnaie"><span lang="fr">Monnaie</span><span lang="en">Coin</span></a>
 <a href="#telecharger"><span lang="fr">Portefeuille</span><span lang="en">Wallet</span></a>
 <a href="#swap">Swap</a>
-<a href="/whitepaper">Whitepaper</a>
+<a href="#monnaie"><span lang="fr">Monnaie</span><span lang="en">Coin</span></a>
 </nav>
-<button id="theme" type="button"></button>
-<button id="lang" type="button"></button>
-</div>
-<div class="intro in">
-<h1><svg viewBox="0 0 220 220" aria-hidden="true"><circle cx="110" cy="110" r="106" fill="currentColor"/><path d="M65 45 H128 L153 70 V91 L137 107 L153 123 V142 L128 167 H65 V137 L88 114 V145 H117 L130 132 L117 119 H98 V96 H117 L130 83 L117 67 H88 V91 L65 114 Z" fill="var(--base)"/></svg>BDLXS</h1>
-<p lang="fr">Une petite monnaie, minée à la maison.</p>
-<p lang="en">A small coin, mined at home.</p>
-<a class="go" href="#miner"><span lang="fr">Brancher un mineur</span><span lang="en">Connect a miner</span></a>
+<div class="tools">
+<button id="search-open" class="icon-button" type="button" aria-haspopup="dialog" aria-controls="search-dialog" aria-label="Search" data-label-fr="Rechercher" hidden><span class="icon i-search" aria-hidden="true"></span></button>
+<button id="lang" class="icon-button" type="button" aria-label="Afficher en français" hidden>FR</button>
+<a class="miners" href="#recompenses"><span lang="fr">Mes mineurs</span><span lang="en">My miners</span><span class="icon i-arrow-up-right" aria-hidden="true"></span></a>
+<button id="menu" class="icon-button" type="button" aria-controls="navigation" aria-expanded="false" aria-label="Menu" hidden><span class="icon i-menu-2" aria-hidden="true"></span></button>
 </div>
 </header>
-<main class="in">
-<div id="home">
+<main>
+<div id="landing">
+<section class="hero" aria-labelledby="hero-title">
+<div class="photo" aria-hidden="true"></div>
+<p class="algorithm">BDLXS <span>/</span> SHA-256d</p>
+<h1 id="hero-title"><span lang="fr">Minez du BXL <em>en solo.</em></span><span lang="en">Mine BXL <em>solo.</em></span></h1>
+<p class="subtitle"><span lang="fr">0 % de frais sur la pool BDLXS.</span><span lang="en">0% fee on the BDLXS solo pool.</span></p>
+<div class="actions">
+<a class="go" href="#miner"><span lang="fr">Configurer mon mineur</span><span lang="en">Set up my miner</span><span class="icon i-arrow-up-right" aria-hidden="true"></span></a>
+<a class="secondary" href="#blocs"><span lang="fr">Voir les blocs</span><span lang="en">See the blocks</span><span class="icon i-arrow-right" aria-hidden="true"></span></a>
+</div>
+</section>
+<dl class="stats">
+<div><dt><span lang="fr">Puissance de la pool</span><span lang="en">Pool hashrate</span></dt><dd id="home-rate">…</dd></div>
+<div><dt><span lang="fr">Mineurs actifs</span><span lang="en">Active miners</span></dt><dd id="home-miners">…</dd></div>
+<div><dt><span lang="fr">Blocs trouvés</span><span lang="en">Blocks found</span></dt><dd id="home-found">…</dd></div>
+<div><dt><span lang="fr">Dernier bloc du réseau</span><span lang="en">Latest network block</span></dt><dd id="home-latest">…</dd></div>
+</dl>
+<div class="server" id="home-server" hidden>
+<span class="server-label"><img class="cable" src="/cable.png" alt=""><span lang="fr">Serveur Stratum</span><span lang="en">Stratum server</span></span>
+<code id="endpoint">…</code>
+<button class="copy-main" type="button" data-copy="endpoint"><span class="icon i-copy" aria-hidden="true"></span><span lang="fr">Copier</span><span lang="en">Copy</span></button>
+</div>
+<p class="home-notice" id="home-change"><a href="#reseau"><span lang="fr">Mise à jour 1.5.3 obligatoire avant le bloc 10 300</span><span lang="en">Version 1.5.3 required before block 10,300</span></a></p>
+</div>
+<div class="in" id="home" hidden>
 <section class="part" id="reseau">
 <h2><span lang="fr">Le réseau en ce moment</span><span lang="en">The network right now</span></h2>
 <nav class="coins" id="coins" aria-label="Coins"><a href="#reseau" data-coin="BXL" title="BDLXS">BXL</a><a href="#reseau/BTC" data-coin="BTC" title="Bitcoin">BTC</a><a href="#reseau/NMC" data-coin="NMC" title="Namecoin">NMC</a><a href="#reseau/PPC" data-coin="PPC" title="Peercoin">PPC</a><a href="#reseau/DGB" data-coin="DGB" title="DigiByte">DGB</a><a href="#reseau/BCH" data-coin="BCH" title="Bitcoin Cash">BCH</a><a href="#reseau/XEC" data-coin="XEC" title="eCash">XEC</a><a href="#reseau/LCC" data-coin="LCC" title="Litecoin Cash">LCC</a></nav>
@@ -55,7 +74,7 @@
 <div id="board-coin" hidden>
 <h3 id="coin-name"></h3>
 <p id="coin-state" role="status" class="muted"></p>
-<div class="bar" id="coin-progress" aria-hidden="true" hidden></div>
+<progress class="bar" id="coin-progress" aria-hidden="true" hidden></progress>
 <div id="coin-figures" hidden>
 <div id="coin-rhythm" class="rhythm"></div>
 <p class="muted" lang="fr">Chaque barre est un bloc, le plus récent à droite. Une barre haute, c'est un bloc qui a traîné.</p>
@@ -103,10 +122,10 @@
 </div>
 <p id="mining-status" role="status"></p>
 <dl class="keys" id="mining-config" hidden>
-<div><dt><span lang="fr">Serveur</span><span lang="en">Server</span></dt><dd id="stratum"></dd></div>
-<div id="pool-key" hidden><dt><span lang="fr">Clé de la pool</span><span lang="en">Pool key</span></dt><dd>9cUvY22Hnn8yRPQDEzwwVUtMxA7WoBYryb1HDZ82EFY4hcUzMxG</dd></div>
-<div><dt><span lang="fr">Utilisateur</span><span lang="en">Username</span></dt><dd id="worker-example"></dd></div>
-<div id="password-row"><dt><span lang="fr">Mot de passe</span><span lang="en">Password</span></dt><dd id="worker-password"></dd></div>
+<div><dt><span lang="fr">Serveur</span><span lang="en">Server</span></dt><dd class="copy-field"><code id="stratum"></code><button type="button" class="icon-button" data-copy="stratum" aria-label="Copy server" data-label-fr="Copier le serveur"><span class="icon i-copy" aria-hidden="true"></span></button></dd></div>
+<div id="pool-key" hidden><dt><span lang="fr">Clé de la pool</span><span lang="en">Pool key</span></dt><dd class="copy-field"><code id="pool-key-value">9cUvY22Hnn8yRPQDEzwwVUtMxA7WoBYryb1HDZ82EFY4hcUzMxG</code><button type="button" class="icon-button" data-copy="pool-key-value" aria-label="Copy pool key" data-label-fr="Copier la clé de la pool"><span class="icon i-copy" aria-hidden="true"></span></button></dd></div>
+<div><dt><span lang="fr">Utilisateur</span><span lang="en">Username</span></dt><dd><code id="worker-example"></code></dd></div>
+<div id="password-row"><dt><span lang="fr">Mot de passe</span><span lang="en">Password</span></dt><dd class="copy-field"><code id="worker-password"></code><button type="button" class="icon-button" data-copy="worker-password" aria-label="Copy password" data-label-fr="Copier le mot de passe"><span class="icon i-copy" aria-hidden="true"></span></button></dd></div>
 <div><dt><span lang="fr">Commission</span><span lang="en">Pool fee</span></dt><dd id="solo-fee"></dd></div>
 </dl>
 <p id="mining-help"></p>
@@ -121,10 +140,11 @@
 </section>
 
 <section class="part" id="recompenses">
-<h2><span lang="fr">Mes récompenses PPLNS et PROP</span><span lang="en">My PPLNS and PROP rewards</span></h2>
+<h2><span lang="fr">Mes mineurs</span><span lang="en">My miners</span></h2>
 <p lang="fr">Entrez l'adresse réglée dans votre mineur, sans le nom de la machine. Toutes les monnaies de la pool sont acceptées.</p>
 <p lang="en">Enter the address set in your miner, without the machine name. Every coin of the pool works.</p>
 <form id="rewards-search"><label for="rewards-address"><span lang="fr">Adresse du mineur</span><span lang="en">Miner address</span></label><input id="rewards-address" autocomplete="off" spellcheck="false" maxlength="90"><button><span lang="fr">Afficher</span><span lang="en">Show</span></button></form>
+<p id="rewards-miner" hidden></p>
 <div id="rewards" role="status"></div>
 </section>
 
@@ -147,7 +167,7 @@
 <h2><span lang="fr">Échanger BXL et bitcoins</span><span lang="en">Swap BXL and bitcoin</span></h2>
 <p lang="fr">Vous échangez directement avec une autre personne, ici, dans votre navigateur. Vos pièces ne passent jamais par nous.</p>
 <p lang="en">You trade directly with another person, right here in your browser. Your coins never go through us.</p>
-<iframe id="swap-app" src="/swap/web/" loading="lazy" title="Swap BXL / BTC"></iframe>
+<iframe id="swap-app" data-src="/swap/web/" loading="lazy" title="Swap BXL / BTC"></iframe>
 </section>
 
 <section class="part split" id="monnaie">
@@ -167,9 +187,19 @@
 </div>
 </section>
 </div>
-<div id="detail" hidden></div>
+<div class="in" id="detail" hidden></div>
 </main>
-<footer class="in"><a href="/coin"><span lang="fr">BDLXS en détail</span><span lang="en">About BDLXS</span></a><a href="/announcement"><span lang="fr">Annonce de lancement</span><span lang="en">Launch announcement</span></a><a href="/legal#license"><span lang="fr">Licence</span><span lang="en">License</span></a><a href="/legal#notice"><span lang="fr">Mentions légales</span><span lang="en">Legal notice</span></a><a href="/legal#privacy"><span lang="fr">Confidentialité</span><span lang="en">Privacy</span></a><a href="mailto:contact@bdl-pool.com">contact@bdl-pool.com</a><a class="x" href="https://x.com/bdlxscoin"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.901 1.153h3.68l-8.04 9.19L24 22.846h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932ZM17.61 20.644h2.039L6.486 3.24H4.298Z" fill="currentColor"/></svg> @bdlxscoin</a><a href="https://github.com/bdlxs/bdlxs">GitHub</a><span class="badges"><a href="https://miningboard.com/pools/bdl-pool.com?utm_source=bdl-pool.com&amp;utm_medium=referral&amp;utm_campaign=tracked_on_miningboard" title="Tracked on MiningBoard"><img src="/miningboard.svg" alt="Tracked on MiningBoard" width="149" height="44"></a><a class="tracked" href="https://coinminerstats.com/pools/bdl-pool" title="Tracked on CoinMinerStats"><img src="/coinminerstats.png" alt="" width="30" height="30"><span><small>TRACKED ON</small>CoinMinerStats</span></a></span></footer>
+<footer class="in"><a href="/whitepaper"><span lang="fr">Livre blanc</span><span lang="en">Whitepaper</span></a><a href="/coin"><span lang="fr">BDLXS en détail</span><span lang="en">About BDLXS</span></a><a href="/announcement"><span lang="fr">Annonce de lancement</span><span lang="en">Launch announcement</span></a><a href="/legal#license"><span lang="fr">Licence</span><span lang="en">License</span></a><a href="/legal#notice"><span lang="fr">Mentions légales</span><span lang="en">Legal notice</span></a><a href="/legal#privacy"><span lang="fr">Confidentialité</span><span lang="en">Privacy</span></a><a href="mailto:contact@bdl-pool.com">contact@bdl-pool.com</a><a class="x" href="https://x.com/bdlxscoin"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.901 1.153h3.68l-8.04 9.19L24 22.846h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932ZM17.61 20.644h2.039L6.486 3.24H4.298Z" fill="currentColor"/></svg> @bdlxscoin</a><a href="https://github.com/bdlxs/bdlxs">GitHub</a><span class="badges"><a href="https://miningboard.com/pools/bdl-pool.com?utm_source=bdl-pool.com&amp;utm_medium=referral&amp;utm_campaign=tracked_on_miningboard" title="Tracked on MiningBoard"><img src="/miningboard.svg" alt="Tracked on MiningBoard" width="149" height="44"></a><a class="tracked" href="https://coinminerstats.com/pools/bdl-pool" title="Tracked on CoinMinerStats"><img src="/coinminerstats.png" alt="" width="30" height="30"><span><small>TRACKED ON</small>CoinMinerStats</span></a></span></footer>
+<dialog id="search-dialog" aria-labelledby="search-title">
+<div class="dialog-heading">
+<h2 id="search-title"><span lang="fr">Rechercher</span><span lang="en">Search</span></h2>
+<button id="search-close" class="icon-button" type="button" aria-label="Close" data-label-fr="Fermer"><span class="icon i-x" aria-hidden="true"></span></button>
+</div>
+<form id="dialog-search"><label for="dialog-wanted"><span lang="fr">Bloc, transaction ou adresse BXL</span><span lang="en">Block, transaction or BXL address</span></label>
+<input id="dialog-wanted" autocomplete="off" spellcheck="false" maxlength="90" autofocus>
+<button><span lang="fr">Chercher</span><span lang="en">Search</span></button></form>
+</dialog>
+<div id="toast" class="toast" role="status"></div>
 <script src="/pool.js"></script>
 </body>
 </html>
