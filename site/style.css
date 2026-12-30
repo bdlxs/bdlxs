@@ -4,13 +4,13 @@
 
 :root{
   color-scheme:dark;
-  --base:#1d1147;
-  --panel:#2b1b63;
-  --raised:#3a2780;
-  --line:#45318f;
-  --field:#8a78c4;
-  --ink:#f3efff;
-  --muted:#b9add9;
+  --base:#0a1b33;
+  --panel:#12294a;
+  --raised:#1c3b66;
+  --line:#2b4d7d;
+  --field:#7291bf;
+  --ink:#eef4fc;
+  --muted:#a9bfdc;
   --sha:#ff7a59;
   --sha-text:#ff9d84;
   --accent:#56e0c2;
@@ -76,14 +76,14 @@ button:disabled{opacity:.5;cursor:wait}
 /* Le bandeau commence derrière l'en-tête. */
 .hero{
   margin-top:-4.5rem;padding-top:4.5rem;
-  background:linear-gradient(var(--base),#3b1f86 78%,#5a2d9e);
+  background:linear-gradient(var(--base),#123a68 78%,#1c5a8a);
 }
 .hero-intro{
   display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);
   gap:clamp(1.25rem,5vw,3.75rem);align-items:end;padding-top:3.375rem;
 }
 .hero h1{font-size:clamp(2.4rem,5vw,4rem);line-height:1.02;letter-spacing:-.02em;text-wrap:balance;margin:0}
-.subtitle{color:#e0d7fa;font-size:1.125rem;max-width:44ch;margin:0}
+.subtitle{color:#d5e4f6;font-size:1.125rem;max-width:44ch;margin:0}
 .actions{display:flex;align-items:center;flex-wrap:wrap;gap:.25rem 1rem;margin-top:1.125rem}
 .hero .go,.copy-main{background:#fff;color:var(--base)}
 .hero .go:hover,.copy-main:hover{background:var(--ink);color:var(--base)}
@@ -105,7 +105,7 @@ button:disabled{opacity:.5;cursor:wait}
 .chain a:focus-visible{outline:none}
 .chain text{fill:var(--ink);font-size:clamp(12px,1.1vw,15px);pointer-events:none}
 .chain-time{text-anchor:middle;font-weight:650}
-.chain .chain-height{fill:#e0d7fa}
+.chain .chain-height{fill:#d5e4f6}
 .chain-message{position:absolute;inset:0;display:grid;place-content:center;margin:0;max-width:none;padding:.75rem;text-align:center;color:var(--ink)}
 .chain-error{inset:.6rem auto auto 50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 1rem);background:var(--base);border-radius:100vmax}
 .rhythm+p,.rhythm+p+p[lang]{margin-top:.8rem}
@@ -219,7 +219,7 @@ footer>a{display:inline-flex;align-items:center;min-height:40px}
 .tracked img+img{position:absolute;left:8px;top:8px;border-radius:6.12px}
 
 dialog{width:min(38rem,100% - 2rem);max-height:calc(100% - 2rem);margin:auto;color:var(--ink);border:0}
-dialog::backdrop{background:#1d1147d9}
+dialog::backdrop{background:#0a1b33d9}
 .dialog-heading{display:flex;gap:1rem;align-items:center;justify-content:space-between}
 .dialog-heading h2{margin:0}
 dialog form{margin:1rem 0 0}
