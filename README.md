@@ -26,6 +26,18 @@ keys there. A web page is less safe than an installed program: use it for small 
 - [Getting started](docs/GETTING-STARTED.md): wallet, node, mining
 - [Run a pool](docs/RUN-A-POOL.md): at home or for everyone
 
+## BDL pool
+
+[bdl-pool.com](https://bdl-pool.com) is the pool I run. It mines BXL and other SHA-256 coins: BTC, BCH, BSV, FB, DGB, XEC,
+BCH2 and PPC. Pick a name on the site, save your addresses once, and it can move your miner to the coin that pays best.
+The block pays your address directly. SOLO, PPLNS or PROP, 2% fee.
+
+| | |
+|---|---|
+| Server | `mine.bdl-pool.com:22045` |
+| Username | `name.worker` |
+| Password | `x` |
+
 ## Documents
 
 [Changelog](CHANGELOG.md) · [Report a vulnerability](SECURITY.md)

@@ -26,6 +26,18 @@ En anglais : [débuter](docs/GETTING-STARTED.md) et [ouvrir une pool](docs/RUN-A
 Sans rien télécharger : le **[portefeuille en ligne](https://bdl-pool.com/wallet)** marche dans le navigateur et y garde
 vos clés. Une page web est moins sûre qu'un programme installé : pour de petites sommes seulement.
 
+## BDL pool
+
+[bdl-pool.com](https://bdl-pool.com) est la pool que je fais tourner. Elle mine BXL et d'autres monnaies SHA-256 : BTC, BCH,
+BSV, FB, DGB, XEC, BCH2 et PPC. Choisissez un pseudo sur le site, enregistrez vos adresses une fois, et elle peut envoyer
+votre mineur sur la monnaie qui rapporte le plus. Le bloc paie directement votre adresse. SOLO, PPLNS ou PROP, 2 % de frais.
+
+| | |
+|---|---|
+| Serveur | `mine.bdl-pool.com:22045` |
+| Utilisateur | `pseudo.machine` |
+| Mot de passe | `x` |
+
 ## Documents
 
 [Installer un nœud](docs/INSTALLER-UN-NOEUD.md) · [Miner à la maison](docs/HOME_MINING.md) ·
