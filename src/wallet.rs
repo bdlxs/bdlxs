@@ -15,6 +15,7 @@ use ripemd::Ripemd160;
 use secp256k1::{Message, PublicKey, Secp256k1, SecretKey};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::Path;
 use zeroize::Zeroizing;
@@ -34,6 +35,7 @@ const REFILL_BELOW: usize = 20;
 /// Restauration : clés sans pièce cherchées après la dernière trouvée, puis clés gardées en réserve.
 const RESTORE_GAP: usize = 5_000;
 const RESTORE_KEPT: usize = 1_000;
+const CHANGE_KEPT: usize = 100;
 /// La même recherche, demandée par l'utilisateur.
 const SEARCH_GAP: usize = if cfg!(test) { 8_000 } else { 50_000 };
 
@@ -84,18 +86,16 @@ pub struct Wallet {
     public: Vec<PublicKey>,
     /// Dans le même ordre ; vide tant que le mot de passe n'est pas donné.
     keys: Vec<SecretKey>,
-    /// Clés déjà données (adresses ou monnaie) ; les suivantes forment la réserve.
+    /// Clés surveillées ou déjà données ; les suivantes forment la réserve.
     used: usize,
-    /// Les premières : réserve d'avant le mot de passe, présente en clair dans d'anciennes
-    /// sauvegardes. Surveillées, mais plus jamais données.
+    /// Les premières : réserves anciennes et clés de chaîne 1, surveillées sans être données.
     retired: usize,
     /// `used` au dernier chiffrement, que le mot de passe protège : `used` ne peut pas être moindre.
     sealed_used: usize,
     /// Fichier de la version 2 : `retired` et `sealed_used` n'y étaient pas protégés.
     unbound: bool,
     lock: Option<Lock>,
-    /// Les clés à partir de celle-ci sont tirées des 24 mots, dans l'ordre ; les précédentes n'en
-    /// viennent pas.
+    /// Début des clés de chaîne 0, tirées des 24 mots dans l'ordre.
     words_from: Option<usize>,
     /// Les 24 mots ; absents tant que le mot de passe n'est pas donné.
     entropy: Option<Entropy>,
@@ -448,7 +448,7 @@ impl Wallet {
         if let Some(from) = self.words_from {
             let entropy: Entropy = Zeroizing::new(entropy.try_into().expect("32 octets"));
             // Des clés que les mots ne redonneraient pas seraient perdues sans qu'on le sache.
-            if words::keys(&entropy, &self.network, 0..keys.len() - from)? != keys[from..] {
+            if words::keys(&entropy, &self.network, 0, 0..keys.len() - from)? != keys[from..] {
                 return Err("clés du portefeuille incohérentes avec les 24 mots".into());
             }
             self.entropy = Some(entropy);
@@ -576,6 +576,46 @@ impl Wallet {
         let kept = known.max(self.used + ahead);
         self.public.truncate(kept);
         self.keys.truncate(kept);
+        Ok(found + self.search_change(rpc, gap)?)
+    }
+
+    fn search_change(&mut self, rpc: &dyn NodeRpc, gap: usize) -> Result<usize, String> {
+        let entropy = self.entropy.as_ref().ok_or("portefeuille verrouillé")?;
+        let known: HashSet<_> = self.public.iter().copied().collect();
+        let secp = Secp256k1::signing_only();
+        let public_key = |key: &SecretKey| PublicKey::from_secret_key(&secp, key);
+        let (mut from, mut seen, mut found, mut end) = (0, 0, 0, 0);
+        while from < seen + gap {
+            let keys = words::keys(entropy, &self.network, 1, from..from + KEYPOOL_SIZE)?;
+            let public: Vec<_> = keys.iter().map(public_key).collect();
+            // Repart au-delà des clés déjà surveillées, même si leurs pièces ont été dépensées.
+            if let Some(last) = public.iter().rposition(|key| known.contains(key)) {
+                seen = from + last + 1;
+            }
+            for coin in Self::coins_for(rpc, &public, from)? {
+                seen = seen.max(coin.key + 1);
+                if !known.contains(&public[coin.key - from]) {
+                    found += 1;
+                    end = end.max(coin.key + 1);
+                }
+            }
+            from += KEYPOOL_SIZE;
+        }
+        if found > 0 {
+            let keys = words::keys(entropy, &self.network, 1, 0..end + CHANGE_KEPT)?;
+            let (public, keys): (Vec<_>, Vec<_>) = keys
+                .into_iter()
+                .map(|key| (public_key(&key), key))
+                .filter(|(public, _)| !known.contains(public))
+                .unzip();
+            let n = keys.len();
+            self.keys.splice(..0, keys);
+            self.public.splice(..0, public);
+            self.retired += n;
+            self.used += n;
+            self.sealed_used += n;
+            *self.words_from.as_mut().expect("24 mots") += n;
+        }
         Ok(found)
     }
 
@@ -600,7 +640,7 @@ impl Wallet {
         self.words_from.is_some()
     }
 
-    /// La clé est tirée des 24 mots : ils suffisent à la retrouver.
+    /// La clé appartient à la chaîne 0 tirée des 24 mots.
     pub fn in_words(&self, key: usize) -> bool {
         self.words_from.is_some_and(|n| key >= n)
     }
@@ -614,7 +654,7 @@ impl Wallet {
         let from = self.words_from.ok_or("pas de 24 mots")?;
         let entropy = self.entropy.as_ref().ok_or("portefeuille verrouillé")?;
         let next = self.public.len() - from;
-        let keys = words::keys(entropy, &self.network, next..next + count)?;
+        let keys = words::keys(entropy, &self.network, 0, next..next + count)?;
         self.add_keys(keys);
         Ok(())
     }
@@ -685,7 +725,7 @@ impl Wallet {
         self.used >= self.public.len()
     }
 
-    /// Clés données (adresses et monnaies rendues), puis clés en tout.
+    /// Clés surveillées ou données, puis clés en tout.
     pub fn key_counts(&self) -> (usize, usize) {
         (self.used, self.public.len())
     }
@@ -701,7 +741,7 @@ impl Wallet {
         to_hex(&sha256(&data))
     }
 
-    /// Clés des adresses à montrer : données, sans l'ancienne réserve.
+    /// Clés des adresses données, à montrer.
     pub fn given(&self) -> std::ops::Range<usize> {
         self.retired..self.used
     }
@@ -805,10 +845,22 @@ impl Wallet {
 
     /// Celles des clés à partir de `first`.
     fn coins_from(&self, rpc: &dyn NodeRpc, first: usize) -> Result<Vec<Coin>, String> {
-        let scripts: Vec<Vec<u8>> = (first..self.public.len()).map(|i| self.script(i)).collect();
-        let hexes: Vec<String> = scripts.iter().map(|s| to_hex(s)).collect();
+        Self::coins_for(rpc, &self.public[first..], first)
+    }
+
+    fn coins_for(
+        rpc: &dyn NodeRpc,
+        public: &[PublicKey],
+        first: usize,
+    ) -> Result<Vec<Coin>, String> {
+        let scripts: Vec<_> = public
+            .iter()
+            .map(|k| p2wpkh_script(&hash160(&k.serialize())))
+            .collect();
         let mut coins = Vec::new();
-        for chunk in hexes.chunks(crate::mining::MAX_LISTUNSPENT_SCRIPTS) {
+        let limit = crate::mining::MAX_LISTUNSPENT_SCRIPTS;
+        for (i, scripts) in scripts.chunks(limit).enumerate() {
+            let chunk: Vec<_> = scripts.iter().map(|s| to_hex(s)).collect();
             let list = rpc.call("listunspent", json!([chunk]))?;
             for c in list.as_array().ok_or("réponse listunspent invalide")? {
                 let value = c["value"].as_i64();
@@ -836,7 +888,7 @@ impl Wallet {
                     confirmations: c["confirmations"].as_u64().unwrap_or(0) as u32,
                     spendable: c["spendable"] == true,
                     is_final: c["final"].as_bool(),
-                    key: first + key,
+                    key: first + i * limit + key,
                 });
             }
         }
@@ -844,7 +896,10 @@ impl Wallet {
     }
 
     pub fn balance(&self, rpc: &dyn NodeRpc) -> Result<Balance, String> {
-        let coins = self.coins(rpc)?;
+        Ok(Self::balance_of(&self.coins(rpc)?))
+    }
+
+    fn balance_of(coins: &[Coin]) -> Balance {
         let sum = |spendable: bool| {
             let kept = coins.iter().filter(|c| c.spendable == spendable);
             kept.map(|c| c.value).sum()
@@ -852,11 +907,11 @@ impl Wallet {
         let recent = coins
             .iter()
             .filter(|c| c.spendable && c.is_final == Some(false));
-        Ok(Balance {
+        Balance {
             available: sum(true),
             maturing: sum(false),
             recent: recent.map(|c| c.value).sum(),
-        })
+        }
     }
 
     fn sign(&self, tx: &mut Transaction, inputs: &[Coin]) {
@@ -1037,8 +1092,8 @@ impl Wallet {
         })
     }
 
-    /// Prépare le déplacement vers une adresse couverte des pièces que les 24 mots ne couvrent pas, et
-    /// d'elles seules. Les plus grosses d'abord ; à refaire s'il y en a trop pour une fois.
+    /// Prépare le déplacement des pièces hors de la chaîne 0 vers une adresse de cette chaîne.
+    /// Les plus grosses d'abord ; à refaire s'il y en a trop pour une fois.
     pub fn prepare_move(
         &self,
         rpc: &dyn NodeRpc,
@@ -1405,11 +1460,12 @@ fn run_command_asking(
                 return Err("les deux mots de passe sont différents : rien n'a été créé".into());
             }
             let w = Wallet::restore(path, network, entropy, &new, rpc)?;
-            let b = w.balance(rpc)?;
+            let coins = w.coins(rpc)?;
+            let b = Wallet::balance_of(&coins);
             Ok(format!(
                 "portefeuille refait : {}\n{}disponible    : {}\nen maturation : {}\n",
                 path.display(),
-                if w.key_counts().0 == 0 {
+                if w.given().is_empty() && coins.is_empty() {
                     "AUCUNE PIÈCE TROUVÉE : vérifiez vos mots, ou cherchez plus loin avec « wallet search »\n"
                 } else {
                     ""
@@ -2365,7 +2421,7 @@ mod tests {
         for a in [&first, &second, &new] {
             assert!(shown.contains(a));
         }
-        let expected = words::keys(&entropy(7), "regtest", 0..1).unwrap()[0];
+        let expected = words::keys(&entropy(7), "regtest", 0, 0..1).unwrap()[0];
         let last = w.given().end - 1;
         assert_eq!((w.keys[last], w.address(last)), (expected, new));
         assert!(w.in_words(last) && !w.in_words(last - 1));
@@ -2408,10 +2464,150 @@ mod tests {
     }
 
     #[test]
+    fn mainnet_word_addresses() {
+        let entropy = words::read(&format!("{}art", "abandon ".repeat(23))).unwrap();
+        let mut w = Wallet::from_secrets("main", vec![]).unwrap();
+        let hrp = params::params_for(params::Network::Main).bech32_hrp;
+        for (chain, address) in [
+            (0, "bxl1q66y4mafz5cpfvre09lrx2erjfxdqa7c68ds696"),
+            (1, "bxl1qeel407kvvcz94cx20s7fr0tvd8q9myswa8fpyv"),
+        ] {
+            w.add_keys(words::keys(&entropy, "main", chain, 0..1).unwrap());
+            assert_eq!(
+                w.script(chain as usize),
+                crate::address::bech32_v0_script(address, hrp).unwrap()
+            );
+        }
+    }
+
+    fn word_chain(chain: u32, count: usize) -> Wallet {
+        let mut w = Wallet::from_secrets("regtest", vec![]).unwrap();
+        w.add_keys(words::keys(&entropy(7), "regtest", chain, 0..count).unwrap());
+        w
+    }
+
+    #[test]
+    fn restore_with_change_only_can_move_it_to_chain_zero() {
+        let dir = temp_dir("restore-change");
+        let path = dir.join("wallet.json");
+        let change = word_chain(1, 1);
+        let normal = word_chain(0, 2);
+        let node = node_with(json!([coin(&change, 0, 5 * COIN, false, 9)]));
+        let mut w = Wallet::restore(&path, "regtest", entropy(7), PASS, &node).unwrap();
+        assert_eq!(w.balance(&node).unwrap().available, 5 * COIN);
+        assert!(w.given().is_empty() && w.words_cover_all());
+        assert_eq!(w.retired, 1 + CHANGE_KEPT);
+        assert_eq!(
+            (w.used, w.sealed_used, w.words_from),
+            (w.retired, w.retired, Some(w.retired))
+        );
+
+        let (mut draft, to) = w.prepare_move(&node, &|_| false).unwrap();
+        assert_eq!(to, normal.address(0));
+        w.finish(&path, &mut draft).unwrap();
+        assert_eq!(draft.tx.inputs.len(), 1);
+        assert_eq!(draft.tx.outputs.len(), 1);
+        assert_eq!(draft.tx.outputs[0].script_pubkey, normal.script(0));
+        assert_eq!(draft.tx.outputs[0].value, 5 * COIN - draft.fee);
+        assert!(verifies(&draft.tx, 0, &change.script(0), 5 * COIN));
+        let rest = node_with(json!([coin(&normal, 0, 5 * COIN - draft.fee, false, 9)]));
+        assert!(w.prepare_move(&rest, &|_| false).is_err());
+        assert_eq!(w.new_address(&path).unwrap(), normal.address(1));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn restore_with_both_chains_signs_both() {
+        let dir = temp_dir("restore-both");
+        let path = dir.join("wallet.json");
+        let change = word_chain(1, 106);
+        let normal = word_chain(0, 6);
+        let node = node_with(json!([
+            coin(&normal, 2, 2 * COIN, false, 9),
+            coin(&change, 105, 5 * COIN, false, 9),
+        ]));
+        let mut w = Wallet::rebuild("regtest", entropy(7), PASS, &node, 200, 100).unwrap();
+        w.save(&path).unwrap();
+        let file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(file["version"], 4);
+
+        let mut restored = Wallet::load(&path, "regtest").unwrap();
+        assert_eq!(restored.balance(&node).unwrap().available, 7 * COIN);
+        restored.unlock(PASS).unwrap();
+        assert_eq!(restored.keys, w.keys);
+        assert_eq!(restored.words(), w.words());
+        assert_eq!(
+            restored
+                .given()
+                .map(|i| restored.address(i))
+                .collect::<Vec<_>>(),
+            (0..3).map(|i| normal.address(i)).collect::<Vec<_>>()
+        );
+        assert_eq!(restored.new_address(&path).unwrap(), normal.address(3));
+
+        restored
+            .send(&path, &node, &normal.address(0), 6 * COIN, None)
+            .unwrap();
+        let tx = Transaction::from_bytes(&crate::mining::from_hex(&node.sent.borrow()[0]).unwrap())
+            .unwrap();
+        assert_eq!(tx.inputs.len(), 2);
+        assert!(verifies(&tx, 0, &change.script(105), 5 * COIN));
+        assert!(verifies(&tx, 1, &normal.script(2), 2 * COIN));
+        assert_eq!(tx.outputs[1].script_pubkey, normal.script(4));
+        assert_eq!(restored.new_address(&path).unwrap(), normal.address(5));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn search_more_adds_only_new_change_keys() {
+        let change = word_chain(1, 108);
+        let normal = word_chain(0, 3);
+        for older in [false, true] {
+            let dir = temp_dir(if older { "search-old" } else { "search-change" });
+            let path = dir.join("wallet.json");
+            let mut w = if older {
+                with_words(&path).0
+            } else {
+                Wallet::rebuild("regtest", entropy(7), PASS, &node_with(json!([])), 100, 100)
+                    .unwrap()
+            };
+            assert_eq!(w.retired == 0, !older);
+            w.new_address(&path).unwrap();
+            let given = w.given().map(|i| w.address(i)).collect::<Vec<_>>();
+            let (retired, from) = (w.retired, w.words_from.unwrap());
+            let first = coin(&change, 2, COIN, false, 9);
+            assert_eq!(
+                w.search_more(&path, &node_with(json!([first.clone()]))),
+                Ok(1)
+            );
+            assert_eq!(w.keys[..103], change.keys[..103]);
+            assert_eq!((w.retired, w.words_from), (retired + 103, Some(from + 103)));
+
+            let node = node_with(json!([
+                first,
+                coin(&change, 80, COIN, false, 9),
+                coin(&change, 107, COIN, false, 9)
+            ]));
+            assert_eq!(w.search_more(&path, &node), Ok(1));
+            assert_eq!(
+                (w.retired, w.words_from),
+                (retired + 108 + CHANGE_KEPT, Some(from + 108 + CHANGE_KEPT))
+            );
+            assert_eq!(w.given().map(|i| w.address(i)).collect::<Vec<_>>(), given);
+            assert_eq!(w.balance(&node).unwrap().available, 3 * COIN);
+            let before = std::fs::read(&path).unwrap();
+            assert_eq!(w.search_more(&path, &node), Ok(0));
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            assert_eq!(w.new_address(&path).unwrap(), normal.address(1));
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
     fn restored_wallet_finds_far_coins_and_spends_them() {
         let dir = temp_dir("restore");
         let path = dir.join("sous-dossier").join("wallet.json");
-        let all = words::keys(&entropy(7), "regtest", 0..2000).unwrap();
+        let all = words::keys(&entropy(7), "regtest", 0, 0..2000).unwrap();
         let mut original = Wallet::from_secrets("regtest", vec![]).unwrap();
         original.add_keys(all);
         // Adresses vidées entre les deux : 900 clés sans pièce.
@@ -2568,7 +2764,7 @@ mod tests {
         let dir = temp_dir("restore-far");
         let path = dir.join("wallet.json");
         let mut all = Wallet::from_secrets("regtest", vec![]).unwrap();
-        all.add_keys(words::keys(&entropy(7), "regtest", 0..12_000).unwrap());
+        all.add_keys(words::keys(&entropy(7), "regtest", 0, 0..12_000).unwrap());
         // Après 4 000 envois, la seule pièce est loin.
         let node = node_with(json!([coin(&all, 4_000, COIN, false, 9)]));
         let mut w =

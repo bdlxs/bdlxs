@@ -81,7 +81,7 @@ pub enum Command {
     /// Les trois mots demandés : s'ils sont bons, les 24 mots sont enregistrés.
     SaveWords([Secret; 3]),
     HideWords,
-    /// Prépare le déplacement des pièces que les 24 mots ne couvrent pas.
+    /// Prépare le déplacement des pièces hors de la chaîne 0.
     MoveCoins,
     /// Cherche des pièces bien plus loin dans la suite des 24 mots.
     SearchMore(Secret),
@@ -201,7 +201,7 @@ pub struct View {
     pub draft_error: String,
     pub has_password: bool,
     pub has_words: bool,
-    /// Valeur des pièces que les 24 mots ne couvrent pas ; absente tant qu'elles ne sont pas lues.
+    /// Valeur des pièces hors de la chaîne 0 ; absente tant qu'elles ne sont pas lues.
     pub uncovered: Option<i64>,
     /// Dont celles qui peuvent être déplacées maintenant.
     pub movable: i64,
@@ -627,7 +627,7 @@ impl Engine {
         let path = self.config.wallet_path();
         let w = Wallet::restore(&path, self.config.network, entropy, &password.0, &*self.rpc)?;
         self.coins_at.clear();
-        if w.key_counts().0 == 0 {
+        if w.given().is_empty() && w.coins(&*self.rpc)?.is_empty() {
             return Err(
                 "Portefeuille créé, mais aucune pièce n'a été trouvée avec ces mots. Si vous en \
                  attendiez, essayez « Réglages », « Mes 24 mots », puis « Chercher plus loin »."

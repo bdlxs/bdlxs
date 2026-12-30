@@ -155,7 +155,7 @@ wallet talks to the node's local RPC; keep them on the same machine.
   and may hand out as new an address already given but empty.
 - On the command line, the words are cleared from the screen after Enter, but not after Ctrl+C: close the terminal then.
 - Bitcoin standards: BIP39 (English list, no extra word), BIP32 and BIP84, path `m/84'/4347980'/0'/0/n`. The number
-  4347980 ("BXL") is not registered in SLIP-0044.
+  4347980 ("BXL") is not registered in SLIP-0044. Restore also searches `m/84'/4347980'/0'/1/n` for change from other wallets.
 - A version of the program from before the 24 words cannot read this file, and leaves it alone.
 
 ### Desktop wallet

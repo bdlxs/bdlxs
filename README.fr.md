@@ -163,6 +163,7 @@ même machine.
   le terminal.
 - Normes de Bitcoin : BIP39 (liste anglaise, sans mot supplémentaire), BIP32 et BIP84, chemin
   `m/84'/4347980'/0'/0/n`. Le numéro 4347980 (« BXL ») n'est pas inscrit à SLIP-0044.
+  La restauration cherche aussi la monnaie rendue par d'autres portefeuilles dans `m/84'/4347980'/0'/1/n`.
 - Une version du programme d'avant les 24 mots ne sait pas lire ce fichier, et n'y touche pas.
 
 ### Portefeuille graphique

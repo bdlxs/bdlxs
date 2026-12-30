@@ -167,7 +167,7 @@ pub fn script_from_address(addr: &str) -> Result<Vec<u8>, String> {
     }
 }
 
-fn bech32_v0_script(addr: &str, hrp: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn bech32_v0_script(addr: &str, hrp: &str) -> Result<Vec<u8>, String> {
     let lower = addr.to_ascii_lowercase();
     if addr != lower && addr != addr.to_ascii_uppercase() {
         return Err("bech32 : casse mélangée".into());

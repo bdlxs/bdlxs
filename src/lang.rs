@@ -141,6 +141,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Créer mes 24 mots", "Create my 24 words"),
     ("{} sont sur d'anciennes adresses, que vos 24 mots ne couvrent pas. Donnez votre nouvelle adresse à vos mineurs. Le reste pourra être déplacé plus tard : envoi en attente, ou minage trop récent.", "{} are on old addresses that your 24 words do not cover. Give your miners your new address. The rest can be moved later: pending payment, or mined too recently."),
     ("{} sont sur d'anciennes adresses, que vos 24 mots ne couvrent pas. Donnez votre nouvelle adresse à vos mineurs.", "{} are on old addresses that your 24 words do not cover. Give your miners your new address."),
+    ("{} viennent d'un autre portefeuille qui a les mêmes 24 mots. Le reste pourra être déplacé plus tard : envoi en attente, ou minage trop récent.", "{} come from another wallet that has the same 24 words. The rest can be moved later: pending payment, or mined too recently."),
+    ("{} viennent d'un autre portefeuille qui a les mêmes 24 mots.", "{} come from another wallet that has the same 24 words."),
     ("Les déplacer", "Move them"),
     ("Portefeuille modifié : la copie automatique l'enregistre dans quelques minutes.", "Wallet changed: the automatic copy will save it within a few minutes."),
     ("Sauvegarde à faire : sans elle, une panne de disque ferait perdre vos pièces.", "Backup needed: without one, a disk failure would lose your coins."),

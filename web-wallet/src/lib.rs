@@ -92,7 +92,7 @@ fn run(v: &Value, rpc: &dyn NodeRpc) -> Result<Value, String> {
         "restore" => {
             let (entropy, password) = (words::read(text("words"))?, text("password"));
             let mut w = Wallet::rebuild(network, entropy, password, rpc, GAP, AHEAD)?;
-            if w.key_counts().0 == 0 {
+            if w.given().is_empty() {
                 w.next_address()?;
             }
             saved(&mut w)
@@ -333,6 +333,26 @@ mod tests {
                 .unwrap()
                 .address(0)
         );
+    }
+
+    #[test]
+    fn restore_with_change_only_gives_a_chain_zero_address() {
+        let phrase = format!("{}art", "abandon ".repeat(23));
+        let entropy = words::read(&phrase).unwrap();
+        let [normal, change] = [0, 1].map(|chain| {
+            let key = words::keys(&entropy, "regtest", chain, 0..1).unwrap()[0];
+            Wallet::from_secrets("regtest", vec![key.secret_bytes()]).unwrap()
+        });
+        let rpc = node(mining::to_hex(&change.script(0)));
+        let back = ask(
+            json!({ "op": "restore", "words": phrase, "password": PASSWORD }),
+            &rpc,
+        );
+        let v = ask(json!({ "op": "view", "file": back["file"] }), &rpc);
+        assert_eq!(v["available"], "5.00000000");
+        assert_eq!(v["address"], normal.address(0));
+        let w = Wallet::from_text(back["file"].as_str().unwrap(), "regtest").unwrap();
+        assert_eq!(w.given().len(), 1);
     }
 
     #[test]

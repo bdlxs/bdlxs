@@ -1,5 +1,6 @@
 //! Les 24 mots du portefeuille (BIP39, liste anglaise) et les clés qui en sont tirées (BIP32, chemin
-//! BIP84 `m/84'/MONNAIE'/0'/0/n`). Une seule suite sert aux adresses et à la monnaie rendue.
+//! BIP84 `m/84'/MONNAIE'/0'/chaine/n`). La chaîne 0 sert aux adresses et à la monnaie rendue ;
+//! la chaîne 1 sert à retrouver la monnaie rendue par d'autres portefeuilles.
 
 use bip39::{Language, Mnemonic};
 use hmac::{Hmac, Mac};
@@ -93,7 +94,11 @@ impl Node {
                 .serialize()
                 .to_vec()
         });
-        Node::new(&self.chain[..], &[&head, &n.to_be_bytes()], Some(&self.key))
+        self.derive(&head, n)
+    }
+
+    fn derive(&self, head: &[u8], n: u32) -> Result<Node, String> {
+        Node::new(&self.chain[..], &[head, &n.to_be_bytes()], Some(&self.key))
     }
 
     fn path(seed: &[u8], path: &[u32]) -> Result<Node, String> {
@@ -103,10 +108,11 @@ impl Node {
     }
 }
 
-/// Clés `range` de la suite tirée des mots, sur ce réseau (`main`, `test`, `regtest`).
+/// Clés `range` de la chaîne 0 ou 1, sur ce réseau (`main`, `test`, `regtest`).
 pub fn keys(
     entropy: &Entropy,
     network: &str,
+    chain: u32,
     range: std::ops::Range<usize>,
 ) -> Result<Vec<SecretKey>, String> {
     let m = Mnemonic::from_entropy_in(Language::English, &entropy[..]).expect("32 octets");
@@ -115,13 +121,14 @@ pub fn keys(
         "main" => COIN_TYPE,
         _ => TEST_COIN_TYPE,
     };
-    let account = [84 | HARDENED, coin | HARDENED, HARDENED, 0];
+    let account = [84 | HARDENED, coin | HARDENED, HARDENED, chain];
     let node = Node::path(&seed[..], &account)?;
-    let secp = Secp256k1::signing_only();
+    // La clé publique de la chaîne, la même pour toutes : calculée une fois.
+    let head = PublicKey::from_secret_key(&Secp256k1::signing_only(), &node.key).serialize();
     range
         .map(|i| {
             let i = u32::try_from(i).ok().filter(|i| *i < HARDENED);
-            Ok(node.child(&secp, i.ok_or("trop de clés")?)?.key)
+            Ok(node.derive(&head, i.ok_or("trop de clés")?)?.key)
         })
         .collect()
 }
@@ -207,8 +214,8 @@ mod tests {
     #[test]
     fn key_ranges_agree_and_networks_differ() {
         let e: Entropy = Zeroizing::new([7; 32]);
-        let all = keys(&e, "main", 0..5).unwrap();
-        assert_eq!(all[2..], keys(&e, "main", 2..5).unwrap());
-        assert_ne!(all, keys(&e, "regtest", 0..5).unwrap());
+        let all = keys(&e, "main", 0, 0..5).unwrap();
+        assert_eq!(all[2..], keys(&e, "main", 0, 2..5).unwrap());
+        assert_ne!(all, keys(&e, "regtest", 0, 0..5).unwrap());
     }
 }

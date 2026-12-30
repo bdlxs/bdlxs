@@ -448,11 +448,17 @@ impl App {
             ));
         }
         if view.has_words && uncovered > 0 {
-            let start = format!(
-                "{} sont sur d'anciennes adresses, que vos 24 mots ne couvrent pas. Donnez votre nouvelle \
-                 adresse à vos mineurs.",
-                coins(uncovered)
-            );
+            let start = match view.words_cover_all {
+                true => format!(
+                    "{} viennent d'un autre portefeuille qui a les mêmes 24 mots.",
+                    coins(uncovered)
+                ),
+                false => format!(
+                    "{} sont sur d'anciennes adresses, que vos 24 mots ne couvrent pas. Donnez votre nouvelle \
+                     adresse à vos mineurs.",
+                    coins(uncovered)
+                ),
+            };
             todo.push(match view.movable > 0 {
                 true => (start, Some("Les déplacer")),
                 false => (
