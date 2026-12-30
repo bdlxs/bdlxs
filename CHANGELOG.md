@@ -2,6 +2,15 @@
 
 [Français](CHANGELOG.fr.md)
 
+## 1.5.6
+
+Optional update if you already run 1.5.3 or later: the rules of the coin do not change. On an older version, update
+before block 10,300 (see 1.5.3).
+
+- Wallet: the coins that another wallet with the same 24 words (Stack Wallet, for example) keeps on its change
+  addresses are now found, shown and can be sent. In the app, for a wallet that is already open: Settings, My 24 words,
+  Search further. In the web wallet, restore it again with its words.
+
 ## 1.5.5
 
 Optional update if you already run 1.5.3 or 1.5.4: the rules of the coin do not change. On an older version, update

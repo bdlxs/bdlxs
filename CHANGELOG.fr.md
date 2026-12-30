@@ -2,6 +2,16 @@
 
 [English](CHANGELOG.md)
 
+## 1.5.6
+
+Mise à jour facultative si vous avez déjà la 1.5.3 ou une version plus récente : les règles de la monnaie ne changent
+pas. Avec une version plus ancienne, mettez à jour avant le bloc 10 300 (voir 1.5.3).
+
+- Portefeuille : les pièces qu'un autre portefeuille avec les mêmes 24 mots (Stack Wallet, par exemple) garde sur ses
+  adresses de monnaie rendue sont maintenant retrouvées, affichées et peuvent être envoyées. Dans l'application, pour un
+  portefeuille déjà ouvert : Réglages, Mes 24 mots, Chercher plus loin. Dans le portefeuille en ligne, restaurez-le à
+  nouveau avec ses mots.
+
 ## 1.5.5
 
 Mise à jour facultative si vous avez déjà la 1.5.3 ou la 1.5.4 : les règles de la monnaie ne changent pas. Avec une
