@@ -163,6 +163,35 @@ $("mining-link").addEventListener("change", showMining);
 const showFacts = (id, list) => $(id).replaceChildren(...list.map(([k, v]) => el("div", [el("dt", k), el("dd", v)])));
 
 let lastBlock = null;
+const miningCode = (code) => code === "NMC" ? "BTC_NMC" : code;
+
+function showHomeCoins() {
+  const list = $("home-coins");
+  const open = [...$("coins").children].flatMap(({ dataset, title }) => {
+    const code = dataset.coin;
+    const base = miningCode(code);
+    const server = [base, `${base}_PPLNS`, `${base}_PROP`, ...(code === "BXL" ? ["BXL_RANDOMX"] : [])]
+      .map((key) => servers[key]).find((entry) => entry?.stratum);
+    return server ? [{ code, title, fee: server.fee }] : [];
+  });
+  const count = open.length;
+  list.closest("section").hidden = !count;
+  const fr = ["", "Une", "Deux", "Trois", "Quatre", "Cinq", "Six", "Sept", "Huit"];
+  const en = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"];
+  $("home-coins-title").textContent = t(
+    `${fr[count] ?? number(count)} ${count === 1 ? "monnaie" : "monnaies"}, le même mineur`,
+    `${en[count] ?? number(count)} ${count === 1 ? "coin" : "coins"}, the same miner`,
+  );
+  const items = open.map(({ code, title, fee }) => el("li", el("a", [
+    el("span", [el("strong", code), " ", el("span", title, { class: "muted" })]),
+    el("span", t(`${number(fee)} %`, `${number(fee)}%`)),
+  ], { href: `#miner/${code}` })));
+  const key = JSON.stringify([root.lang, open]);
+  if (key !== list.dataset.rendered) {
+    list.replaceChildren(...items);
+    list.dataset.rendered = key;
+  }
+}
 const relative = (seconds) => {
   const minutes = Math.max(0, Math.floor(seconds / 60));
   const [value, unit] = minutes < 60 ? [minutes, "minute"]
@@ -183,7 +212,12 @@ function showHome(s) {
   showLastBlock();
   $("home-change").hidden = $("change").hidden;
   $("home-server").hidden = !servers.BXL.stratum;
-  $("endpoint").textContent = servers.BXL.stratum ? `stratum+tcp://${servers.BXL.stratum}` : "…";
+  $("endpoint").textContent = servers.BXL.stratum ?? "…";
+  $("endpoint").dataset.copyValue = `stratum+tcp://${servers.BXL.stratum}`;
+  if (Number.isFinite(s.network.reward)) {
+    for (const reward of document.querySelectorAll(".home-reward")) reward.textContent = number(s.network.reward / 1e8, 8);
+  }
+  showHomeCoins();
 }
 
 async function loadStatus() {
@@ -204,7 +238,7 @@ async function loadStatus() {
     [t("Difficulté", "Difficulty"), number(n.difficulty)],
     [t("Puissance du réseau, environ", "Network hashrate, roughly"), rate(n.hashrate)],
     [t("Temps moyen d'un bloc", "Average block time"), n.spacing === null ? "?" : duration(n.spacing)],
-    [t("Définitif jusqu'au bloc", "Final up to block"), n.final_height === null ? "?" : number(n.final_height)],
+    [t("Définitif jusqu'au bloc", "Final up to block"), n.final_height === null ? "?" : el("span", number(n.final_height), { class: "final" })],
     [t("Pièces créées", "Coins so far"), coins(n.supply)],
   ];
   if (n.randomx) {
@@ -244,21 +278,131 @@ async function loadStatus() {
   $("state").textContent = `${t("Dernier bloc :", "Last block:")} ${when(n.time)}`;
 }
 
-// Une barre par bloc, haute comme le temps écoulé depuis le précédent (le plus long : pleine hauteur).
-function showRhythm(list, id = "rhythm") {
-  const times = list.slice(0, -1).map((b, i) => Math.max(0, b.time - list[i + 1].time));
-  const longest = Math.max(1, ...times);
-  const bars = times.map((took, i) => {
-    const b = list[i];
-    const text = t(`Bloc ${number(b.height)} : ${duration(took)}`, `Block ${number(b.height)}: ${duration(took)}`);
-    // Seuls les blocs BXL ont leur page ici.
-    const bar = id === "rhythm"
-      ? el("a", [], { href: `#bloc/${b.height}`, title: text, "aria-label": text })
-      : el("span", [], { title: text, role: "img", "aria-label": text });
-    bar.append(el("progress", [], { max: longest, value: took, "aria-hidden": "true" }));
-    return bar;
+// Garde la hauteur minimale, même si un bloc de plusieurs heures impose une autre échelle.
+function cubeHeights(times, limit) {
+  const minimum = 18;
+  const rises = times.map((seconds) => 6.6 * Math.sqrt(Math.max(0, seconds)));
+  const scale = Math.min(1, (limit - minimum) / Math.max(1, ...rises));
+  return rises.map((rise) => minimum + rise * scale);
+}
+
+function svg(tag, attrs, ...children) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+  node.append(...children);
+  return node;
+}
+
+const narrowChain = matchMedia("(max-width: 48rem)");
+const chains = new Map();
+
+function drawChain(frame, chain) {
+  const width = frame.clientWidth;
+  const height = frame.clientHeight;
+  if (!width || !height) return;
+  const narrow = narrowChain.matches;
+  const list = chain.blocks.slice(0, narrow ? 9 : 19).reverse();
+  const key = JSON.stringify([width, height, root.lang, list, chain.blocks[list.length]]);
+  if (key === chain.key) return;
+
+  const start = frame.id === "home-rhythm" ? width * .025 : 6;
+  const step = (width - start * 2) / (narrow ? 9 : 19);
+  const half = step * .44;
+  const depth = half * .5;
+  const slope = narrow ? .8 : 2.2;
+  const times = list.map((block, i) => {
+    const previous = list[i - 1] ?? chain.blocks[list.length];
+    return previous ? Math.max(0, block.time - previous.time) : null;
   });
-  $(id).replaceChildren(...bars);
+  const ceiling = Math.min(height * .64, height - list.length * slope - depth * 2 - 60);
+  const heights = cubeHeights(times, ceiling);
+  const linked = frame.id !== "coin-rhythm";
+  const tip = list.at(-1)?.height;
+  const focused = frame.contains(document.activeElement) ? document.activeElement.getAttribute("href") : null;
+  const graph = svg("svg", { class: "chain", width, height });
+  list.forEach((block, i) => {
+    const latest = i === list.length - 1;
+    const randomx = linked && block.algorithm === "RandomX";
+    const seconds = times[i];
+    const elapsed = seconds === null ? t("durée inconnue", "unknown time") : duration(seconds);
+    // Les autres monnaies ne disent pas l'algorithme de chaque bloc.
+    const label = [`${t("Bloc", "Block")} ${number(block.height)}`, ...(linked ? [randomx ? "RandomX" : "SHA-256d"] : []), elapsed].join(" · ");
+    const x = start + step * (i + .5);
+    const y = height - 31 - i * slope;
+    const h = heights[i];
+    const top = y - h - depth;
+    const left = x - half;
+    const right = x + half;
+    const topFace = `M${left} ${top} L${x} ${top - depth} ${right} ${top} ${x} ${top + depth} Z`;
+    const leftFace = `M${left} ${top} L${x} ${top + depth} V${y} L${left} ${y - depth} Z`;
+    const rightFace = `M${x} ${top + depth} L${right} ${top} V${y - depth} L${x} ${y} Z`;
+    const outline = `M${left} ${top} L${x} ${top - depth} ${right} ${top} V${y - depth} L${x} ${y} ${left} ${y - depth} Z`;
+    const cube = svg("g", { class: latest && tip > chain.tip && chain.tip !== null ? "cube new-cube" : "cube", "aria-hidden": "true" },
+      svg("path", { class: "cube-top", d: topFace }),
+      svg("path", { class: "cube-left", d: leftFace }),
+      svg("path", { class: "cube-right", d: rightFace }),
+      svg("path", { class: "cube-outline", d: outline }),
+    );
+    const item = svg(linked ? "a" : "g", {
+      class: randomx ? "randomx" : "sha",
+      "aria-label": label,
+      ...(linked ? { href: `#bloc/${block.height}` } : { role: "img" }),
+    }, svg("title", {}, label), cube);
+    if (seconds > 300) {
+      // Sur téléphone, les étiquettes proches alternent en hauteur.
+      const offset = narrow && i % 2 ? 15 : 0;
+      const time = narrow && seconds >= 3600 ? `${number(seconds / 3600, 1)} h` : elapsed;
+      item.append(svg("text", { x, y: top - depth - 9 - offset, class: "chain-time", "aria-hidden": "true" }, time));
+    }
+    if (latest || i % 6 === 0) {
+      item.append(svg("text", {
+        x: latest ? right : i === 0 ? left : x, y: y + 22,
+        "text-anchor": latest ? "end" : i === 0 ? "start" : "middle",
+        class: "chain-height", "aria-hidden": "true",
+      }, number(block.height)));
+    }
+    graph.append(item);
+  });
+  if (chain.tip === null) graph.classList.add("first-chain");
+  const previous = frame.querySelector(".chain");
+  if (previous) previous.replaceWith(graph);
+  else frame.replaceChildren(graph);
+  chain.key = key;
+  chain.tip = tip ?? null;
+  if (focused) [...graph.querySelectorAll("a")].find((a) => a.getAttribute("href") === focused)?.focus({ preventScroll: true });
+}
+
+const chainObserver = new ResizeObserver((entries) => {
+  for (const { target } of entries) {
+    const chain = chains.get(target);
+    if (chain) drawChain(target, chain);
+  }
+});
+
+function showChain(blocks, id) {
+  const frame = $(id);
+  if (!blocks.length) {
+    chainObserver.unobserve(frame);
+    chains.delete(frame);
+    frame.replaceChildren(el("p", t("Aucun bloc disponible.", "No blocks available."), { class: "chain-message", role: "status" }));
+    return;
+  }
+  if (!chains.has(frame)) {
+    chains.set(frame, { tip: null });
+    chainObserver.observe(frame);
+  }
+  const chain = chains.get(frame);
+  chain.blocks = blocks;
+  drawChain(frame, chain);
+}
+
+function showChainError(id) {
+  const frame = $(id);
+  if (!chains.has(frame)) {
+    frame.replaceChildren(el("p", t("La pool ne répond pas.", "The pool is not responding."), { class: "chain-message", role: "status" }));
+  } else if (!frame.querySelector(".chain-message")) {
+    frame.append(el("p", t("La pool ne répond pas.", "The pool is not responding."), { class: "chain-message chain-error", role: "status" }));
+  }
 }
 
 // Le tableau de bord des autres monnaies : ouvertes, ou en cours de synchronisation.
@@ -304,7 +448,7 @@ function showCoin() {
   const open = c.state === "open";
   $("coin-state").textContent = `${t("Dernier bloc :", "Last block:")} ${when(c.blocks[0].time)}`
     + (open ? "" : t(". Nœud synchronisé, minage bientôt ouvert.", ". Node synced, mining opens soon."));
-  showRhythm(c.blocks, "coin-rhythm");
+  showChain(c.blocks, "coin-rhythm");
   const facts = [[t("Bloc actuel", "Current block"), number(c.height)]];
   if (open) {
     facts.push([t("Difficulté", "Difficulty"), large(c.network.difficulty)]);
@@ -377,6 +521,9 @@ function showBlocks(list, append) {
 }
 
 const txLink = (txid) => el("a", short(txid), { href: `#tx/${txid}`, title: txid });
+const confirmationLabel = (record) => record.final
+  ? el("span", number(record.confirmations) + t(" (définitif)", " (final)"), { class: "final" })
+  : number(record.confirmations);
 
 async function showTx(id) {
   const x = await api(`tx/${encodeURIComponent(id)}`);
@@ -385,7 +532,7 @@ async function showTx(id) {
   const lines = [
     line(t("Identifiant", "ID"), el("code", x.txid)),
     line(t("Type", "Type"), x.coinbase ? t("Récompense de minage", "Mining reward") : t("Envoi", "Transfer")),
-    line("Confirmations", waiting ? t("En attente d'un bloc", "Waiting for a block") : number(x.confirmations) + (x.final ? t(" (définitif)", " (final)") : "")),
+    line("Confirmations", waiting ? t("En attente d'un bloc", "Waiting for a block") : confirmationLabel(x)),
   ];
   if (!waiting) lines.push(line(t("Bloc", "Block"), blockLink(x.height)), line(t("Heure", "Time"), when(x.time)));
   lines.push(line(t("Taille", "Size"), `${number(x.size)} ${t("octets", "bytes")}`));
@@ -428,7 +575,7 @@ async function showBlock(id) {
       line(t("Empreinte", "Hash"), el("code", b.hash)),
       line(t("Heure", "Time"), when(b.time)),
       line(t("Trouvé par", "Found by"), minerLink(b.miner)),
-      line("Confirmations", number(b.confirmations) + (b.final ? t(" (définitif)", " (final)") : "")),
+      line("Confirmations", confirmationLabel(b)),
       line(t("Récompense", "Reward"), [coins(b.reward), stateBar(b.height)]),
       line(t("Algorithme", "Algorithm"), b.algorithm),
       b.algorithm === "RandomX"
@@ -565,6 +712,7 @@ async function route() {
   const parts = [...$("home").querySelectorAll("section.part")];
   const view = page || parts.some((p) => p.id === kind) ? kind : "";
   $("landing").hidden = Boolean(view);
+  root.classList.add("routed");
   $("home").hidden = !view || Boolean(page);
   $("detail").hidden = !page;
   const active = { bloc: "#blocs", tx: "#blocs", mineur: "#recompenses" }[view] ?? (view ? `#${view}` : "/#");
@@ -583,7 +731,8 @@ async function route() {
     }
     if (view === "miner") {
       const picker = $("mining-coin");
-      if (hashChanged) picker.value = [...picker.options].some((o) => o.value === id) ? id : "BXL";
+      const code = miningCode(id);
+      if (hashChanged) picker.value = [...picker.options].some((o) => o.value === code) ? code : "BXL";
       showMining();
     }
     if (view === "swap" && !$("swap-app").hasAttribute("src")) $("swap-app").src = $("swap-app").dataset.src;
@@ -600,7 +749,7 @@ async function route() {
   try {
     detail = await page(id || "");
   } catch (e) {
-    detail = [el("p", el("a", [el("span", [], { class: "icon i-chevron-left", "aria-hidden": "true" }), t("Retour à l'accueil", "Back to home")], { href: "#", class: "secondary" })), el("p", e.message)];
+    detail = [el("p", el("a", t("Retour à l'accueil", "Back to home"), { href: "#" })), el("p", e.message)];
   }
   // Une autre page a pu être demandée entre-temps.
   if (mine === turn) $("detail").replaceChildren(...detail);
@@ -609,14 +758,23 @@ async function route() {
 async function refresh() {
   loadCoins();
   if (rewardsOf) loadRewards();
+  const status = loadStatus().catch(() => {
+    $("state").textContent = t("La pool ne répond pas. Nouvel essai dans 20 secondes.", "The pool is not responding. Trying again in 20 seconds.");
+  });
   try {
-    await loadStatus();
     const latest = await api("blocks");
-    showRhythm(latest);
+    for (const id of ["home-rhythm", "rhythm"]) {
+      $(id).querySelector(".chain-error")?.remove();
+      showChain(latest, id);
+    }
+    await status;
     if (!paged) showBlocks(latest, false);
     // Pages plus anciennes déjà ouvertes : seules leurs barres avancent.
     else for (const r of $("blocks").querySelectorAll("tr[data-height]")) r.children[3].replaceChildren(stateBar(Number(r.dataset.height)));
   } catch {
+    showChainError("home-rhythm");
+    showChainError("rhythm");
+    await status;
     $("state").textContent = t("La pool ne répond pas. Nouvel essai dans 20 secondes.", "The pool is not responding. Trying again in 20 seconds.");
   }
 }
@@ -673,7 +831,8 @@ let toastTimer;
 document.addEventListener("click", async (e) => {
   const button = e.target.closest("[data-copy]");
   if (!button) return;
-  const ok = await copyText($(button.dataset.copy).textContent);
+  const field = $(button.dataset.copy);
+  const ok = await copyText(field.dataset.copyValue ?? field.textContent);
   const toast = $("toast");
   toast.replaceChildren();
   if (ok) toast.append(el("span", [], { class: "icon i-check", "aria-hidden": "true" }));
@@ -699,6 +858,9 @@ addEventListener("hashchange", route);
 addEventListener("lang", () => {
   paged = false;
   showLastBlock();
+  showHomeCoins();
+  for (const [frame, chain] of chains) drawChain(frame, chain);
+  for (const message of document.querySelectorAll(".chain-error")) message.textContent = t("La pool ne répond pas.", "The pool is not responding.");
   route();
   refresh();
 });

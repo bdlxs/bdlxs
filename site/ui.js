@@ -1,6 +1,7 @@
 "use strict";
 // Chargé avant la page pour appliquer la langue dès l'affichage.
 const root = document.documentElement;
+root.classList.add("js");
 try {
   if (localStorage.getItem("lang") === "fr") root.lang = "fr";
 } catch {

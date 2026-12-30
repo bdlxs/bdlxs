@@ -51,6 +51,21 @@ const COIN_SCRIPT: &str = include_str!("../site/coin.js");
 const SCRIPT: &str = include_str!("../site/pool.js");
 const ASSETS: &[(&str, &str, &[u8])] = &[
     (
+        "/gabarito.woff2",
+        "font/woff2",
+        include_bytes!("../site/gabarito.woff2"),
+    ),
+    (
+        "/onest.woff2",
+        "font/woff2",
+        include_bytes!("../site/onest.woff2"),
+    ),
+    (
+        "/marque.svg",
+        "image/svg+xml",
+        include_bytes!("../site/marque.svg"),
+    ),
+    (
         "/dm-sans.woff2",
         "font/woff2",
         include_bytes!("../site/dm-sans.woff2"),
@@ -952,15 +967,29 @@ mod tests {
         let parts = asked.split(['"', '(', ')']);
         let parts: Vec<_> = parts
             .filter(|p| {
-                ends.iter()
-                    .any(|e| p.split('?').next().unwrap().ends_with(e))
+                p.starts_with('/')
+                    && ends
+                        .iter()
+                        .any(|e| p.split('?').next().unwrap().ends_with(e))
             })
             .collect();
         for &(name, kind, _) in ASSETS {
             let r = get(name);
             assert_eq!(r.status, "200 OK", "{name}");
             assert_eq!(r.kind, kind, "{name}");
-            if name != "/dm-sans.woff2" {
+            // Anciennes ressources publiques, conservées même sans référence locale.
+            if !matches!(
+                name,
+                "/dm-sans.woff2"
+                    | "/inter.woff2"
+                    | "/poppins.woff2"
+                    | "/piece.webp"
+                    | "/logo.png"
+                    | "/cable.png"
+                    | "/icone-arrow-right.svg"
+                    | "/icone-arrow-up-right.svg"
+                    | "/icone-chevron-left.svg"
+            ) {
                 assert!(
                     parts.iter().any(|p| p.split('?').next() == Some(name)),
                     "{name}"
@@ -970,11 +999,8 @@ mod tests {
         for name in ["/wallet.js", "/wallet.wasm"] {
             assert!(parts.iter().any(|p| p.starts_with(name)), "{name}");
         }
-        // Les adresses complètes (`https://…`) servent aux aperçus des réseaux sociaux.
-        for p in parts.iter().filter(|p| p.starts_with('/')) {
-            assert!(p.contains("?v="), "{p} pourrait rester ancien");
-        }
         for p in parts {
+            assert!(p.contains("?v="), "{p} pourrait rester ancien");
             let path = p.split('?').next().unwrap();
             assert_eq!(get(path).status, "200 OK", "{p}");
         }

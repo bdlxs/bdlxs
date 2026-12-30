@@ -6,13 +6,13 @@
 <title>BDLXS, a small coin to mine at home</title>
 <meta name="description" content="BDLXS (BXL): wallet, mining pool, network status and block explorer.">
 <link rel="icon" href="/bdlxs.png">
-<link rel="preload" href="/inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/onest.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
 <script src="/ui.js"></script>
 </head>
 <body data-fr="BDLXS, une petite monnaie à miner chez soi" data-en="BDLXS, a small coin to mine at home">
 <header class="topbar">
-<a class="brand" href="/#"><img class="logo" src="/logo.png" alt="">BDL Pool</a>
+<a class="brand" href="/#"><img class="logo" src="/marque.svg" alt="">BDL Pool</a>
 <nav class="nav" id="navigation" aria-label="Main navigation" data-label-fr="Navigation principale">
 <a href="/#" aria-current="page"><span lang="fr">Accueil</span><span lang="en">Home</span></a>
 <a href="#reseau"><span lang="fr">Statistiques</span><span lang="en">Statistics</span></a>
@@ -25,44 +25,66 @@
 <div class="tools">
 <button id="search-open" class="icon-button" type="button" aria-haspopup="dialog" aria-controls="search-dialog" aria-label="Search" data-label-fr="Rechercher" hidden><span class="icon i-search" aria-hidden="true"></span></button>
 <button id="lang" class="icon-button" type="button" aria-label="Afficher en français" hidden>FR</button>
-<a class="miners" href="#recompenses"><span lang="fr">Mes mineurs</span><span lang="en">My miners</span><span class="icon i-arrow-up-right" aria-hidden="true"></span></a>
+<a class="miners" href="#recompenses"><span lang="fr">Mes mineurs</span><span lang="en">My miners</span></a>
 <button id="menu" class="icon-button" type="button" aria-controls="navigation" aria-expanded="false" aria-label="Menu" hidden><span class="icon i-menu-2" aria-hidden="true"></span></button>
 </div>
 </header>
 <main>
 <div id="landing">
 <section class="hero" aria-labelledby="hero-title">
-<div class="photo" aria-hidden="true"></div>
-<p class="algorithm">BDLXS <span>/</span> SHA-256d</p>
-<h1 id="hero-title"><span lang="fr">Minez du BXL <em>en solo.</em></span><span lang="en">Mine BXL <em>solo.</em></span></h1>
-<p class="subtitle"><span lang="fr">0 % de frais sur la pool BDLXS.</span><span lang="en">0% fee on the BDLXS solo pool.</span></p>
+<div class="in hero-intro">
+<h1 id="hero-title"><span lang="fr">Le prochain bloc peut être le vôtre.</span><span lang="en">The next block could be yours.</span></h1>
+<div>
+<p class="subtitle"><span lang="fr">Voici les derniers blocs de BDLXS. Plus un bloc est haut, plus il a fallu chercher. Minez le suivant et gardez les <span class="home-reward">25</span> BXL.</span><span lang="en">These are the latest BDLXS blocks. The taller the block, the longer the search. Mine the next one and keep the <span class="home-reward">25</span> BXL.</span></p>
 <div class="actions">
-<a class="go" href="#miner"><span lang="fr">Configurer mon mineur</span><span lang="en">Set up my miner</span><span class="icon i-arrow-up-right" aria-hidden="true"></span></a>
-<a class="secondary" href="#blocs"><span lang="fr">Voir les blocs</span><span lang="en">See the blocks</span><span class="icon i-arrow-right" aria-hidden="true"></span></a>
+<a class="go" href="#miner"><span lang="fr">Commencer à miner</span><span lang="en">Start mining</span></a>
+<a class="secondary" href="#blocs"><span lang="fr">Voir les blocs</span><span lang="en">See the blocks</span></a>
+</div>
+</div>
+</div>
+<div class="in legend">
+<span class="sha"><span lang="fr">SHA-256d, avec un Bitaxe</span><span lang="en">SHA-256d, with a Bitaxe</span></span>
+<span class="randomx"><span lang="fr">RandomX, avec un processeur</span><span lang="en">RandomX, with a CPU</span></span>
+</div>
+<div id="home-rhythm" class="rhythm">
+<p class="chain-message" role="status"><span lang="fr">Chargement des blocs…</span><span lang="en">Loading blocks…</span></p>
+<noscript><p class="chain-message">Enable JavaScript to see the latest blocks.</p></noscript>
 </div>
 </section>
+<div class="in">
+<div class="home-panels">
+<section class="panel" id="home-server" hidden>
+<h2><span lang="fr">Branchez votre mineur ici</span><span lang="en">Connect your miner here</span></h2>
+<p class="endpoint" id="endpoint">…</p>
+<p class="muted"><span lang="fr">Mettez votre adresse bxl1… comme nom d'utilisateur. Aucun compte à créer, aucun frais.</span><span lang="en">Use your bxl1… address as your username. No account to create, no fees.</span></p>
+<button class="copy-main" type="button" data-copy="endpoint"><span lang="fr">Copier l'adresse</span><span lang="en">Copy the address</span></button>
+</section>
+<section class="panel">
+<h2><span lang="fr">La pool maintenant</span><span lang="en">The pool right now</span></h2>
 <dl class="stats">
 <div><dt><span lang="fr">Puissance de la pool</span><span lang="en">Pool hashrate</span></dt><dd id="home-rate">…</dd></div>
 <div><dt><span lang="fr">Mineurs actifs</span><span lang="en">Active miners</span></dt><dd id="home-miners">…</dd></div>
 <div><dt><span lang="fr">Blocs trouvés</span><span lang="en">Blocks found</span></dt><dd id="home-found">…</dd></div>
 <div><dt><span lang="fr">Dernier bloc du réseau</span><span lang="en">Latest network block</span></dt><dd id="home-latest">…</dd></div>
 </dl>
-<div class="server" id="home-server" hidden>
-<span class="server-label"><img class="cable" src="/cable.png" alt=""><span lang="fr">Serveur Stratum</span><span lang="en">Stratum server</span></span>
-<code id="endpoint">…</code>
-<button class="copy-main" type="button" data-copy="endpoint"><span class="icon i-copy" aria-hidden="true"></span><span lang="fr">Copier</span><span lang="en">Copy</span></button>
+</section>
 </div>
-<p class="home-notice" id="home-change"><a href="#reseau"><span lang="fr">Mise à jour 1.5.3 obligatoire avant le bloc 10 300</span><span lang="en">Version 1.5.3 required before block 10,300</span></a></p>
+<section class="home-coins" hidden>
+<h2 id="home-coins-title"></h2>
+<ul id="home-coins"></ul>
+</section>
+<p class="home-notice muted" id="home-change"><a href="#reseau"><span lang="fr">Mise à jour 1.5.3 obligatoire avant le bloc 10 300</span><span lang="en">Version 1.5.3 required before block 10,300</span></a></p>
 </div>
-<div class="in" id="home" hidden>
+</div>
+<div class="in" id="home">
 <section class="part" id="reseau">
 <h2><span lang="fr">Le réseau en ce moment</span><span lang="en">The network right now</span></h2>
 <nav class="coins" id="coins" aria-label="Coins"><a href="#reseau" data-coin="BXL" title="BDLXS">BXL</a><a href="#reseau/BTC" data-coin="BTC" title="Bitcoin">BTC</a><a href="#reseau/NMC" data-coin="NMC" title="Namecoin">NMC</a><a href="#reseau/PPC" data-coin="PPC" title="Peercoin">PPC</a><a href="#reseau/DGB" data-coin="DGB" title="DigiByte">DGB</a><a href="#reseau/BCH" data-coin="BCH" title="Bitcoin Cash">BCH</a><a href="#reseau/XEC" data-coin="XEC" title="eCash">XEC</a><a href="#reseau/LCC" data-coin="LCC" title="Litecoin Cash">LCC</a></nav>
 <div id="board-bxl">
 <div id="change" class="note"><p lang="fr"><strong>Mise à jour obligatoire : version 1.5.3 avant le bloc 10 300.</strong> Si vous faites tourner un nœud, une pool ou le portefeuille, installez-la avant ce bloc, sinon vous risquez de vous retrouver sur une autre chaîne. Dès ce bloc, la difficulté minimale passe de 10 millions à 100 000, pour que les blocs restent rapides quand il y a peu de mineurs. Rien à changer sur votre Bitaxe. (Bloc 10 000 : 25 BXL, il faut déjà la 1.4.0. Bloc 10 100 : RandomX, il faut déjà la 1.5.1.)</p><p lang="en"><strong>Required update: version 1.5.3 before block 10,300.</strong> If you run a node, a pool or the wallet, install it before that block, or you may end up on a different chain. From that block, the minimum difficulty goes from 10 million to 100,000, so that blocks stay quick when there are few miners. Nothing to change on your Bitaxe. (Block 10,000: 25 BXL, already needs 1.4.0. Block 10,100: RandomX, already needs 1.5.1.)</p></div>
 <div id="rhythm" class="rhythm"></div>
-<p class="muted" lang="fr">Chaque barre est un bloc, le plus récent à droite. Une barre haute, c'est un bloc qui a traîné.</p>
-<p class="muted" lang="en">Each bar is a block, with the newest on the right. A tall bar means a slow block.</p>
+<p class="muted" lang="fr">Chaque cube est un bloc, le plus récent à droite. Un cube haut, c'est un bloc qui a traîné.</p>
+<p class="muted" lang="en">Each cube is a block, with the newest on the right. A tall cube means a slow block.</p>
 <p id="state" role="status" class="muted"></p>
 <noscript><p>The figures need JavaScript.</p></noscript>
 <p id="undone" role="alert" class="note bad" hidden></p>
@@ -77,8 +99,8 @@
 <progress class="bar" id="coin-progress" aria-hidden="true" hidden></progress>
 <div id="coin-figures" hidden>
 <div id="coin-rhythm" class="rhythm"></div>
-<p class="muted" lang="fr">Chaque barre est un bloc, le plus récent à droite. Une barre haute, c'est un bloc qui a traîné.</p>
-<p class="muted" lang="en">Each bar is a block, with the newest on the right. A tall bar means a slow block.</p>
+<p class="muted" lang="fr">Chaque cube est un bloc, le plus récent à droite. Un cube haut, c'est un bloc qui a traîné.</p>
+<p class="muted" lang="en">Each cube is a block, with the newest on the right. A tall cube means a slow block.</p>
 <div class="groups"><div><h3><span lang="fr">Réseau</span><span lang="en">Network</span></h3><dl class="facts" id="coin-facts"></dl></div><div id="coin-pool"><h3>Pool</h3><dl class="facts" id="coin-poolfacts"></dl></div></div>
 <div class="wide modes"><h3><span lang="fr">Modes de paiement</span><span lang="en">Payout modes</span></h3><table><thead><tr><th scope="col"><span lang="fr">Mode</span><span lang="en">Mode</span></th><th scope="col"><span lang="fr">État</span><span lang="en">Status</span></th><th scope="col"><span lang="fr">Mineurs</span><span lang="en">Miners</span></th><th scope="col"><span lang="fr">Puissance</span><span lang="en">Hashrate</span></th><th scope="col"><span lang="fr">Blocs trouvés</span><span lang="en">Blocks found</span></th><th scope="col"><span lang="fr">Qui est payé</span><span lang="en">Who gets paid</span></th></tr></thead><tbody id="coin-modes"></tbody></table></div>
 <p id="coin-mine"><a id="coin-link" href="#miner"></a></p>
@@ -93,7 +115,7 @@
 <button id="older" class="more" type="button"><span lang="fr">Blocs plus anciens</span><span lang="en">Older blocks</span></button>
 </section>
 
-<section class="part split" id="miner">
+<section class="part" id="miner">
 <h2><span lang="fr">Miner</span><span lang="en">Mining</span></h2>
 <div>
 <label for="mining-coin"><span lang="fr">Monnaie à miner</span><span lang="en">Coin to mine</span></label>
@@ -148,7 +170,7 @@
 <div id="rewards" role="status"></div>
 </section>
 
-<section class="part split" id="telecharger">
+<section class="part" id="telecharger">
 <h2><span lang="fr">Portefeuille et nœud</span><span lang="en">Wallet and node</span></h2>
 <div>
 <p lang="fr">Un seul programme fait les deux. Ouvrez-le : il rejoint le réseau, vérifie la chaîne et crée votre adresse.</p>
@@ -170,7 +192,7 @@
 <iframe id="swap-app" data-src="/swap/web/" loading="lazy" title="Swap BXL / BTC"></iframe>
 </section>
 
-<section class="part split" id="monnaie">
+<section class="part" id="monnaie">
 <h2><span lang="fr">La monnaie</span><span lang="en">The coin</span></h2>
 <div>
 <p lang="fr">BDLXS a démarré le 22 décembre 2026 avec un seul Bitaxe. C'est une expérience : BXL ne vaut rien, n'est coté sur aucune bourse, et personne ne promet que cela changera.</p>
