@@ -104,6 +104,10 @@ fn run_node(a: NodeArgs) {
                 })
         })
     };
+    let pool_tag = monnaie::pool_id::configured_tag().unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1)
+    });
     let stratum = a.listen.clone().map(|listen| {
         let payout_script = a
             .payout
@@ -122,7 +126,7 @@ fn run_node(a: NodeArgs) {
             payout_script,
             share_difficulty: a.diff,
             min_difficulty: a.min_diff,
-            pool_tag: b"/BDLXS/".to_vec(),
+            pool_tag: pool_tag.clone(),
         }
     });
     let cfg = node::NodeConfig {
@@ -143,6 +147,7 @@ fn run_node(a: NodeArgs) {
             .cpu_stratum
             .map(|listen_addr| monnaie::cpu_pool::CpuPoolConfig {
                 listen_addr,
+                pool_tag,
                 fee_script: fee_script("BDL_CPU_FEE_ADDRESS"),
             }),
     };
@@ -286,7 +291,10 @@ fn main() {
     let french = std::env::var("BDLXS_LANG").is_ok_and(|l| l.to_lowercase().starts_with("fr"));
     monnaie::lang::set_english(!french);
     let raw: Vec<String> = std::env::args().skip(1).collect();
-    if matches!(raw.first().map(String::as_str), Some("--version" | "-version" | "-V")) {
+    if matches!(
+        raw.first().map(String::as_str),
+        Some("--version" | "-version" | "-V")
+    ) {
         println!("BDLXS monnaie v{}", env!("CARGO_PKG_VERSION"));
         return;
     }

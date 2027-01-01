@@ -63,6 +63,10 @@ pub fn blocks(node: &Mutex<LocalNode>, params: &Value) -> Result<Value, String> 
         let b = block_at(&mut node.lock().unwrap(), h)?;
         list.push(json!({
             "height": h, "hash": internal_to_hex(&b.header.hash()), "time": b.header.time,
+            "previous": internal_to_hex(&b.header.prev_block),
+            "pool_id": b.txs.first().and_then(|tx| tx.inputs.first())
+                .and_then(|input| crate::pool_id::declared(h, &input.script_sig)),
+            "work_hex": crate::mining::to_hex(&crate::headertree::block_work(b.header.bits).to_be_bytes()),
             "algorithm": algorithm(h, &b.header), "difficulty": network_difficulty(b.header.bits), "txs": b.txs.len(), "miner": miner(&b),
             "reward": crate::params::block_subsidy(h),
         }));
