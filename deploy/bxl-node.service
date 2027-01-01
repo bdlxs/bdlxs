@@ -1,0 +1,33 @@
+[Unit]
+Description=BXL isolated mining node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=bxl-node
+Group=bxl-node
+StateDirectory=bxl-node
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/bxl-node
+UMask=0077
+EnvironmentFile=-/etc/bxl/pool.env
+ExecStart=/usr/local/bin/monnaie --node --datadir /var/lib/bxl-node --rpc-listen 127.0.0.1:39736 --stratum 127.0.0.1:39737 --stratum-relay 127.0.0.1:39739 --cpu-stratum 127.0.0.1:39738 --peer node.bdl-pool.com:29650
+Restart=on-failure
+RestartSec=10s
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitNOFILE=4096
+TasksMax=768
+
+[Install]
+WantedBy=multi-user.target

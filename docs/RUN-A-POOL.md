@@ -1,8 +1,11 @@
 # Run your own BDLXS pool
 
-Nobody's permission is needed. The pool is **solo**: each miner logs in with a BXL address, and a block's whole reward
-goes straight to the address that found it. The pool holds nobody's money and takes no fee. There is no shared-payout
-mode and no way to charge a fee.
+The solo pool pays the winning address directly. The optional fee is described below.
+For a dedicated server, see the [isolated TLS profile](../deploy/README.fr.md).
+A public operator can set `BDL_POOL_ID=nord-2` before starting the patched command-line node.
+Choose 3–24 lowercase ASCII letters or digits, with optional internal hyphens. The identifier
+is public and copyable. The default mark `/BXL:private/` does not identify a pool.
+This mark does not hide reward addresses. The wallet GUI uses the same generic mark.
 
 ## At home, with the wallet
 
@@ -11,17 +14,17 @@ mode and no way to charge a fee.
 3. Copy the server, port and username shown there into your miner.
 
 Tick *Start it whenever the wallet opens* to have it start by itself. The first time, Windows asks whether to allow
-connections: allow private networks. On Linux with a firewall, open the port: `sudo ufw allow 39737/tcp`.
+connections: allow private networks. On Linux with a firewall, restrict TCP 39737 to your miners on a private LAN.
 
 The pool stops when the window closes, so set a fallback server in your miner.
 
 ## At home, without a window
 
-For a small PC that stays on. Get `monnaie`, in `bdlxs-node-linux.tar.gz`, from the
+Replace 192.168.1.50 with the private LAN address of the PC. Get `monnaie`, in `bdlxs-node-linux.tar.gz`, from the
 [latest release](https://github.com/bdlxs/bdlxs/releases/latest):
 
 ```sh
-./monnaie --node --peer node.bdl-pool.com:29650 --stratum 0.0.0.0:39737
+./monnaie --node --peer node.bdl-pool.com:29650 --stratum 192.168.1.50:39737
 ```
 
 Wait for the chain to be downloaded: the pool hands out no work before that. In the miner:
@@ -49,9 +52,10 @@ Bind to `127.0.0.1` or use a private network because ZeroMQ has no password or e
 
 You need a machine that stays on: at home, or a rented server. Pick one way in.
 
-**Directly.** On a rented server, open TCP port 39737. At home, forward TCP port **39737** in your router to the PC. Miners
-use your domain name or public IP address, which everyone can then see. Visitors from the Internet share 192 places, so
-that your own machines keep some, and are cut off when they send too many messages or bad shares.
+**TLS.** Keep the unencrypted ports on loopback. Use the HAProxy example in
+[deploy](../deploy/README.fr.md) with a certificate for your own host. Require miners to
+verify the hostname and certificate. Plain Stratum V1 is only suitable inside a trusted network
+or a protected tunnel.
 
 **Through a relay, without showing your address.** A tunnel service or a small rented server receives the miners and
 passes them to a second, local-only door:
@@ -111,7 +115,7 @@ Description=BDLXS node and pool
 
 [Service]
 WorkingDirectory=%h/bdlxs
-ExecStart=%h/bdlxs/monnaie --node --peer node.bdl-pool.com:29650 --stratum 0.0.0.0:39737
+ExecStart=%h/bdlxs/monnaie --node --peer node.bdl-pool.com:29650 --stratum 192.168.1.50:39737
 Restart=always
 RestartSec=10
 

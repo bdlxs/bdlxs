@@ -27,6 +27,7 @@ pub mod p2p;
 pub mod params;
 pub mod peerlogic;
 pub mod pool;
+pub mod pool_id;
 pub mod pow;
 pub mod randomx;
 pub mod rpc_client;

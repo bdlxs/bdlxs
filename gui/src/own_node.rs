@@ -53,7 +53,7 @@ pub fn start_pool(view: &Mutex<View>) {
                 fee_script: None,
                 share_difficulty: 1024.0,
                 min_difficulty: DEFAULT_MIN_DIFFICULTY,
-                pool_tag: b"/BDLXS/".to_vec(),
+                pool_tag: monnaie::pool_id::UNATTRIBUTED.to_vec(),
             };
             node::start_pool(node, cfg)
         });

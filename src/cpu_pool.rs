@@ -50,6 +50,7 @@ const REFRESH: Duration = Duration::from_secs(30);
 const MAX_BAD: u32 = 50;
 
 pub struct CpuPoolConfig {
+    pub pool_tag: Vec<u8>,
     pub listen_addr: String,
     /// Reçoit la commission, comme pour la pool SHA-256d.
     pub fee_script: Option<Vec<u8>>,
@@ -85,6 +86,7 @@ struct Miner {
 }
 
 struct CpuPool {
+    pool_tag: Vec<u8>,
     source: LocalTemplateSource,
     work: Option<Arc<Work>>,
     miners: HashMap<u64, Miner>,
@@ -139,6 +141,7 @@ impl CpuPool {
         let stats = Arc::new(Mutex::new(stats));
         node.lock().unwrap().cpu_stats = Some(Arc::clone(&stats));
         CpuPool {
+            pool_tag: crate::pool_id::UNATTRIBUTED.to_vec(),
             source: LocalTemplateSource::of(node, Algo::RandomX),
             work: None,
             miners: HashMap::new(),
@@ -203,7 +206,9 @@ impl CpuPool {
         let work = Arc::clone(self.work.as_ref()?);
         let m = self.miners.get_mut(&id)?;
         self.next = self.next.wrapping_add(1);
-        let mut tag = b"\x09BDLXS-CPU\x04".to_vec();
+        let mut tag = vec![self.pool_tag.len() as u8];
+        tag.extend_from_slice(&self.pool_tag);
+        tag.push(4);
         tag.extend_from_slice(&self.next.to_le_bytes());
         let tpl = &work.template;
         let mut coinbase = coinbase_from_template(tpl, &m.script, &tag);
@@ -373,7 +378,15 @@ pub fn start(node: &Arc<Mutex<LocalNode>>, cfg: CpuPoolConfig) -> std::io::Resul
         "minage par processeur (RandomX) à l'écoute sur {}",
         listener.local_addr()?
     );
-    let pool = Arc::new(Mutex::new(CpuPool::new(Arc::clone(node), cfg.fee_script)));
+    if !(1..=75).contains(&cfg.pool_tag.len()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "identifiant de pool invalide",
+        ));
+    }
+    let mut server = CpuPool::new(Arc::clone(node), cfg.fee_script);
+    server.pool_tag = cfg.pool_tag;
+    let pool = Arc::new(Mutex::new(server));
     let state = Arc::clone(&pool);
     std::thread::spawn(move || {
         let mut last = String::new();
@@ -609,6 +622,7 @@ mod tests {
     #[test]
     fn a_block_found_pays_its_miner() {
         let (node, mut p) = pool("pays");
+        p.pool_tag = b"/BXL:nord-2/".to_vec();
         assert_eq!(p.poll(), Ok(true));
         let script = authorize_payout(&format!("{}.pc", address()), "").unwrap();
         let (w, _far) = outbox();
@@ -621,6 +635,10 @@ mod tests {
             Ok(claim.result)
         );
         let (block, height, _) = p.accept(1, &claim).unwrap();
+        assert_eq!(
+            crate::pool_id::declared(height, &block.txs[0].inputs[0].script_sig),
+            Some("nord-2")
+        );
         p.source.submit_block(&block).unwrap();
         assert_eq!((height, node.lock().unwrap().utxo.height()), (4, 4));
         let paid = &block.txs[0].outputs[0];

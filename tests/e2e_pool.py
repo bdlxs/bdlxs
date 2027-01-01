@@ -93,6 +93,7 @@ def main():
         assert bad.returncode != 0 and "127.0.0.1" in bad.stderr, bad
 
         env = os.environ.copy()
+        env["BDL_POOL_ID"] = "nord-2"
         env.pop("BDL_POOL_FEE_ADDRESS", None)
         fee = 2 if "--fee" in sys.argv else 0
         if fee:
@@ -123,6 +124,9 @@ def main():
         assert s["network"]["height"] == 35 and s["pool"]["miners"] == 1, s
         assert s["stratum"] == "pool.example:1234" and s["pool"]["hashrate"] > 0, s
         blocks = api("blocks")
+        assert [b["pool_id"] for b in blocks[:6]] == ["nord-2"] * 5 + [None]
+        assert all(len(b["work_hex"]) == 64 and int(b["work_hex"], 16) > 0 for b in blocks)
+        assert all(a["previous"] == b["hash"] for a, b in zip(blocks, blocks[1:]))
         assert [b["miner"] for b in blocks[:6]] == [visitor] * 5 + [house], blocks[:6]
         b = api("block/35")
         assert s["fee"] == fee
